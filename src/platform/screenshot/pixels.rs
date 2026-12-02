@@ -10,6 +10,7 @@ use windows::Win32::{
     },
 };
 
+use super::DESKTOP_SHADE_ALPHA;
 use crate::resources::{CPU_LIMIT, Reservation, cpu_budget};
 
 pub(super) fn intersect(a: RECT, b: RECT) -> RECT {
@@ -158,7 +159,7 @@ impl DesktopFrame {
                     1,
                     BLENDFUNCTION {
                         BlendOp: AC_SRC_OVER as u8,
-                        SourceConstantAlpha: 158,
+                        SourceConstantAlpha: DESKTOP_SHADE_ALPHA,
                         ..Default::default()
                     },
                 );

@@ -66,6 +66,7 @@ const WM_CAPTURE_QUERY: u32 = WM_APP + 70;
 const WM_CAPTURE_SAVED: u32 = WM_APP + 71;
 const HOST_RUN_ARGUMENT: &str = "--capture-background";
 const APP_USER_MODEL_ID: &str = "KGen.View";
+const DESKTOP_SHADE_ALPHA: u8 = 120;
 
 struct HotkeyDialogState {
     hotkey_control: HWND,
@@ -200,7 +201,9 @@ pub fn run_background() -> Result<(), String> {
                 if job.as_ref().is_some_and(JoinHandle::is_finished) {
                     report_job(job.take());
                 }
-                if session.is_none() && job.is_none() {
+                if session.is_some() {
+                    drop(session.take());
+                } else if job.is_none() {
                     let spanish = Settings::saved_language() == Language::Spanish;
                     match CaptureSession::new(hwnd, instance, spanish, Settings::freeze_captures())
                     {
@@ -248,6 +251,12 @@ pub fn run_background() -> Result<(), String> {
                 Ok(worker) => job = Some(worker),
                 Err(error) => show_error(&error),
             }
+        }
+        if let Some(overlay) = &mut session
+            && let Err(error) = overlay.sync_toolbar()
+        {
+            drop(session.take());
+            show_error(&error);
         }
     };
     drop(session);

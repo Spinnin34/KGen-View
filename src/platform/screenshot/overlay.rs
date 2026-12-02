@@ -2,12 +2,12 @@ use std::{cell::Cell, mem::size_of};
 
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
             BLACK_BRUSH, BeginPaint, CombineRgn, CreateRectRgn, DeleteObject, EndPaint, FillRect,
-            GetMonitorInfoW, GetStockObject, HBRUSH, HGDIOBJ, HOLLOW_BRUSH, HRGN, InvalidateRect,
+            FrameRect, GetMonitorInfoW, GetStockObject, HBRUSH, HGDIOBJ, HRGN, InvalidateRect,
             InvalidateRgn, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT,
-            RGN_DIFF, RGN_ERROR, RGN_XOR, Rectangle, SelectObject, SetWindowRgn, WHITE_PEN,
+            RGN_DIFF, RGN_ERROR, RGN_XOR, SetWindowRgn, UpdateWindow, WHITE_BRUSH,
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -21,12 +21,14 @@ use windows::{
 };
 
 use super::{
+    DESKTOP_SHADE_ALPHA,
     pixels::{CapturePixels, DesktopFrame, dimensions, intersect},
     register_window_class,
 };
 use crate::ui::screenshot::{Action, CaptureToolbar};
 
 const CLASS: PCWSTR = w!("KGenView.CaptureOverlay");
+const NON_FULLSCREEN: PCWSTR = w!("NonRudeHWND");
 const REDRAW_TIMER: usize = 0x4b48;
 const REDRAW_INTERVAL_MS: u32 = 16;
 
@@ -42,8 +44,8 @@ fn selection(desktop: RECT, drag: Drag) -> Option<RECT> {
         RECT {
             left: drag.start.x.min(drag.end.x),
             top: drag.start.y.min(drag.end.y),
-            right: drag.start.x.max(drag.end.x),
-            bottom: drag.start.y.max(drag.end.y),
+            right: drag.start.x.max(drag.end.x).saturating_add(1),
+            bottom: drag.start.y.max(drag.end.y).saturating_add(1),
         },
     );
     let (width, height) = dimensions(rect);
@@ -153,8 +155,15 @@ impl CaptureSession {
             state,
         };
         unsafe {
+            // Opt out of Explorer's full-screen detection before showing the overlay.
+            SetPropW(
+                hwnd,
+                NON_FULLSCREEN,
+                Some(HANDLE(std::ptr::without_provenance_mut(1))),
+            )
+            .map_err(|error| error.to_string())?;
             if !freeze {
-                SetLayeredWindowAttributes(hwnd, COLORREF(0), 158, LWA_ALPHA)
+                SetLayeredWindowAttributes(hwnd, COLORREF(0), DESKTOP_SHADE_ALPHA, LWA_ALPHA)
                     .map_err(|error| error.to_string())?;
             }
             SetWindowPos(
@@ -164,9 +173,10 @@ impl CaptureSession {
                 top,
                 width,
                 height,
-                SWP_SHOWWINDOW,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE,
             )
             .map_err(|error| error.to_string())?;
+            let _ = UpdateWindow(hwnd);
             let _ = SetForegroundWindow(hwnd);
             if GetForegroundWindow() == hwnd {
                 let _ = SetFocus(Some(hwnd));
@@ -185,6 +195,15 @@ impl CaptureSession {
 
     pub(super) fn completion(&self) -> Option<Completion> {
         self.state.completed.get()
+    }
+
+    pub(super) fn sync_toolbar(&mut self) -> Result<(), String> {
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar
+                .set_selecting(self.state.displayed.get().is_some())
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     pub(super) fn toolbar_input(&mut self, command: u32, point: LPARAM) -> Result<(), String> {
@@ -239,15 +258,30 @@ fn cursor() -> Option<POINT> {
 }
 
 impl OverlayState {
+    fn event_point(&self, packed: LPARAM) -> Option<POINT> {
+        let (width, height) = dimensions(self.desktop);
+        if width > i32::from(i16::MAX) || height > i32::from(i16::MAX) {
+            return cursor();
+        }
+        Some(POINT {
+            x: self.desktop.left + i32::from(packed.0 as i16),
+            y: self.desktop.top + i32::from((packed.0 >> 16) as i16),
+        })
+    }
+
     fn finish(&self, hwnd: HWND, completion: Completion) {
         if self.completed.get().is_none() {
             self.completed.set(Some(completion));
-            self.drag.set(None);
-            self.stop_timer(hwnd);
-            unsafe {
-                if GetCapture() == hwnd {
-                    let _ = ReleaseCapture();
-                }
+            self.stop_drag(hwnd);
+        }
+    }
+
+    fn stop_drag(&self, hwnd: HWND) {
+        self.drag.set(None);
+        self.stop_timer(hwnd);
+        unsafe {
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
             }
         }
     }
@@ -329,17 +363,8 @@ unsafe extern "system" fn window_proc(
                     let _ = FillRect(hdc, &paint.rcPaint, HBRUSH(GetStockObject(BLACK_BRUSH).0));
                 }
                 if let Some(rect) = rect {
-                    let brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
-                    let pen = SelectObject(hdc, GetStockObject(WHITE_PEN));
-                    let _ = Rectangle(
-                        hdc,
-                        rect.left - 1,
-                        rect.top - 1,
-                        rect.right + 1,
-                        rect.bottom + 1,
-                    );
-                    let _ = SelectObject(hdc, pen);
-                    let _ = SelectObject(hdc, brush);
+                    let _ = FrameRect(hdc, &expand(rect, 2), HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                    let _ = FrameRect(hdc, &expand(rect, 1), HBRUSH(GetStockObject(WHITE_BRUSH).0));
                 }
                 let _ = EndPaint(hwnd, &paint);
             }
@@ -348,7 +373,7 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONDOWN => {
             if state.completed.get().is_none()
                 && state.drag.get().is_none()
-                && let Some(point) = cursor()
+                && let Some(point) = state.event_point(lparam)
             {
                 state.drag.set(Some(Drag {
                     start: point,
@@ -363,7 +388,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEMOVE => {
             if let Some(mut drag) = state.drag.get()
-                && let Some(point) = cursor()
+                && let Some(point) = state.event_point(lparam)
                 && drag.end != point
             {
                 drag.end = point;
@@ -392,25 +417,29 @@ unsafe extern "system" fn window_proc(
         }
         WM_LBUTTONUP => {
             if let Some(mut drag) = state.drag.get() {
-                if let Some(point) = cursor() {
+                if let Some(point) = state.event_point(lparam) {
                     drag.end = point;
                 }
-                state.finish(
-                    hwnd,
-                    selection(state.desktop, drag).map_or(Completion::Cancel, Completion::Save),
-                );
+                if let Some(rect) = selection(state.desktop, drag) {
+                    state.finish(hwnd, Completion::Save(rect));
+                } else {
+                    state.stop_drag(hwnd);
+                    state.visual_selection(hwnd, None);
+                }
             }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
-            state.finish(hwnd, Completion::Save(state.monitor));
+            if state.drag.get().is_none() {
+                state.finish(hwnd, Completion::Save(state.monitor));
+            }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
             state.finish(hwnd, Completion::Cancel);
             LRESULT(0)
         }
-        WM_CANCELMODE | WM_CLOSE | WM_DISPLAYCHANGE => {
+        WM_RBUTTONUP | WM_CANCELMODE | WM_CLOSE | WM_DISPLAYCHANGE => {
             state.finish(hwnd, Completion::Cancel);
             LRESULT(0)
         }
@@ -424,8 +453,11 @@ unsafe extern "system" fn window_proc(
         }
         WM_NCDESTROY => {
             state.finish(hwnd, Completion::Cancel);
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
-            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            unsafe {
+                let _ = RemovePropW(hwnd, NON_FULLSCREEN);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
@@ -437,6 +469,15 @@ fn to_client(rect: RECT, desktop: RECT) -> RECT {
         top: rect.top - desktop.top,
         right: rect.right - desktop.left,
         bottom: rect.bottom - desktop.top,
+    }
+}
+
+fn expand(rect: RECT, pixels: i32) -> RECT {
+    RECT {
+        left: rect.left - pixels,
+        top: rect.top - pixels,
+        right: rect.right + pixels,
+        bottom: rect.bottom + pixels,
     }
 }
 
@@ -502,5 +543,58 @@ impl Drop for Region {
         if !self.0.is_invalid() {
             let _ = unsafe { DeleteObject(HGDIOBJ(self.0.0)) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_includes_the_last_pixel_in_either_drag_direction() {
+        let desktop = RECT {
+            left: -1920,
+            top: -180,
+            right: 1920,
+            bottom: 1080,
+        };
+        let first = POINT {
+            x: desktop.left,
+            y: desktop.top,
+        };
+        let last = POINT {
+            x: desktop.right - 1,
+            y: desktop.bottom - 1,
+        };
+        assert_eq!(
+            selection(
+                desktop,
+                Drag {
+                    start: first,
+                    end: last
+                }
+            ),
+            Some(desktop)
+        );
+        assert_eq!(
+            selection(
+                desktop,
+                Drag {
+                    start: last,
+                    end: first
+                }
+            ),
+            Some(desktop)
+        );
+        assert_eq!(
+            selection(
+                desktop,
+                Drag {
+                    start: first,
+                    end: first
+                }
+            ),
+            None
+        );
     }
 }

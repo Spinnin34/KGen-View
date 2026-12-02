@@ -86,6 +86,9 @@ impl CaptureToolbar {
     }
 
     pub(crate) fn input(&mut self, message: u32, position: LPARAM) -> Result<Option<Action>> {
+        if !self.layer.visible {
+            return Ok(None);
+        }
         let point = POINT {
             x: position.0 as i16 as i32,
             y: (position.0 >> 16) as i16 as i32,
@@ -115,6 +118,17 @@ impl CaptureToolbar {
         Ok(clicked)
     }
 
+    pub(crate) fn set_selecting(&mut self, selecting: bool) -> Result<()> {
+        if selecting && self.layer.visible {
+            self.hovered = None;
+            self.pressed = None;
+            self.layer.hide();
+        } else if !selecting && !self.layer.visible {
+            self.draw()?;
+        }
+        Ok(())
+    }
+
     fn draw(&mut self) -> Result<()> {
         let painter = ToolbarPainter {
             scale: self.scale,
@@ -134,7 +148,7 @@ impl CaptureToolbar {
 
 fn button_rect(action: Action) -> PxRect {
     match action {
-        Action::FullScreen => PxRect::new(248.0, 12.0, 398.0, 48.0),
+        Action::FullScreen => PxRect::new(214.0, 12.0, 398.0, 48.0),
         Action::Cancel => PxRect::new(404.0, 12.0, 524.0, 48.0),
     }
 }
@@ -180,7 +194,7 @@ impl ToolbarPainter<'_> {
         fill(rect(1.0, 1.0, 535.0, 59.0), 8.0, PALETTE.surface);
         fill(rect(12.0, 15.0, 42.0, 45.0), 6.0, PALETTE.selected);
         draw_text(
-            &[0xe740],
+            &[0xe7a8],
             rect(12.0, 15.0, 42.0, 45.0),
             self.icons,
             PALETTE.accent,
@@ -193,7 +207,7 @@ impl ToolbarPainter<'_> {
         };
         text(
             heading,
-            rect(52.0, 8.0, 234.0, 31.0),
+            rect(52.0, 8.0, 202.0, 31.0),
             self.title,
             PALETTE.text,
         );
@@ -203,11 +217,11 @@ impl ToolbarPainter<'_> {
             } else {
                 "Drag to select"
             },
-            rect(52.0, 30.0, 234.0, 50.0),
+            rect(52.0, 30.0, 202.0, 50.0),
             self.detail,
             PALETTE.muted,
         );
-        fill(rect(236.0, 14.0, 237.0, 46.0), 0.0, PALETTE.border);
+        fill(rect(204.0, 14.0, 205.0, 46.0), 0.0, PALETTE.border);
         for action in [Action::FullScreen, Action::Cancel] {
             let area = button_rect(action);
             let active = self.hovered == Some(action);
@@ -238,14 +252,20 @@ impl ToolbarPainter<'_> {
                     PALETTE.muted
                 },
             );
-            let label_right = if primary {
-                area.right - 6.0
+            let (shortcut, shortcut_width) = if primary {
+                ("Enter", 36.0)
             } else {
-                area.right - 30.0
+                ("Esc", 24.0)
             };
+            let key = rect(
+                area.right - shortcut_width - 5.0,
+                20.0,
+                area.right - 5.0,
+                40.0,
+            );
             text(
                 label,
-                rect(area.left + 26.0, area.top, label_right, area.bottom),
+                rect(area.left + 26.0, area.top, key.left - 3.0, area.bottom),
                 self.button,
                 if primary {
                     PALETTE.selected_text
@@ -253,11 +273,8 @@ impl ToolbarPainter<'_> {
                     PALETTE.text
                 },
             );
-            if !primary {
-                let key = rect(area.right - 28.0, 20.0, area.right - 4.0, 40.0);
-                fill(key, 4.0, PALETTE.border);
-                text("Esc", key, self.button, PALETTE.muted);
-            }
+            fill(key, 4.0, PALETTE.border);
+            text(shortcut, key, self.button, PALETTE.muted);
         }
         Ok(())
     }
