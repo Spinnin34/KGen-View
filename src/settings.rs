@@ -34,7 +34,8 @@ pub struct Settings {
     pub slideshow_ms: u32,
     pub auto_advance_ms: u32,
     pub confirm_delete: bool,
-    pub imgbb_api_key: String,
+    pub image_api_url: String,
+    pub image_api_key: String,
     pub video_volume: i32,
     pub video_muted: bool,
     pub video_looping: bool,
@@ -129,7 +130,8 @@ impl Default for Settings {
             slideshow_ms: 3000,
             auto_advance_ms: 1000,
             confirm_delete: true,
-            imgbb_api_key: String::new(),
+            image_api_url: String::new(),
+            image_api_key: String::new(),
             video_volume: 100,
             video_muted: false,
             video_looping: false,
@@ -157,9 +159,18 @@ impl Settings {
     }
 
     pub fn load() -> Self {
+        delete_value("ImgBbApiKey");
         let video_rate_percent = read_dword("VideoRatePercent")
             .filter(|value| matches!(*value, 50 | 75 | 100 | 125 | 150 | 200))
             .unwrap_or(100);
+        let image_api_url = read_string("ImageApiUrl")
+            .filter(|value| value.len() <= 4096)
+            .unwrap_or_default();
+        let image_api_key = read_string("ImageApiKey")
+            .filter(|value| {
+                value.len() <= 256 && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+            })
+            .unwrap_or_default();
         Self {
             language: Self::saved_language(),
             theme: match read_dword("Theme") {
@@ -174,7 +185,8 @@ impl Settings {
                 .unwrap_or(1000)
                 .clamp(100, 60_000),
             confirm_delete: read_dword("ConfirmDelete").map(|v| v != 0).unwrap_or(true),
-            imgbb_api_key: read_string("ImgBbApiKey").unwrap_or_default(),
+            image_api_url,
+            image_api_key,
             video_volume: read_dword("VideoVolume").unwrap_or(100).min(200) as i32,
             video_muted: read_dword("VideoMuted").is_some_and(|value| value != 0),
             video_looping: read_dword("VideoLooping").is_some_and(|value| value != 0),
@@ -208,7 +220,8 @@ impl Settings {
         write_dword("SlideshowMs", self.slideshow_ms);
         write_dword("AutoAdvanceMs", self.auto_advance_ms);
         write_dword("ConfirmDelete", self.confirm_delete as u32);
-        write_string("ImgBbApiKey", &self.imgbb_api_key);
+        write_string("ImageApiUrl", &self.image_api_url);
+        write_string("ImageApiKey", &self.image_api_key);
         self.save_video_preferences();
     }
 
@@ -320,6 +333,18 @@ fn write_dword(name: &str, value: u32) {
             REG_DWORD.0,
             Some((&value as *const u32).cast()),
             std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+fn delete_value(name: &str) {
+    let key = wide(KEY);
+    let name = wide(name);
+    unsafe {
+        let _ = RegDeleteKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
         );
     }
 }

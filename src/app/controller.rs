@@ -81,10 +81,10 @@ use crate::{
     imaging::{DecodeRequest, DocumentId, ImageDocument, ImageError},
     mailbox::Mailbox,
     platform::{
-        clipboard::copy_text,
+        clipboard::{copy_text, read_text},
         image_tools::{PropertiesData, PropertiesEdit},
-        imgbb,
         menu::ThemedMenu,
+        remote::{self, RemoteCatalog, RemotePayload},
         text::{format_bytes, nul_pos, wide, wide_with_nuls},
         theme::apply_window_theme,
         updater::{self, UpdateEvent, UpdateInfo},
@@ -105,13 +105,13 @@ use loader::{CatalogService, DecodeService, DecodeTarget};
 pub(crate) const VIEWER_WINDOW_CLASS: PCWSTR = w!("KGenView.MainWindow");
 const WM_LOAD_DONE: u32 = WM_APP + 1;
 const WM_PREFETCH_DONE: u32 = WM_APP + 2;
-const WM_UPLOAD_DONE: u32 = WM_APP + 3;
 const WM_CATALOG_DONE: u32 = WM_APP + 4;
 const WM_VIEW_DONE: u32 = WM_APP + 5;
 const WM_FILE_DONE: u32 = WM_APP + 6;
 const WM_FOLDER_CHANGED: u32 = WM_APP + 7;
 const WM_MCP_REQUEST: u32 = WM_APP + 8;
 const WM_UPDATE_DONE: u32 = updater::WM_UPDATE_EVENT;
+const WM_REMOTE_DONE: u32 = WM_APP + 10;
 const TIMER_VIEW: usize = 5;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
@@ -169,10 +169,6 @@ struct ArchiveFallback {
 
 type ViewKey = (u64, u64, usize, (u32, u32, u32, u32), (u32, u32));
 
-struct UploadPayload {
-    result: Result<String, String>,
-}
-
 struct BitmapTile {
     bitmap: ID2D1Bitmap,
     left: u32,
@@ -184,6 +180,7 @@ struct BitmapTile {
 
 enum PendingAction {
     Load(PathBuf),
+    Remote(String),
     Install(updater::VerifiedInstaller),
     Close,
     Exit,
@@ -242,7 +239,10 @@ struct AppState {
     view_pending: bool,
     requested_page: usize,
     view_key: Option<ViewKey>,
-    upload_result: Arc<Mailbox<UploadPayload>>,
+    remote_result: Arc<Mailbox<RemotePayload>>,
+    remote_catalog: Option<RemoteCatalog>,
+    remote_opening: bool,
+    remote_download_busy: bool,
     update_events: Arc<Mailbox<UpdateEvent>>,
     update_available: Option<UpdateInfo>,
     update_check: Option<UpdateCheck>,
@@ -269,7 +269,6 @@ struct AppState {
     failed_paths: HashSet<PathBuf>,
     load_started: Option<Instant>,
     load_time_ms: u128,
-    uploading: bool,
     archive_sessions: Vec<ArchiveSession>,
     active_archive: Option<usize>,
     archive_cursor: Option<usize>,

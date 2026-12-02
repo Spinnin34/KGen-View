@@ -34,12 +34,22 @@ impl AppState {
     }
 
     pub(super) fn display_file_location(&self, path: &Path) -> String {
+        if let Some((_, entry)) = self
+            .remote_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.entry_for(path))
+        {
+            return entry.url.clone();
+        }
         self.active_archive_member(path)
             .map(|(archive, member)| format!("{}::{member}", display_path(archive.source_path())))
             .unwrap_or_else(|| display_path(path))
     }
 
     pub(super) fn image_position(&self) -> Option<(usize, usize)> {
+        if let Some(catalog) = &self.remote_catalog {
+            return Some((catalog.active_index + 1, catalog.entries.len()));
+        }
         if let Some(index) = self.active_archive {
             let archive = self.archive_sessions.get(index)?;
             let cursor = self.archive_cursor?;
@@ -52,6 +62,18 @@ impl AppState {
     }
 
     pub(super) fn adjacent_image_path(&self, offset: isize) -> Option<PathBuf> {
+        if let Some(catalog) = &self.remote_catalog {
+            let count = catalog.entries.len();
+            if count == 0 {
+                return None;
+            }
+            let index =
+                (catalog.active_index as isize + offset).rem_euclid(count as isize) as usize;
+            return catalog
+                .entries
+                .get(index)
+                .map(|entry| entry.cache_path.clone());
+        }
         if let Some(index) = self.active_archive {
             let archive = self.archive_sessions.get(index)?;
             return archive.member_path_adjacent(self.archive_cursor?, offset);
@@ -60,6 +82,17 @@ impl AppState {
     }
 
     pub(super) fn edge_image_path(&self, first: bool) -> Option<PathBuf> {
+        if let Some(catalog) = &self.remote_catalog {
+            let index = if first {
+                0
+            } else {
+                catalog.entries.len().checked_sub(1)?
+            };
+            return catalog
+                .entries
+                .get(index)
+                .map(|entry| entry.cache_path.clone());
+        }
         if let Some(index) = self.active_archive {
             let archive = self.archive_sessions.get(index)?;
             return if first {
@@ -76,6 +109,22 @@ impl AppState {
     }
 
     pub(super) fn next_unfailed_image_path(&self, direction: isize) -> Option<PathBuf> {
+        if let Some(catalog) = &self.remote_catalog {
+            let count = catalog.entries.len();
+            if count == 0 {
+                return None;
+            }
+            return (1..=count).find_map(|offset| {
+                let index = (catalog.active_index as isize
+                    + direction.signum().saturating_mul(offset as isize))
+                .rem_euclid(count as isize) as usize;
+                catalog
+                    .entries
+                    .get(index)
+                    .filter(|entry| !self.failed_paths.contains(&entry.cache_path))
+                    .map(|entry| entry.cache_path.clone())
+            });
+        }
         if let Some(index) = self.active_archive {
             let archive = self.archive_sessions.get(index)?;
             return archive.next_member_path_skipping(self.archive_cursor?, direction, |path| {
@@ -229,6 +278,17 @@ impl AppState {
         let title = self.active_path.as_deref().map_or_else(
             || "KGen View".into(),
             |path| {
+                if let Some(catalog) = &self.remote_catalog
+                    && let Some((index, entry)) = catalog.entry_for(path)
+                {
+                    return format!(
+                        "{} — {} / {} — {} — KGen View",
+                        catalog.title,
+                        index + 1,
+                        catalog.entries.len(),
+                        entry.name,
+                    );
+                }
                 if let Some((archive, member)) = self.active_archive_member(path) {
                     let archive_name = archive
                         .source_path()
@@ -331,6 +391,7 @@ impl AppState {
     pub(super) fn perform_action(&mut self, action: PendingAction) {
         match action {
             PendingAction::Load(path) => self.start_load(path),
+            PendingAction::Remote(url) => self.begin_remote_open(url),
             PendingAction::Install(installer) => self.install_after_close(installer),
             PendingAction::Close => {
                 if !self.close_video() {

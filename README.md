@@ -188,17 +188,17 @@ La firma requiere `signtool.exe`, incluido en el Windows SDK.
 
 ## Privacidad y red
 
-KGen View no recopila telemetría. Al iniciar, las copias instaladas consultan las versiones publicadas en GitHub mediante HTTPS. Antes de instalar una actualización, el visor verifica el tamaño y el SHA-256 de la descarga y pide guardar los cambios pendientes. El instalador espera a que se cierre el proceso y, al terminar, reabre el archivo activo o el miembro del ZIP/CBZ. El Administrador de reinicio de Windows coordina las otras ventanas abiertas. Como todavía no hay un certificado Authenticode, el hash comprueba la integridad respecto al manifiesto publicado, pero no autentica por separado al editor. La app también usa la red cuando se selecciona **Copiar enlace directo (ImgBB)**.
+KGen View no recopila telemetría. Al iniciar, las copias instaladas consultan las versiones publicadas en GitHub mediante HTTPS. Antes de instalar una actualización, el visor verifica el tamaño y el SHA-256 de la descarga y pide guardar los cambios pendientes. El instalador espera a que se cierre el proceso y, al terminar, reabre el archivo activo o el miembro del ZIP/CBZ. El Administrador de reinicio de Windows coordina las otras ventanas abiertas. Como todavía no hay un certificado Authenticode, el hash comprueba la integridad respecto al manifiesto publicado, pero no autentica por separado al editor. Los enlaces de imagen y catálogo se descargan mediante HTTPS en segundo plano. KGen limita cada respuesta de imagen a 128 MiB y cada página JSON a 4 MiB.
 
-Esta función necesita una clave API de ImgBB, que se configura desde **Información de imagen**. Al usarla, el archivo original se envía a `api.imgbb.com` mediante HTTPS y el enlace directo resultante se copia al portapapeles. ImgBB limita la subida a imágenes de hasta 32 MiB.
+Usa **Archivo > Abrir enlace o catálogo** para abrir una URL que hayas copiado al portapapeles. También puedes configurar un enlace API de catálogo y una clave de lectura desde **Información**; ese panel se puede abrir aunque todavía no haya una imagen cargada. KGen entiende catálogos JSON que devuelvan imágenes en `items`, `images`, `files` o `results`, con enlaces absolutos o relativos y paginación opcional. En la API Java de Karmancos, configura la URL de un catálogo concreto, con la forma `https://dominio/api/v1/kgen/catalogs/slug`. Para catálogos grandes, las imágenes se descargan al navegar, no todas al abrir el catálogo. KGen limita la caché de cada catálogo a 512 MiB y la lectura del catálogo a dos minutos. Las credenciales solo se envían a enlaces del mismo origen que el enlace API configurado.
 
-La configuración de la aplicación —incluida la clave de ImgBB— se guarda por usuario en el Registro de Windows, bajo:
+La clave de lectura se guarda por usuario en el Registro de Windows, bajo:
 
 ```text
 HKEY_CURRENT_USER\Software\KGenView
 ```
 
-Si no necesitas compartir imágenes, puedes ignorar esta función y KGen View seguirá funcionando sin conexión.
+Si no abres enlaces remotos, KGen View sigue funcionando sin conexión.
 
 ## Control con IA mediante MCP
 
@@ -217,7 +217,7 @@ Configura el cliente MCP para ejecutar el binario de KGen View con ese argumento
 }
 ```
 
-El cliente inicia una instancia de KGen View para esa sesión MCP. Las herramientas permiten consultar el estado, abrir una imagen por ruta absoluta, navegar por la carpeta o los fotogramas, ajustar la vista, alternar presentación o animación, aplicar rotaciones y volteos, y deshacer/rehacer. `convert_image` exporta una copia en un formato instalado en Windows; indica `output_path` y `format` (por ejemplo, `PNG`). La conversión se ejecuta en segundo plano, conserva abierta la imagen original y no sobrescribe un destino existente. No se exponen borrado, subida a ImgBB ni guardado automático de la imagen abierta. El cliente de IA puede recibir la ruta local y los metadatos de la imagen actual.
+El cliente inicia una instancia de KGen View para esa sesión MCP. Las herramientas permiten consultar el estado, abrir una imagen por ruta absoluta, navegar por la carpeta o los fotogramas, ajustar la vista, alternar presentación o animación, aplicar rotaciones y volteos, y deshacer/rehacer. `convert_image` exporta una copia en un formato instalado en Windows; indica `output_path` y `format` (por ejemplo, `PNG`). La conversión se ejecuta en segundo plano, conserva abierta la imagen original y no sobrescribe un destino existente. No se exponen borrado, navegación de catálogos remotos ni guardado automático de la imagen abierta. El cliente de IA puede recibir la ruta local y los metadatos de la imagen actual.
 
 En el uso normal, sin `--mcp`, no se inicia el hilo MCP ni se enumeran formatos para esta función. La conversión solo se prepara tras una llamada MCP y usa el trabajador de operaciones de archivo ya existente; el hilo de interfaz sigue libre para dibujar y responder.
 

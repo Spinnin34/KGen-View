@@ -126,6 +126,15 @@ impl ThemedMenu {
         let file = unsafe { CreatePopupMenu()? };
         unsafe {
             self.item(file, cmd::OPEN, tr(language, Text::Open))?;
+            self.item(
+                file,
+                cmd::COPY_URL,
+                if language == Language::Spanish {
+                    "Abrir enlace o catálogo..."
+                } else {
+                    "Open image link or catalog..."
+                },
+            )?;
             self.item(file, cmd::SAVE_AS, tr(language, Text::SaveAs))?;
             AppendMenuW(file, MF_SEPARATOR, 0, None)?;
             self.item(file, cmd::OPEN_FOLDER, tr(language, Text::OpenFolder))?;
@@ -139,7 +148,6 @@ impl ThemedMenu {
             self.item(edit, cmd::UNDO, tr(language, Text::Undo))?;
             self.item(edit, cmd::REDO, tr(language, Text::Redo))?;
             self.item(edit, cmd::COPY, tr(language, Text::Copy))?;
-            self.item(edit, cmd::COPY_URL, "Copiar enlace directo (ImgBB)")?;
             self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
             AppendMenuW(edit, MF_SEPARATOR, 0, None)?;
             self.item(edit, cmd::HISTOGRAM, tr(language, Text::Histogram))?;

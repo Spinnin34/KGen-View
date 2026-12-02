@@ -8,6 +8,7 @@ mod file_ops;
 mod loading;
 mod mcp;
 mod navigation;
+mod remote_images;
 mod render;
 mod state;
 mod status;

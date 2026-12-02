@@ -1,0 +1,890 @@
+use std::{
+    ffi::c_void,
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
+};
+
+use serde_json::Value;
+use windows::{
+    Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_CONNECT_RETRIES,
+        WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+        WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+        WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+        WinHttpSetTimeouts,
+    },
+    core::PCWSTR,
+};
+
+use crate::platform::text::wide;
+
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_REMOTE_IMAGES: usize = 5_000;
+const MAX_MANIFEST_PAGES: usize = 20;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_CATALOG_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct RemoteEntry {
+    pub name: String,
+    pub url: String,
+    pub cache_path: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct RemoteCatalog {
+    pub title: String,
+    pub entries: Vec<RemoteEntry>,
+    pub active_index: usize,
+    credential_url: String,
+    api_key: String,
+}
+
+impl RemoteCatalog {
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .map(|entry| entry.cache_path.clone())
+            .collect()
+    }
+
+    pub fn index_of(&self, path: &Path) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.cache_path == path)
+    }
+
+    pub fn entry_for(&self, path: &Path) -> Option<(usize, &RemoteEntry)> {
+        let index = self.index_of(path)?;
+        Some((index, self.entries.get(index)?))
+    }
+
+    pub fn load_image(&self, index: usize) -> Result<(), String> {
+        let entry = self
+            .entries
+            .get(index)
+            .ok_or_else(|| "La imagen ya no está en el catálogo remoto.".to_string())?;
+        let response = get(
+            &entry.url,
+            key_for(&entry.url, &self.credential_url, &self.api_key),
+            MAX_IMAGE_BYTES,
+            Instant::now() + REQUEST_TIMEOUT,
+        )?;
+        if !is_image_type(&response.content_type) && image::guess_format(&response.body).is_err() {
+            return Err("El servidor no devolvió una imagen válida.".into());
+        }
+        self.make_cache_space(index, response.body.len() as u64)?;
+        write_cache(&entry.cache_path, &response.body)
+    }
+
+    fn make_cache_space(&self, target_index: usize, incoming_bytes: u64) -> Result<(), String> {
+        let mut cached = Vec::new();
+        let mut total = 0u64;
+        for (index, entry) in self.entries.iter().enumerate() {
+            let Ok(metadata) = fs::metadata(&entry.cache_path) else {
+                continue;
+            };
+            let size = metadata.len();
+            total = total.saturating_add(size);
+            cached.push((
+                index,
+                metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                size,
+                entry.cache_path.as_path(),
+            ));
+        }
+        if total.saturating_add(incoming_bytes) <= MAX_CATALOG_CACHE_BYTES {
+            return Ok(());
+        }
+        cached.sort_by_key(|(_, modified, _, _)| *modified);
+        for (index, _, size, path) in cached {
+            if index == target_index || index == self.active_index {
+                continue;
+            }
+            if fs::remove_file(path).is_ok() {
+                total = total.saturating_sub(size);
+            }
+            if total.saturating_add(incoming_bytes) <= MAX_CATALOG_CACHE_BYTES {
+                return Ok(());
+            }
+        }
+        if total.saturating_add(incoming_bytes) <= MAX_CATALOG_CACHE_BYTES {
+            Ok(())
+        } else {
+            Err("La caché de este catálogo alcanzó el límite de 512 MiB.".into())
+        }
+    }
+}
+
+pub struct RemotePayload {
+    pub generation: u64,
+    pub event: RemoteEvent,
+}
+
+pub enum RemoteEvent {
+    Catalog(Result<RemoteCatalog, String>),
+    ImageReady {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
+}
+
+pub fn resolve(
+    url: &str,
+    credential_url: &str,
+    api_key: &str,
+    cache_dir: &Path,
+) -> Result<RemoteCatalog, String> {
+    validate_https_url(url)?;
+    fs::create_dir_all(cache_dir)
+        .map_err(|error| format!("No se pudo preparar la caché remota: {error}"))?;
+    let credential_url = credential_url.trim().to_owned();
+    let api_key = api_key.trim().to_owned();
+    let mut request_url = url.trim().to_owned();
+    let mut entries = Vec::new();
+    let mut title = String::new();
+    let mut page = 1usize;
+    let deadline = Instant::now() + CATALOG_TIMEOUT;
+
+    loop {
+        if page > MAX_MANIFEST_PAGES || entries.len() >= MAX_REMOTE_IMAGES {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("La lectura del catálogo superó el límite de dos minutos.".into());
+        }
+        let limit = if page == 1 {
+            MAX_IMAGE_BYTES
+        } else {
+            MAX_MANIFEST_BYTES
+        };
+        let response = get(
+            &request_url,
+            key_for(&request_url, &credential_url, &api_key),
+            limit,
+            deadline,
+        )?;
+        if is_image_type(&response.content_type) || image::guess_format(&response.body).is_ok() {
+            let content_type = response.content_type.clone();
+            let entry = RemoteEntry {
+                name: filename_from_url(url),
+                url: url.trim().to_owned(),
+                cache_path: entry_path(cache_dir, 0, url, &content_type, &filename_from_url(url)),
+            };
+            write_cache(&entry.cache_path, &response.body)?;
+            return Ok(RemoteCatalog {
+                title: entry.name.clone(),
+                entries: vec![entry],
+                active_index: 0,
+                credential_url,
+                api_key,
+            });
+        }
+
+        let json: Value = serde_json::from_slice(&response.body).map_err(|_| {
+            "El enlace no devolvió una imagen ni un catálogo JSON válido.".to_string()
+        })?;
+        let page_entries = image_items(&json);
+        if page_entries.is_empty() {
+            if entries.is_empty() {
+                return Err("La respuesta de la API no contiene imágenes para mostrar.".into());
+            }
+            break;
+        }
+        if title.is_empty() {
+            title = catalog_title(&json).unwrap_or_default();
+        }
+        for item in page_entries {
+            if entries.len() >= MAX_REMOTE_IMAGES {
+                break;
+            }
+            let Some(raw_url) = image_url(item) else {
+                continue;
+            };
+            let Some(absolute_url) = resolve_url(&request_url, raw_url) else {
+                continue;
+            };
+            let content_type = item
+                .get("contentType")
+                .or_else(|| item.get("content_type"))
+                .or_else(|| item.get("mimeType"))
+                .or_else(|| item.get("mime_type"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if !content_type.is_empty() && !is_image_type(&content_type) {
+                continue;
+            }
+            let name = item
+                .get("name")
+                .or_else(|| item.get("filename"))
+                .or_else(|| item.get("fileName"))
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| filename_from_url(&absolute_url));
+            let index = entries.len();
+            let cache_path = entry_path(cache_dir, index, &absolute_url, &content_type, &name);
+            entries.push(RemoteEntry {
+                name,
+                url: absolute_url,
+                cache_path,
+            });
+        }
+
+        if !has_more(&json) || entries.len() >= MAX_REMOTE_IMAGES {
+            break;
+        }
+        let Some(next) = next_page_url(&request_url, &json, page + 1) else {
+            break;
+        };
+        request_url = next;
+        page += 1;
+    }
+
+    if entries.is_empty() {
+        return Err("La respuesta de la API no contiene imágenes válidas.".into());
+    }
+    if title.is_empty() {
+        title = filename_from_url(url);
+    }
+    Ok(RemoteCatalog {
+        title,
+        entries,
+        active_index: 0,
+        credential_url,
+        api_key,
+    })
+}
+
+fn get(
+    url: &str,
+    api_key: Option<&str>,
+    max_bytes: u64,
+    deadline: Instant,
+) -> Result<HttpResponse, String> {
+    if Instant::now() >= deadline {
+        return Err("La solicitud superó el tiempo máximo permitido.".into());
+    }
+    let request_deadline = (Instant::now() + REQUEST_TIMEOUT).min(deadline);
+    let (host, port, path) = parse_https_url(url)?;
+    let user_agent = wide("KGen View");
+    let host_wide = wide(&host);
+    let path_wide = wide(&path);
+    let session = InternetHandle(unsafe {
+        WinHttpOpen(
+            PCWSTR(user_agent.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        )
+    });
+    if session.0.is_null() {
+        return Err("No se pudo iniciar una conexión segura con el servidor.".into());
+    }
+    unsafe {
+        WinHttpSetTimeouts(session.0, 3_000, 4_000, 10_000, 30_000)
+            .map_err(|error| format!("No se pudieron configurar los tiempos de red: {error}"))?;
+        WinHttpSetOption(
+            Some(session.0),
+            WINHTTP_OPTION_CONNECT_RETRIES,
+            Some(&1u32.to_ne_bytes()),
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    let connection =
+        InternetHandle(unsafe { WinHttpConnect(session.0, PCWSTR(host_wide.as_ptr()), port, 0) });
+    if connection.0.is_null() {
+        return Err("No se pudo conectar con el servidor de imágenes.".into());
+    }
+    let get_method = wide("GET");
+    let request = InternetHandle(unsafe {
+        WinHttpOpenRequest(
+            connection.0,
+            PCWSTR(get_method.as_ptr()),
+            PCWSTR(path_wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        )
+    });
+    if request.0.is_null() {
+        return Err("No se pudo preparar la solicitud al servidor.".into());
+    }
+    let max_redirects = if api_key.is_some() { 0u32 } else { 3u32 }.to_ne_bytes();
+    let no_https_downgrade = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
+    let response_timeout = request_deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .clamp(1, 30_000) as u32;
+    let response_timeout = response_timeout.to_ne_bytes();
+    unsafe {
+        WinHttpSetOption(
+            Some(request.0),
+            WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
+            Some(&max_redirects),
+        )
+        .map_err(|error| error.to_string())?;
+        WinHttpSetOption(
+            Some(request.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&no_https_downgrade),
+        )
+        .map_err(|error| error.to_string())?;
+        WinHttpSetOption(
+            Some(request.0),
+            WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+            Some(&response_timeout),
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    let headers = api_key.map_or_else(Vec::new, |key| wide(&format!("X-KGen-Read-Key: {key}\r\n")));
+    unsafe {
+        WinHttpSendRequest(
+            request.0,
+            if headers.is_empty() {
+                None
+            } else {
+                Some(&headers)
+            },
+            None,
+            0,
+            0,
+            0,
+        )
+        .map_err(|error| format!("No se pudo enviar la solicitud al servidor: {error}"))?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut())
+            .map_err(|error| format!("El servidor no completó la respuesta: {error}"))?;
+    }
+    let mut status_code = 0u32;
+    let mut status_bytes = std::mem::size_of::<u32>() as u32;
+    let mut header_index = 0u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut status_code as *mut u32).cast()),
+            &mut status_bytes,
+            &mut header_index,
+        )
+    }
+    .map_err(|error| format!("No se pudo leer la respuesta del servidor: {error}"))?;
+    if !(200..300).contains(&status_code) {
+        return Err(match status_code {
+            401 | 403 => {
+                "La API rechazó la credencial de lectura configurada en Información de imagen."
+                    .into()
+            }
+            404 => "El enlace no existe en el servidor.".into(),
+            _ => format!("El servidor respondió con HTTP {status_code}."),
+        });
+    }
+    let content_type = response_content_type(request.0);
+    let binary_image = is_image_type(&content_type)
+        || (content_type.is_empty() || content_type == "application/octet-stream")
+            && url_extension(url).is_some();
+    let effective_limit = if binary_image {
+        MAX_IMAGE_BYTES
+    } else {
+        MAX_MANIFEST_BYTES.min(max_bytes)
+    };
+    let mut body = Vec::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        if Instant::now() >= deadline {
+            return Err("La solicitud superó el tiempo máximo permitido.".into());
+        }
+        let mut read = 0u32;
+        unsafe {
+            WinHttpReadData(
+                request.0,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut read,
+            )
+        }
+        .map_err(|error| format!("La descarga desde el servidor falló: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        let _size = (body.len() as u64)
+            .checked_add(read as u64)
+            .filter(|size| *size <= effective_limit)
+            .ok_or_else(|| "La respuesta supera el tamaño máximo permitido.".to_string())?;
+        body.reserve(read as usize);
+        body.extend_from_slice(&buffer[..read as usize]);
+    }
+    Ok(HttpResponse { content_type, body })
+}
+
+fn response_content_type(request: *mut c_void) -> String {
+    let mut buffer = [0u16; 512];
+    let mut bytes = std::mem::size_of_val(&buffer) as u32;
+    let mut index = 0u32;
+    if unsafe {
+        WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_CONTENT_TYPE,
+            PCWSTR::null(),
+            Some(buffer.as_mut_ptr().cast()),
+            &mut bytes,
+            &mut index,
+        )
+    }
+    .is_err()
+    {
+        return String::new();
+    }
+    let end = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..end])
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn image_items(value: &Value) -> Vec<&Value> {
+    if let Some(items) = value.as_array() {
+        return items.iter().collect();
+    }
+    let Some(object) = value.as_object() else {
+        return Vec::new();
+    };
+    for key in ["items", "images", "files", "results", "entries"] {
+        if let Some(items) = object.get(key).and_then(Value::as_array) {
+            return items.iter().collect();
+        }
+    }
+    for key in ["data", "catalog", "result"] {
+        if let Some(nested) = object.get(key) {
+            let found = image_items(nested);
+            if !found.is_empty() {
+                return found;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn image_url(value: &Value) -> Option<&str> {
+    [
+        "url",
+        "imageUrl",
+        "image_url",
+        "directUrl",
+        "direct_url",
+        "downloadUrl",
+        "download_url",
+        "src",
+        "href",
+    ]
+    .iter()
+    .find_map(|key| value.get(*key).and_then(Value::as_str))
+    .filter(|url| !url.trim().is_empty())
+}
+
+fn catalog_title(value: &Value) -> Option<String> {
+    value
+        .get("catalog")
+        .and_then(|catalog| {
+            catalog
+                .get("name")
+                .or_else(|| catalog.get("title"))
+                .or_else(|| catalog.get("slug"))
+        })
+        .and_then(Value::as_str)
+        .or_else(|| value.get("title").and_then(Value::as_str))
+        .or_else(|| value.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+fn has_more(value: &Value) -> bool {
+    value
+        .get("hasMore")
+        .or_else(|| value.get("has_more"))
+        .or_else(|| value.get("hasNext"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            value
+                .get("nextCursor")
+                .or_else(|| value.get("next_cursor"))
+                .or_else(|| value.get("next"))
+                .or_else(|| value.get("nextUrl"))
+                .or_else(|| value.get("next_url"))
+                .is_some_and(|next| !next.is_null() && next.as_str() != Some(""))
+        })
+}
+
+fn next_page_url(current: &str, value: &Value, next_page: usize) -> Option<String> {
+    if let Some(next) = value
+        .get("next")
+        .or_else(|| value.get("nextUrl"))
+        .or_else(|| value.get("next_url"))
+        .and_then(Value::as_str)
+    {
+        let absolute = resolve_url(current, next)?;
+        if origin(&absolute) == origin(current) {
+            return Some(absolute);
+        }
+        return None;
+    }
+    if let Some(cursor) = value
+        .get("nextCursor")
+        .or_else(|| value.get("next_cursor"))
+        .and_then(Value::as_str)
+    {
+        return Some(set_query(current, "after", cursor));
+    }
+    let _current_limit = value
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(500)
+        .clamp(1, 500);
+    Some(set_query(
+        &set_query(current, "limit", "500"),
+        "page",
+        &next_page.to_string(),
+    ))
+}
+
+fn set_query(url: &str, key: &str, value: &str) -> String {
+    let (without_fragment, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let (base, query) = without_fragment
+        .split_once('?')
+        .unwrap_or((without_fragment, ""));
+    let mut pairs: Vec<String> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && pair.split('=').next() != Some(key))
+        .map(str::to_owned)
+        .collect();
+    let encoded = percent_encode(value);
+    pairs.push(format!("{key}={encoded}"));
+    let mut result = format!("{base}?{}", pairs.join("&"));
+    if !fragment.is_empty() {
+        result.push('#');
+        result.push_str(fragment);
+    }
+    result
+}
+
+fn resolve_url(base: &str, value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.starts_with("https://") {
+        validate_https_url(value).ok()?;
+        return Some(value.to_owned());
+    }
+    if value.starts_with("//") {
+        let absolute = format!("https:{value}");
+        validate_https_url(&absolute).ok()?;
+        return Some(absolute);
+    }
+    let (origin, path) = split_origin_path(base)?;
+    let absolute = if value.starts_with('/') {
+        format!("{origin}{value}")
+    } else {
+        let directory = path.rsplit_once('/').map_or("/", |(prefix, _)| prefix);
+        format!("{origin}{directory}/{value}")
+    };
+    validate_https_url(&absolute).ok()?;
+    Some(absolute)
+}
+
+fn split_origin_path(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://")?;
+    let boundary = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..boundary];
+    let suffix = &rest[boundary..];
+    if authority.is_empty() {
+        return None;
+    }
+    let origin = format!("https://{authority}");
+    let path = if suffix.starts_with('/') {
+        suffix.to_owned()
+    } else if suffix.starts_with('?') {
+        format!("/{suffix}")
+    } else {
+        "/".to_owned()
+    };
+    Some((origin, path))
+}
+
+fn entry_path(dir: &Path, index: usize, url: &str, content_type: &str, name: &str) -> PathBuf {
+    let ext = image_extension(content_type)
+        .or_else(|| url_extension(url))
+        .unwrap_or("jpg");
+    let safe_name = name
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        .take(64)
+        .collect::<String>();
+    let suffix = if safe_name.is_empty() {
+        String::new()
+    } else {
+        format!("-{safe_name}")
+    };
+    dir.join(format!("{:05}{suffix}.{ext}", index + 1))
+}
+
+fn filename_from_url(url: &str) -> String {
+    let path = url
+        .split('#')
+        .next()
+        .unwrap_or(url)
+        .split('?')
+        .next()
+        .unwrap_or(url);
+    path.rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("remote-image")
+        .to_owned()
+}
+
+fn image_extension(content_type: &str) -> Option<&'static str> {
+    match content_type
+        .split(';')
+        .next()?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/bmp" => Some("bmp"),
+        "image/svg+xml" => Some("svg"),
+        "image/tiff" => Some("tiff"),
+        "image/avif" => Some("avif"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("ico"),
+        "image/jxl" => Some("jxl"),
+        "image/x-exr" => Some("exr"),
+        _ => None,
+    }
+}
+
+fn url_extension(url: &str) -> Option<&'static str> {
+    let path = url.split('#').next()?.split('?').next()?;
+    match path.rsplit('.').next()?.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => Some("jpg"),
+        "png" => Some("png"),
+        "gif" => Some("gif"),
+        "webp" => Some("webp"),
+        "bmp" => Some("bmp"),
+        "svg" => Some("svg"),
+        "tif" | "tiff" => Some("tiff"),
+        "avif" => Some("avif"),
+        "ico" => Some("ico"),
+        "jxl" => Some("jxl"),
+        "exr" => Some("exr"),
+        "hdr" => Some("hdr"),
+        "qoi" => Some("qoi"),
+        "tga" => Some("tga"),
+        "pnm" | "ppm" | "pgm" | "pbm" => Some("pnm"),
+        _ => None,
+    }
+}
+
+fn is_image_type(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|value| value.trim().to_ascii_lowercase().starts_with("image/"))
+}
+
+fn write_cache(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "La ruta de caché no es válida.".to_string())?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("No se pudo preparar la caché de imágenes: {error}"))?;
+    let partial = path.with_extension(format!(
+        "{}.partial",
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("img")
+    ));
+    if let Err(error) = fs::write(&partial, bytes) {
+        let _ = fs::remove_file(&partial);
+        return Err(format!("No se pudo guardar la imagen descargada: {error}"));
+    }
+    fs::rename(&partial, path).map_err(|error| {
+        let _ = fs::remove_file(&partial);
+        format!("No se pudo completar la caché de la imagen: {error}")
+    })
+}
+
+pub fn validate_https_url(url: &str) -> Result<(), String> {
+    parse_https_url(url).map(|_| ())
+}
+
+fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
+    let value = url.trim();
+    let rest = value
+        .strip_prefix("https://")
+        .ok_or_else(|| "Los enlaces remotos deben usar HTTPS.".to_string())?;
+    if value.len() > 4096
+        || value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("El enlace remoto contiene caracteres no válidos.".into());
+    }
+    let boundary = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..boundary];
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return Err("El enlace remoto no contiene un servidor válido.".into());
+    }
+    let (host, port) = if let Some(ipv6) = authority.strip_prefix('[') {
+        let close = ipv6
+            .find(']')
+            .ok_or_else(|| "El servidor IPv6 no es válido.".to_string())?;
+        let host = &ipv6[..close];
+        let suffix = &ipv6[close + 1..];
+        let port = if suffix.is_empty() {
+            443
+        } else {
+            suffix
+                .strip_prefix(':')
+                .ok_or_else(|| "El puerto del servidor no es válido.".to_string())?
+                .parse::<u16>()
+                .map_err(|_| "El puerto del servidor no es válido.".to_string())?
+        };
+        (host, port)
+    } else if let Some((host, raw_port)) = authority.rsplit_once(':') {
+        if host.contains(':') {
+            return Err("El servidor remoto no es válido.".into());
+        }
+        let port = raw_port
+            .parse::<u16>()
+            .map_err(|_| "El puerto del servidor no es válido.".to_string())?;
+        (host, port)
+    } else {
+        (authority, 443)
+    };
+    if host.is_empty()
+        || !host.is_ascii()
+        || host.chars().any(|character| {
+            !(character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | ':'))
+        })
+    {
+        return Err("El servidor remoto no es válido.".into());
+    }
+    let suffix = &rest[boundary..];
+    let path = suffix.split('#').next().unwrap_or_default();
+    let path = if path.is_empty() {
+        "/".to_owned()
+    } else if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path.to_owned()
+    };
+    Ok((host.to_owned(), port, path))
+}
+
+fn origin(url: &str) -> Option<String> {
+    let (host, port, _) = parse_https_url(url).ok()?;
+    Some(format!("{}:{}", host.to_ascii_lowercase(), port))
+}
+
+fn key_for<'a>(url: &str, credential_url: &str, api_key: &'a str) -> Option<&'a str> {
+    (!api_key.is_empty()
+        && api_key.len() <= 256
+        && api_key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        && origin(url).is_some()
+        && origin(url) == origin(credential_url))
+    .then_some(api_key)
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+struct HttpResponse {
+    content_type: String,
+    body: Vec<u8>,
+}
+
+struct InternetHandle(*mut c_void);
+
+impl Drop for InternetHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_https_urls_and_rejects_credentials_and_plain_http() {
+        assert!(validate_https_url("https://images.example.test/api/catalog").is_ok());
+        assert!(validate_https_url("http://images.example.test/api/catalog").is_err());
+        assert!(validate_https_url("https://user:pass@images.example.test/api").is_err());
+    }
+
+    #[test]
+    fn resolves_relative_image_urls_against_api_origin() {
+        assert_eq!(
+            resolve_url(
+                "https://images.example.test/api/catalog/one",
+                "/images/a.png"
+            ),
+            Some("https://images.example.test/images/a.png".into())
+        );
+        assert_eq!(
+            resolve_url("https://images.example.test/api/catalog/one", "../b.png"),
+            Some("https://images.example.test/api/catalog/../b.png".into())
+        );
+    }
+
+    #[test]
+    fn query_parameters_are_replaced_without_losing_other_values() {
+        let url = set_query("https://host.test/catalog?tags=1&page=1", "page", "2");
+        assert!(url.contains("tags=1"));
+        assert!(url.contains("page=2"));
+        assert_eq!(url.matches("page=").count(), 1);
+    }
+
+    #[test]
+    fn reads_paginated_image_items_from_an_api_envelope() {
+        let response: Value = serde_json::from_str(
+            r#"{"catalog":{"slug":"cats","name":"Cats"},"items":[{"filename":"a.png","contentType":"image/png","url":"/api/images/a"}],"hasMore":true,"page":1,"limit":100}"#,
+        )
+        .unwrap();
+        let items = image_items(&response);
+        assert_eq!(items.len(), 1);
+        assert_eq!(image_url(items[0]), Some("/api/images/a"));
+        assert_eq!(catalog_title(&response).as_deref(), Some("Cats"));
+        assert!(has_more(&response));
+        let next = next_page_url("https://host.test/catalog", &response, 2).unwrap();
+        assert!(next.contains("limit=500"));
+        assert!(next.contains("page=2"));
+    }
+}

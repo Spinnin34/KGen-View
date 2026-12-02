@@ -121,6 +121,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 && let Some(path) = state.current_path()
                 && MediaKind::of(path) == MediaKind::Image
                 && state.active_archive.is_none()
+                && state.remote_catalog.is_none()
             {
                 state
                     .catalog_loader
@@ -427,9 +428,9 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
-        WM_UPLOAD_DONE => {
-            if let Some(payload) = state.upload_result.take() {
-                state.accept_upload(payload);
+        WM_REMOTE_DONE => {
+            if let Some(payload) = state.remote_result.take() {
+                state.accept_remote(payload);
             }
             LRESULT(0)
         }
@@ -524,7 +525,7 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_DESTROY => {
             set_video_cursor_hidden(false);
             state.alive.store(false, Ordering::Release);
-            state.upload_result.close();
+            state.remote_result.close();
             state.update_events.close();
             state.settings.save();
             unsafe {

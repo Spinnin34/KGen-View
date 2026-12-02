@@ -1,11 +1,13 @@
 use super::*;
 
-pub(super) const CLIENT: (i32, i32) = (560, 552);
+pub(super) const CLIENT: (i32, i32) = (660, 594);
 const FILE_NAME: i32 = 400;
 const AUTHOR: i32 = 401;
 const DESCRIPTION: i32 = 402;
-const API_KEY: i32 = 403;
+const API_URL: i32 = 403;
+const API_KEY: i32 = 404;
 
+#[derive(Default)]
 pub struct PropertiesData {
     pub file_name: String,
     pub folder: String,
@@ -24,14 +26,16 @@ pub struct PropertiesData {
     pub load_time: String,
     pub author: String,
     pub description: String,
-    pub api_key: String,
+    pub image_api_url: String,
+    pub image_api_key: String,
 }
 
 pub struct PropertiesEdit {
     pub file_name: String,
     pub author: String,
     pub description: String,
-    pub api_key: String,
+    pub image_api_url: String,
+    pub image_api_key: String,
 }
 
 pub(super) struct Panel {
@@ -46,16 +50,16 @@ impl Panel {
 
     pub fn create(&self, hwnd: HWND, d: &Dialog) -> HWND {
         let data = &self.data;
-        d.group(hwnd, d.text("Archivo", "File"), [8, 5, 544, 112]);
+        d.group(hwnd, d.text("Archivo", "File"), [8, 5, 644, 112]);
         d.group(
             hwnd,
             d.text("Datos de la imagen", "Image details"),
-            [8, 121, 544, 270],
+            [8, 121, 644, 270],
         );
         d.group(
             hwnd,
             d.text("Campos editables", "Editable fields"),
-            [8, 395, 544, 113],
+            [8, 395, 644, 156],
         );
 
         let filename = field(
@@ -166,10 +170,21 @@ impl Panel {
         field(
             hwnd,
             d,
-            API_KEY,
-            d.text("Clave API ImgBB", "ImgBB API key"),
-            &data.api_key,
+            API_URL,
+            d.text("Enlace del catálogo API", "Catalog API URL"),
+            &data.image_api_url,
             479,
+            20,
+            false,
+            true,
+        );
+        field(
+            hwnd,
+            d,
+            API_KEY,
+            d.text("Clave de lectura KGen", "KGen read key"),
+            &data.image_api_key,
+            503,
             20,
             false,
             true,
@@ -179,14 +194,14 @@ impl Panel {
             ACCEPT,
             d.text("Guardar", "Save"),
             BS_DEFPUSHBUTTON,
-            [360, 519, 90, 25],
+            [450, 559, 90, 25],
         );
         d.button(
             hwnd,
             CANCEL,
             d.text("Cancelar", "Cancel"),
             BS_PUSHBUTTON,
-            [462, 519, 90, 25],
+            [552, 559, 90, 25],
         );
         filename
     }
@@ -199,7 +214,8 @@ impl Panel {
             file_name: read(hwnd, FILE_NAME),
             author: read(hwnd, AUTHOR),
             description: read(hwnd, DESCRIPTION),
-            api_key: read(hwnd, API_KEY),
+            image_api_url: read(hwnd, API_URL),
+            image_api_key: read(hwnd, API_KEY),
         });
         true
     }
@@ -216,8 +232,11 @@ fn field(
     read_only: bool,
     border: bool,
 ) -> HWND {
-    d.label(hwnd, 0, label, [18, y + 2, 141, 18]);
+    d.label(hwnd, 0, label, [18, y + 2, 185, 18]);
     let mut style = WS_TABSTOP;
+    if id == API_KEY {
+        style |= WINDOW_STYLE(ES_PASSWORD as u32);
+    }
     if border {
         style |= WS_BORDER;
     }
@@ -229,7 +248,7 @@ fn field(
     } else {
         style |= WINDOW_STYLE(ES_AUTOHSCROLL as u32);
     }
-    d.control(hwnd, id, w!("EDIT"), value, style, [165, y, 376, height])
+    d.control(hwnd, id, w!("EDIT"), value, style, [210, y, 420, height])
 }
 
 fn read(hwnd: HWND, id: i32) -> String {

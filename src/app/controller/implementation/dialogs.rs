@@ -225,7 +225,22 @@ impl AppState {
         if self.file_busy {
             return;
         }
-        let Some(doc) = &self.document else { return };
+        let Some(doc) = &self.document else {
+            let data = PropertiesData {
+                image_api_url: self.settings.image_api_url.clone(),
+                image_api_key: self.settings.image_api_key.clone(),
+                ..PropertiesData::default()
+            };
+            if let Some(edit) = crate::platform::image_tools::show_properties(
+                self.hwnd,
+                self.settings.is_dark(),
+                self.lang(),
+                data,
+            ) {
+                self.finish_properties(edit);
+            }
+            return;
+        };
         let spanish = self.lang() == Language::Spanish;
         let frame = doc.current_frame();
         let (width, height) = doc.view_dimensions();
@@ -335,7 +350,8 @@ impl AppState {
             },
             author,
             description,
-            api_key: self.settings.imgbb_api_key.clone(),
+            image_api_url: self.settings.image_api_url.clone(),
+            image_api_key: self.settings.image_api_key.clone(),
         };
         let Some(edit) = crate::platform::image_tools::show_properties(
             self.hwnd,
@@ -351,6 +367,7 @@ impl AppState {
     pub(super) fn apply_properties(&mut self, edit: PropertiesEdit) {
         let spanish = self.lang() == Language::Spanish;
         let Some(old_path) = self.document.as_ref().map(|document| document.path.clone()) else {
+            self.finish_properties(edit);
             return;
         };
         let old_name = self
@@ -422,11 +439,31 @@ impl AppState {
     }
 
     pub(super) fn finish_properties(&mut self, edit: PropertiesEdit) {
-        if self.settings.imgbb_api_key != edit.api_key.trim() {
-            self.settings.imgbb_api_key = edit.api_key.trim().into();
+        let image_api_url = edit.image_api_url.trim().to_owned();
+        let image_api_key = edit.image_api_key.trim().to_owned();
+        if !image_api_url.is_empty()
+            && let Err(error) = crate::platform::remote::validate_https_url(&image_api_url)
+        {
+            self.show_error(&error);
+            return;
+        }
+        if image_api_key.len() > 256
+            || image_api_key
+                .bytes()
+                .any(|byte| !(0x21..=0x7e).contains(&byte))
+        {
+            self.show_error("La clave de lectura no es válida.");
+            return;
+        }
+        if self.settings.image_api_url != image_api_url
+            || self.settings.image_api_key != image_api_key
+        {
+            self.settings.image_api_url = image_api_url;
+            self.settings.image_api_key = image_api_key;
             self.settings.save();
         }
         let Some(document) = &mut self.document else {
+            self.update_status(None);
             return;
         };
         let changed = set_metadata_value(document, "Autor", edit.author.trim())

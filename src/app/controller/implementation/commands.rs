@@ -95,7 +95,7 @@ impl AppState {
                 doc.redo();
             }),
             cmd::COPY => self.copy_image(),
-            cmd::COPY_URL => self.copy_url(),
+            cmd::COPY_URL => self.open_remote_link(),
             cmd::CROP => self.crop(),
             cmd::HISTOGRAM => self.open_histogram(),
             cmd::CANVAS_SIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Canvas),
@@ -160,7 +160,7 @@ impl AppState {
             }
             cmd::ABOUT => {
                 let about = format!(
-                    "KGen View {}\n\nVisor nativo para Windows\nRust + WIC + Direct2D\nLicencia MIT\n\nSin telemetría. KGen busca actualizaciones al abrirse y permite comprobarlas en Opciones. En copias portables, el botón abre la descarga de GitHub. Copiar enlace usa ImgBB.",
+                    "KGen View {}\n\nVisor nativo para Windows\nRust + WIC + Direct2D\nLicencia MIT\n\nSin telemetría. KGen busca actualizaciones al abrirse y permite comprobarlas en Opciones. En copias portables, el botón abre la descarga de GitHub. Los enlaces e imágenes remotos se consultan mediante conexiones HTTPS.",
                     env!("CARGO_PKG_VERSION")
                 );
                 let text = wide(&about);

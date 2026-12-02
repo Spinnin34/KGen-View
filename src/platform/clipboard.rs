@@ -3,8 +3,10 @@ use std::ptr;
 use windows::Win32::{
     Foundation::{GlobalFree, HANDLE, HWND},
     System::{
-        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+        },
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         Ole::{CF_DIB, CF_UNICODETEXT},
     },
 };
@@ -40,6 +42,36 @@ pub fn copy_text(hwnd: HWND, value: &str) {
         }
         let _ = CloseClipboard();
     }
+}
+
+pub fn read_text(hwnd: HWND) -> Option<String> {
+    unsafe { OpenClipboard(Some(hwnd)).ok()? };
+    let result = unsafe {
+        (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+            let memory = windows::Win32::Foundation::HGLOBAL(handle.0);
+            let size = GlobalSize(memory) / 2;
+            let pointer = GlobalLock(memory);
+            if pointer.is_null() || size == 0 {
+                if !pointer.is_null() {
+                    let _ = GlobalUnlock(memory);
+                }
+                return None;
+            }
+            let units = std::slice::from_raw_parts(pointer.cast::<u16>(), size.min(32_768));
+            let end = units
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(units.len());
+            let value = String::from_utf16_lossy(&units[..end]);
+            let _ = GlobalUnlock(memory);
+            Some(value)
+        })()
+    };
+    unsafe {
+        let _ = CloseClipboard();
+    }
+    result
 }
 
 /// Prepared off the UI thread; Windows takes ownership only after publication.

@@ -17,6 +17,17 @@ impl AppState {
         if self.video.as_ref().is_some_and(|view| view.closing) {
             return;
         }
+        self.remote_opening = false;
+        self.remote_download_busy = false;
+        let is_remote_entry = self
+            .remote_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.index_of(&path).is_some());
+        if !is_remote_entry {
+            self.remote_catalog = None;
+            self.remote_opening = false;
+            self.remote_download_busy = false;
+        }
         self.close_canvas();
         let started = Instant::now();
         self.cancel_wheel_navigation();
@@ -37,7 +48,7 @@ impl AppState {
         // Catalog entries have already been normalized by the initial scan.
         // Archive member paths are session identities; canonicalizing them can
         // change their spelling and break that identity on Windows.
-        let path = if known_archive.is_some() || self.catalog.contains(&path) {
+        let path = if known_archive.is_some() || is_remote_entry || self.catalog.contains(&path) {
             path
         } else {
             path.canonicalize().unwrap_or(path)
@@ -86,7 +97,9 @@ impl AppState {
 
         let is_archive_member = self.active_archive.is_some();
         let kind = MediaKind::of(&path);
-        if !opening_archive && !is_archive_member {
+        if !opening_archive && !is_archive_member && is_remote_entry {
+            self.catalog.update_index(&path);
+        } else if !opening_archive && !is_archive_member {
             if self.catalog.matches(&path, kind) && self.catalog.contains(&path) {
                 self.catalog.update_index(&path);
             } else {
@@ -102,6 +115,19 @@ impl AppState {
             return;
         }
         self.stop_video();
+
+        if is_remote_entry && !path.is_file() {
+            self.update_status(Some("Descargando imagen remota…"));
+            let Some(index) = self
+                .remote_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.index_of(&path))
+            else {
+                return;
+            };
+            self.start_remote_image_download(path, index);
+            return;
+        }
 
         let cached_index = self.cache.iter().position(|(cached, _)| *cached == path);
         let cached_document = cached_index.map(|index| {
@@ -160,6 +186,10 @@ impl AppState {
             result => result,
         };
         let archive_open_error = archive::is_archive_path(&path) && archive.is_none();
+        let is_remote_entry = self
+            .remote_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.index_of(&path).is_some());
         let loaded_archive_index = if let Some(archive) = archive {
             self.cache.clear();
             self.cache_bytes = 0;
@@ -206,6 +236,14 @@ impl AppState {
                     self.catalog_stamp = None;
                 }
                 self.failed_paths.remove(&path);
+                if let Some(index) = self
+                    .remote_catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.index_of(&path))
+                    && let Some(catalog) = self.remote_catalog.as_mut()
+                {
+                    catalog.active_index = index;
+                }
                 self.active_path = Some(path.clone());
                 let (width, height) = document.view_dimensions();
                 self.center = (width as f32 / 2.0, height as f32 / 2.0);
@@ -213,12 +251,13 @@ impl AppState {
                 self.document = Some(document);
                 self.retain_active_archive_session();
                 self.refresh_restart_registration();
-                self.folder_watcher.watch(if self.active_archive.is_some() {
-                    None
-                } else {
-                    path.parent().map(Path::to_path_buf)
-                });
-                if self.folder_dirty && !is_archive_member {
+                self.folder_watcher
+                    .watch(if self.active_archive.is_some() || is_remote_entry {
+                        None
+                    } else {
+                        path.parent().map(Path::to_path_buf)
+                    });
+                if self.folder_dirty && !is_archive_member && !is_remote_entry {
                     self.folder_dirty = false;
                     self.catalog_loader
                         .submit(self.generation, path.clone(), self.hwnd);
@@ -234,7 +273,7 @@ impl AppState {
                 self.invalidate_image();
                 self.present_startup_window();
                 self.prepare_opened_image_view((width, height));
-                if self.pending_catalog.is_none() && self.prefetch_enabled {
+                if self.pending_catalog.is_none() && self.prefetch_enabled && !is_remote_entry {
                     self.start_prefetch();
                 }
             }
@@ -320,7 +359,7 @@ impl AppState {
     }
 
     pub(super) fn start_prefetch(&self) {
-        if unsafe { IsIconic(self.hwnd).as_bool() } {
+        if unsafe { IsIconic(self.hwnd).as_bool() } || self.remote_catalog.is_some() {
             return;
         }
         // Keep the next two bounded previews ready in the current direction.

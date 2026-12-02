@@ -53,7 +53,7 @@ const ITEMS: [ToolbarItem; 11] = [
         command: commands::COPY_URL,
         group: 2,
         icon: Icon::CopyUrl,
-        label: "Copiar enlace directo",
+        label: "Abrir enlace remoto",
     },
     ToolbarItem {
         command: commands::ROTATE_LEFT,
