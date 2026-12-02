@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf};
 #[path = "build/filetypes.rs"]
 mod filetypes;
 #[path = "src/formats.rs"]
-mod formats;
+mod formats; 
 
 fn main() {
     println!("cargo:rerun-if-changed=resources/app.manifest");
