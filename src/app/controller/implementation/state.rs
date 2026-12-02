@@ -7,6 +7,7 @@ impl AppState {
         let alive = Arc::new(AtomicBool::new(true));
         Ok(Self {
             hwnd: HWND::default(),
+            tray_icon_added: false,
             settings,
             document: None,
             video: None,

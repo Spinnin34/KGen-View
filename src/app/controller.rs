@@ -60,7 +60,7 @@ use windows::{
                 IsZoomed, KillTimer, LoadCursorW, LoadIconW, MB_ICONERROR, MB_ICONINFORMATION,
                 MB_ICONQUESTION, MB_OK, MB_YESNO, MB_YESNOCANCEL, MSG, MessageBoxW, PostMessageW,
                 PostQuitMessage, RegisterClassExW, SW_RESTORE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
                 SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
                 ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
                 WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_DROPFILES,
@@ -185,10 +185,12 @@ enum PendingAction {
     Load(PathBuf),
     Install(updater::VerifiedInstaller),
     Close,
+    Exit,
 }
 
 struct AppState {
     hwnd: HWND,
+    tray_icon_added: bool,
     settings: Settings,
     document: Option<ImageDocument>,
     video: Option<Box<implementation::VideoView>>,

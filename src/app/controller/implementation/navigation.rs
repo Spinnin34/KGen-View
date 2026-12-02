@@ -339,6 +339,19 @@ impl AppState {
                     }
                 }
             }
+            PendingAction::Exit => {
+                if self.settings.capture_enabled {
+                    crate::platform::screenshot::stop_background();
+                    self.settings.capture_enabled = false;
+                    self.settings.capture_start_with_windows = false;
+                    self.settings.save();
+                }
+                if !self.close_video() {
+                    unsafe {
+                        let _ = DestroyWindow(self.hwnd);
+                    }
+                }
+            }
         }
     }
     pub(super) fn request_leave(&mut self, action: PendingAction) {

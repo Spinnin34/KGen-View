@@ -70,9 +70,7 @@ impl AppState {
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
             cmd::CAPTURE_STARTUP => self.toggle_capture_startup(),
             cmd::UPDATE => self.begin_update_install(),
-            cmd::EXIT => unsafe {
-                let _ = SendMessageW(self.hwnd, WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0)));
-            },
+            cmd::EXIT => self.request_leave(PendingAction::Exit),
             cmd::UNDO => self.edit(|doc| {
                 doc.undo();
             }),

@@ -136,7 +136,6 @@ pub fn run() -> Result<(), WinError> {
         unsafe {
             state_mut(hwnd).settings.save();
         }
-        crate::platform::screenshot::stop_background();
         if let Err(error) = crate::platform::screenshot::start_background() {
             unsafe {
                 let state = state_mut(hwnd);

@@ -11,4 +11,5 @@ pub mod playback;
 pub mod screenshot;
 pub mod text;
 pub mod theme;
+pub mod tray;
 pub mod updater;
