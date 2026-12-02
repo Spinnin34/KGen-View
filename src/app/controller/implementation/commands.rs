@@ -7,9 +7,6 @@ impl AppState {
             self.lang(),
             self.settings.is_dark(),
             self.settings.always_on_top,
-            self.settings.capture_enabled,
-            self.settings.capture_start_with_windows,
-            self.settings.capture_hotkey,
             self.auto_advance,
             self.settings.auto_advance_ms,
         ) {
@@ -31,7 +28,7 @@ impl AppState {
                 && self
                     .menu
                     .as_ref()
-                    .is_some_and(|menu| menu.capture_frozen != Settings::freeze_captures())
+                    .is_some_and(ThemedMenu::capture_options_changed)
             {
                 self.rebuild_menu();
             }
@@ -78,7 +75,7 @@ impl AppState {
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
             cmd::CAPTURE_STARTUP => self.toggle_capture_startup(),
             cmd::CAPTURE_FREEZE => {
-                Settings::toggle_freeze_captures();
+                CaptureSettings::toggle_freeze_captures();
                 unsafe { self.rebuild_menu() };
             }
             cmd::UPDATE => self.begin_update_install(),
@@ -174,27 +171,22 @@ impl AppState {
     }
 
     fn toggle_capture(&mut self) {
-        if self.settings.capture_enabled {
+        if CaptureSettings::load().enabled {
+            CaptureSettings::set_enabled(false);
             crate::platform::screenshot::stop_background();
-            self.settings.capture_enabled = false;
-            self.settings.capture_start_with_windows = false;
-            self.settings.save();
             unsafe {
                 self.rebuild_menu();
             }
             return;
         }
 
-        self.settings.capture_enabled = true;
-        self.settings.save();
+        CaptureSettings::set_enabled(true);
         match crate::platform::screenshot::start_background() {
             Ok(()) => unsafe {
                 self.rebuild_menu();
             },
             Err(error) => {
-                self.settings.capture_enabled = false;
-                self.settings.capture_start_with_windows = false;
-                self.settings.save();
+                CaptureSettings::set_enabled(false);
                 self.show_capture_error(&error);
             }
         }
@@ -202,11 +194,8 @@ impl AppState {
 
     fn change_capture_hotkey(&mut self) {
         let spanish = self.lang() == Language::Spanish;
-        let selected = crate::platform::screenshot::choose_hotkey(
-            self.hwnd,
-            self.settings.capture_hotkey,
-            spanish,
-        );
+        let current = CaptureSettings::load().hotkey;
+        let selected = crate::platform::screenshot::choose_hotkey(self.hwnd, current, spanish);
         let selected = match selected {
             Ok(Some(value)) => value,
             Ok(None) => return,
@@ -215,21 +204,19 @@ impl AppState {
                 return;
             }
         };
-        if selected == self.settings.capture_hotkey {
+        let preferences = CaptureSettings::load();
+        if selected == preferences.hotkey {
             return;
         }
 
-        let previous = self.settings.capture_hotkey;
-        if self.settings.capture_enabled {
+        if preferences.enabled {
             crate::platform::screenshot::stop_background();
         }
-        self.settings.capture_hotkey = selected;
-        self.settings.save();
-        if self.settings.capture_enabled
+        CaptureSettings::set_hotkey(selected);
+        if preferences.enabled
             && let Err(error) = crate::platform::screenshot::start_background()
         {
-            self.settings.capture_hotkey = previous;
-            self.settings.save();
+            CaptureSettings::set_hotkey(preferences.hotkey);
             let _ = crate::platform::screenshot::start_background();
             self.show_capture_error(&error);
             return;
@@ -240,7 +227,8 @@ impl AppState {
     }
 
     fn toggle_capture_startup(&mut self) {
-        if !self.settings.capture_enabled {
+        let preferences = CaptureSettings::load();
+        if !preferences.enabled {
             let text = if self.lang() == Language::Spanish {
                 "Activa primero la captura rectangular para iniciar KGen con Windows."
             } else {
@@ -257,8 +245,7 @@ impl AppState {
             }
             return;
         }
-        self.settings.capture_start_with_windows = !self.settings.capture_start_with_windows;
-        self.settings.save();
+        CaptureSettings::set_start_with_windows(!preferences.start_with_windows);
         unsafe {
             self.rebuild_menu();
         }

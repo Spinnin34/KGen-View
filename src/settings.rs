@@ -32,9 +32,6 @@ pub struct Settings {
     pub auto_advance_ms: u32,
     pub confirm_delete: bool,
     pub imgbb_api_key: String,
-    pub capture_enabled: bool,
-    pub capture_start_with_windows: bool,
-    pub capture_hotkey: CaptureHotkey,
     pub video_volume: i32,
     pub video_muted: bool,
     pub video_looping: bool,
@@ -47,6 +44,67 @@ pub struct CaptureHotkey {
     pub key: u32,
     /// RegisterHotKey modifier bits: Alt=1, Control=2, Shift=4, Windows=8.
     pub modifiers: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureSettings {
+    pub enabled: bool,
+    pub start_with_windows: bool,
+    pub hotkey: CaptureHotkey,
+    pub frozen: bool,
+}
+
+impl CaptureSettings {
+    pub fn load() -> Self {
+        let defaults = CaptureHotkey::default();
+        let key = read_dword("CaptureHotkeyKey");
+        let modifiers = read_dword("CaptureHotkeyModifiers");
+        // Migrate the original Print Screen and Ctrl+Shift+Z defaults.
+        let previous_default = (key == Some(0x2c) && modifiers.unwrap_or(0) == 0)
+            || (key == Some(0x5a) && modifiers == Some(0x06));
+        Self {
+            enabled: read_dword("CaptureEnabled").is_some_and(|value| value != 0),
+            start_with_windows: read_dword("CaptureStartup").is_some_and(|value| value != 0),
+            hotkey: if previous_default {
+                defaults
+            } else {
+                CaptureHotkey {
+                    key: key
+                        .filter(|value| (1..=0xff).contains(value))
+                        .unwrap_or(defaults.key),
+                    modifiers: modifiers.unwrap_or(defaults.modifiers) & 0x0f,
+                }
+            },
+            frozen: Self::freeze_captures(),
+        }
+    }
+
+    // Capture preferences are shared with the resident process and other viewer
+    // windows. Only explicit capture commands write these values.
+    pub fn set_enabled(enabled: bool) {
+        write_dword("CaptureEnabled", u32::from(enabled));
+        if !enabled {
+            Self::set_start_with_windows(false);
+        }
+    }
+
+    pub fn set_start_with_windows(enabled: bool) {
+        write_dword("CaptureStartup", u32::from(enabled));
+        sync_capture_startup(enabled);
+    }
+
+    pub fn set_hotkey(hotkey: CaptureHotkey) {
+        write_dword("CaptureHotkeyKey", hotkey.key);
+        write_dword("CaptureHotkeyModifiers", hotkey.modifiers);
+    }
+
+    pub fn freeze_captures() -> bool {
+        read_dword("CaptureFreeze").is_some_and(|value| value != 0)
+    }
+
+    pub fn toggle_freeze_captures() {
+        write_dword("CaptureFreeze", u32::from(!Self::freeze_captures()));
+    }
 }
 
 impl Default for CaptureHotkey {
@@ -69,9 +127,6 @@ impl Default for Settings {
             auto_advance_ms: 1000,
             confirm_delete: true,
             imgbb_api_key: String::new(),
-            capture_enabled: false,
-            capture_start_with_windows: false,
-            capture_hotkey: CaptureHotkey::default(),
             video_volume: 100,
             video_muted: false,
             video_looping: false,
@@ -82,14 +137,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn freeze_captures() -> bool {
-        read_dword("CaptureFreeze").is_some_and(|value| value != 0)
-    }
-
-    pub fn toggle_freeze_captures() {
-        write_dword("CaptureFreeze", u32::from(!Self::freeze_captures()));
-    }
-
     pub fn saved_language() -> Language {
         match read_dword("Language") {
             Some(1) => Language::English,
@@ -99,28 +146,9 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let defaults = Self::default();
-        let saved_capture_key = read_dword("CaptureHotkeyKey");
-        let saved_capture_modifiers = read_dword("CaptureHotkeyModifiers");
-        // Migrate the previous out-of-box Print Screen and Ctrl+Shift+Z
-        // bindings while retaining any other shortcut the user configured.
-        let previous_default = (saved_capture_key == Some(0x2c)
-            && saved_capture_modifiers.unwrap_or(0) == 0)
-            || (saved_capture_key == Some(0x5a) && saved_capture_modifiers == Some(0x06));
         let video_rate_percent = read_dword("VideoRatePercent")
             .filter(|value| matches!(*value, 50 | 75 | 100 | 125 | 150 | 200))
             .unwrap_or(100);
-        let capture_hotkey = if previous_default {
-            defaults.capture_hotkey
-        } else {
-            CaptureHotkey {
-                key: saved_capture_key
-                    .filter(|value| (1..=0xff).contains(value))
-                    .unwrap_or(defaults.capture_hotkey.key),
-                modifiers: saved_capture_modifiers.unwrap_or(defaults.capture_hotkey.modifiers)
-                    & 0x0f,
-            }
-        };
         Self {
             language: Self::saved_language(),
             theme: match read_dword("Theme") {
@@ -136,13 +164,6 @@ impl Settings {
                 .clamp(100, 60_000),
             confirm_delete: read_dword("ConfirmDelete").map(|v| v != 0).unwrap_or(true),
             imgbb_api_key: read_string("ImgBbApiKey").unwrap_or_default(),
-            capture_enabled: read_dword("CaptureEnabled")
-                .map(|v| v != 0)
-                .unwrap_or(false),
-            capture_start_with_windows: read_dword("CaptureStartup")
-                .map(|v| v != 0)
-                .unwrap_or(false),
-            capture_hotkey,
             video_volume: read_dword("VideoVolume").unwrap_or(100).min(200) as i32,
             video_muted: read_dword("VideoMuted").is_some_and(|value| value != 0),
             video_looping: read_dword("VideoLooping").is_some_and(|value| value != 0),
@@ -177,12 +198,7 @@ impl Settings {
         write_dword("AutoAdvanceMs", self.auto_advance_ms);
         write_dword("ConfirmDelete", self.confirm_delete as u32);
         write_string("ImgBbApiKey", &self.imgbb_api_key);
-        write_dword("CaptureEnabled", self.capture_enabled as u32);
-        write_dword("CaptureStartup", self.capture_start_with_windows as u32);
-        write_dword("CaptureHotkeyKey", self.capture_hotkey.key);
-        write_dword("CaptureHotkeyModifiers", self.capture_hotkey.modifiers);
         self.save_video_preferences();
-        sync_capture_startup(self.capture_enabled && self.capture_start_with_windows);
     }
 
     pub fn save_video_preferences(&self) {

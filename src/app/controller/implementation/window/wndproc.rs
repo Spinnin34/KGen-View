@@ -8,9 +8,8 @@ use crate::ui::video::{
 use windows::Win32::UI::{
     Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN, VK_TAB, VK_UP},
     WindowsAndMessaging::{
-        ENDSESSION_CLOSEAPP, SW_HIDE, SW_RESTORE, SetCursor, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
-        WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOVE, WM_QUERYENDSESSION, WM_RBUTTONUP,
-        WM_SETCURSOR,
+        ENDSESSION_CLOSEAPP, SW_RESTORE, SetCursor, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
+        WM_ENDSESSION, WM_LBUTTONUP, WM_MOVE, WM_QUERYENDSESSION, WM_SETCURSOR,
     },
 };
 
@@ -35,21 +34,6 @@ pub(super) unsafe extern "system" fn window_proc(
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
     let state = unsafe { &mut *pointer };
-    let taskbar_created = crate::platform::tray::taskbar_created_message();
-    if taskbar_created != 0 && message == taskbar_created && state.tray_icon_added {
-        if let Err(error) = crate::platform::tray::add(hwnd) {
-            let error = wide(&error);
-            unsafe {
-                let _ = MessageBoxW(
-                    Some(hwnd),
-                    PCWSTR(error.as_ptr()),
-                    w!("KGen View"),
-                    MB_OK | MB_ICONERROR,
-                );
-            }
-        }
-        return LRESULT(0);
-    }
     match message {
         WM_CREATE => {
             unsafe {
@@ -189,22 +173,7 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_COMMAND => {
-            match loword(wparam.0) as usize {
-                crate::platform::tray::SHOW_WINDOW_COMMAND => {
-                    if state.tray_icon_added {
-                        crate::platform::tray::remove(hwnd);
-                        state.tray_icon_added = false;
-                    }
-                    unsafe {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
-                }
-                crate::platform::tray::EXIT_COMMAND => {
-                    state.request_leave(PendingAction::Exit);
-                }
-                id => state.handle_command(id),
-            }
+            state.handle_command(loword(wparam.0) as usize);
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -541,58 +510,7 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            if state.settings.capture_enabled {
-                if !state.tray_icon_added {
-                    if let Err(error) = crate::platform::tray::add(hwnd) {
-                        let error = wide(&error);
-                        unsafe {
-                            let _ = MessageBoxW(
-                                Some(hwnd),
-                                PCWSTR(error.as_ptr()),
-                                w!("KGen View"),
-                                MB_OK | MB_ICONERROR,
-                            );
-                        }
-                        return LRESULT(0);
-                    }
-                    state.tray_icon_added = true;
-                }
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
-                return LRESULT(0);
-            }
             state.request_leave(PendingAction::Close);
-            LRESULT(0)
-        }
-        crate::platform::tray::WM_TRAY_ICON => {
-            match lparam.0 as u32 {
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                    if state.tray_icon_added {
-                        crate::platform::tray::remove(hwnd);
-                        state.tray_icon_added = false;
-                    }
-                    unsafe {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
-                }
-                WM_RBUTTONUP => {
-                    if let Err(error) = crate::platform::tray::show_context_menu(hwnd, state.lang())
-                    {
-                        let error = wide(&error);
-                        unsafe {
-                            let _ = MessageBoxW(
-                                Some(hwnd),
-                                PCWSTR(error.as_ptr()),
-                                w!("KGen View"),
-                                MB_OK | MB_ICONERROR,
-                            );
-                        }
-                    }
-                }
-                _ => {}
-            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -600,10 +518,6 @@ pub(super) unsafe extern "system" fn window_proc(
             state.alive.store(false, Ordering::Release);
             state.upload_result.close();
             state.update_events.close();
-            if state.tray_icon_added {
-                crate::platform::tray::remove(hwnd);
-                state.tray_icon_added = false;
-            }
             state.settings.save();
             unsafe {
                 PostQuitMessage(0);

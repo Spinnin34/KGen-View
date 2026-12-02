@@ -23,14 +23,14 @@ pub fn run() -> Result<(), WinError> {
         hIcon: icon,
         hIconSm: icon,
         hCursor: cursor,
-        lpszClassName: CLASS_NAME,
+        lpszClassName: VIEWER_WINDOW_CLASS,
         ..Default::default()
     };
     if unsafe { RegisterClassExW(&class) } == 0 {
         return Err(WinError::empty());
     }
     let settings = Settings::load();
-    let capture_enabled = settings.capture_enabled;
+    let capture_enabled = CaptureSettings::load().enabled;
     let paths = command_line_paths();
     let initial_archive_selection = restored_archive_member().or_else(|| {
         paths
@@ -44,7 +44,7 @@ pub fn run() -> Result<(), WinError> {
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
-            CLASS_NAME,
+            VIEWER_WINDOW_CLASS,
             w!("KGen View"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,

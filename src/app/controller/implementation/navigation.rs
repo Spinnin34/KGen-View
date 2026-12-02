@@ -340,11 +340,9 @@ impl AppState {
                 }
             }
             PendingAction::Exit => {
-                if self.settings.capture_enabled {
+                if CaptureSettings::load().enabled {
+                    CaptureSettings::set_enabled(false);
                     crate::platform::screenshot::stop_background();
-                    self.settings.capture_enabled = false;
-                    self.settings.capture_start_with_windows = false;
-                    self.settings.save();
                 }
                 if !self.close_video() {
                     unsafe {

@@ -89,7 +89,7 @@ use crate::{
         theme::apply_window_theme,
         updater::{self, UpdateEvent, UpdateInfo},
     },
-    settings::{Settings, ThemeMode},
+    settings::{CaptureSettings, Settings, ThemeMode},
     ui::{Chrome, layout::ChromeLayout, status::StatusModel, theme::Palette},
 };
 
@@ -102,7 +102,7 @@ use file_service::{FileResult, FileService, FileTask};
 use folder_watch::FolderWatcher;
 use loader::{CatalogService, DecodeService, DecodeTarget};
 
-const CLASS_NAME: PCWSTR = w!("KGenView.MainWindow");
+pub(crate) const VIEWER_WINDOW_CLASS: PCWSTR = w!("KGenView.MainWindow");
 const WM_LOAD_DONE: u32 = WM_APP + 1;
 const WM_PREFETCH_DONE: u32 = WM_APP + 2;
 const WM_UPLOAD_DONE: u32 = WM_APP + 3;
@@ -190,7 +190,6 @@ enum PendingAction {
 
 struct AppState {
     hwnd: HWND,
-    tray_icon_added: bool,
     settings: Settings,
     document: Option<ImageDocument>,
     video: Option<Box<implementation::VideoView>>,

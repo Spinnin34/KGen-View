@@ -16,8 +16,8 @@ use windows::{
     UI::Notifications::{ToastNotification, ToastNotificationManager},
     Win32::{
         Foundation::{
-            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, SYSTEMTIME,
-            WPARAM,
+            CloseHandle, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM,
+            LRESULT, SYSTEMTIME, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT},
         System::{
@@ -26,6 +26,7 @@ use windows::{
             LibraryLoader::GetModuleHandleW,
             Recovery::{RESTART_NO_REBOOT, RegisterApplicationRestart},
             SystemInformation::GetSystemTime,
+            Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
             Time::SystemTimeToTzSpecificLocalTime,
             WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
         },
@@ -48,8 +49,8 @@ use windows::{
 
 use crate::{
     i18n::Language,
-    platform::clipboard::PreparedImage,
-    settings::{CaptureHotkey, Settings},
+    platform::{clipboard::PreparedImage, tray},
+    settings::{CaptureHotkey, CaptureSettings, Settings},
     ui::video::WM_CAPTURE_TOOLBAR_INPUT,
 };
 
@@ -61,9 +62,12 @@ use pixels::CapturePixels;
 const HOST_CLASS: PCWSTR = w!("KGenView.CaptureHost");
 const HOST_TITLE: PCWSTR = w!("KGen View Capture Background");
 const HOTKEY_DIALOG_CLASS: PCWSTR = w!("KGenView.CaptureHotkeyDialog");
+const HOST_MUTEX: PCWSTR = w!("Local\\KGenView.CaptureHost");
+const LAUNCH_MUTEX: PCWSTR = w!("Local\\KGenView.CaptureLaunch");
 const HOST_HOTKEY_ID: i32 = 0x4b47;
 const WM_CAPTURE_QUERY: u32 = WM_APP + 70;
 const WM_CAPTURE_SAVED: u32 = WM_APP + 71;
+const WM_OPEN_VIEWER: u32 = WM_APP + 73;
 const HOST_RUN_ARGUMENT: &str = "--capture-background";
 const APP_USER_MODEL_ID: &str = "KGen.View";
 const DESKTOP_SHADE_ALPHA: u8 = 120;
@@ -77,8 +81,41 @@ struct HotkeyDialogState {
     spanish: bool,
 }
 
+struct CaptureMutex(HANDLE);
+
+impl CaptureMutex {
+    fn acquire(name: PCWSTR, timeout_ms: u32) -> Result<Option<Self>, String> {
+        let handle =
+            unsafe { CreateMutexW(None, false, name) }.map_err(|error| error.to_string())?;
+        let failure = match unsafe { WaitForSingleObject(handle, timeout_ms) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => return Ok(Some(Self(handle))),
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(windows::core::Error::from_thread().to_string()),
+        };
+        let _ = unsafe { CloseHandle(handle) };
+        failure
+    }
+}
+
+impl Drop for CaptureMutex {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 /// The resident process waits for messages. Only startup polls for readiness.
 pub fn start_background() -> Result<(), String> {
+    if find_host().is_some_and(|hwnd| host_message(hwnd, WM_CAPTURE_QUERY) == Some(1)) {
+        return Ok(());
+    }
+    let _launch = CaptureMutex::acquire(LAUNCH_MUTEX, 2_500)?
+        .ok_or("El proceso de capturas ya se está iniciando.")?;
+    if !CaptureSettings::load().enabled {
+        return Ok(());
+    }
     let mut child = if find_host().is_none() {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         Some(
@@ -101,7 +138,8 @@ pub fn start_background() -> Result<(), String> {
             }
         } else if child
             .as_mut()
-            .is_none_or(|child| child.try_wait().ok().flatten().is_some())
+            .and_then(|child| child.try_wait().ok().flatten())
+            .is_some_and(|status| !status.success())
         {
             break;
         }
@@ -137,6 +175,13 @@ fn host_message(hwnd: HWND, message: u32) -> Option<usize> {
 }
 
 pub fn run_background() -> Result<(), String> {
+    let Some(singleton) = CaptureMutex::acquire(HOST_MUTEX, 0)? else {
+        return Ok(());
+    };
+    let capture = CaptureSettings::load();
+    if !capture.enabled || find_host().is_some() {
+        return Ok(());
+    }
     let module = unsafe { GetModuleHandleW(None) }.map_err(|error| error.to_string())?;
     let instance = HINSTANCE(module.0);
     register_window_class(
@@ -147,10 +192,6 @@ pub fn run_background() -> Result<(), String> {
         Default::default(),
     )?;
     CaptureSession::register(instance)?;
-    if find_host().is_some() {
-        return Ok(());
-    }
-
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -168,7 +209,7 @@ pub fn run_background() -> Result<(), String> {
         )
     }
     .map_err(|error| error.to_string())?;
-    let shortcut = Settings::load().capture_hotkey;
+    let shortcut = capture.hotkey;
     let modifiers = register_modifiers(shortcut.modifiers) | MOD_NOREPEAT;
     if let Err(error) =
         unsafe { RegisterHotKey(Some(hwnd), HOST_HOTKEY_ID, modifiers, shortcut.key) }
@@ -180,8 +221,10 @@ pub fn run_background() -> Result<(), String> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
         let _ = RegisterApplicationRestart(w!("--capture-background --quiet"), RESTART_NO_REBOOT);
     }
+    add_tray_icon(hwnd);
 
     let mut session: Option<CaptureSession> = None;
+    let mut viewer_starting = None;
     let mut job: Option<JoinHandle<Result<(), String>>> = None;
     let mut job_id = 0usize;
     let mut message = MSG::default();
@@ -197,6 +240,11 @@ pub fn run_background() -> Result<(), String> {
             _ => {}
         }
         match message.message {
+            WM_OPEN_VIEWER if message.hwnd == hwnd => {
+                if let Err(error) = tray::open_viewer(&mut viewer_starting) {
+                    show_error(&error);
+                }
+            }
             WM_HOTKEY if message.hwnd == hwnd && message.wParam.0 == HOST_HOTKEY_ID as usize => {
                 if job.as_ref().is_some_and(JoinHandle::is_finished) {
                     report_job(job.take());
@@ -205,8 +253,12 @@ pub fn run_background() -> Result<(), String> {
                     drop(session.take());
                 } else if job.is_none() {
                     let spanish = Settings::saved_language() == Language::Spanish;
-                    match CaptureSession::new(hwnd, instance, spanish, Settings::freeze_captures())
-                    {
+                    match CaptureSession::new(
+                        hwnd,
+                        instance,
+                        spanish,
+                        CaptureSettings::freeze_captures(),
+                    ) {
                         Ok(overlay) => session = Some(overlay),
                         Err(error) => show_error(&error),
                     }
@@ -263,11 +315,18 @@ pub fn run_background() -> Result<(), String> {
     if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
+    drop(singleton);
     // A normal stop lets the last PNG finish even if the viewer is already gone.
     if let Some(job) = job {
         let _ = job.join();
     }
     result
+}
+
+fn add_tray_icon(hwnd: HWND) {
+    if let Err(error) = tray::add(hwnd) {
+        eprintln!("{error}");
+    }
 }
 
 fn start_save(
@@ -331,8 +390,39 @@ unsafe extern "system" fn host_window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let taskbar_created = tray::taskbar_created_message();
+    if taskbar_created != 0 && message == taskbar_created {
+        if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != 0 {
+            add_tray_icon(hwnd);
+        }
+        return LRESULT(0);
+    }
     match message {
         WM_CAPTURE_QUERY => LRESULT(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) }),
+        tray::WM_TRAY_ICON => {
+            match lparam.0 as u32 {
+                WM_LBUTTONUP => {
+                    let _ =
+                        unsafe { PostMessageW(Some(hwnd), WM_OPEN_VIEWER, WPARAM(0), LPARAM(0)) };
+                }
+                WM_RBUTTONUP => {
+                    if let Err(error) = tray::show_context_menu(hwnd, Settings::saved_language()) {
+                        eprintln!("{error}");
+                    }
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND if wparam.0 & 0xFFFF == tray::SHOW_WINDOW_COMMAND => {
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_OPEN_VIEWER, WPARAM(0), LPARAM(0)) };
+            LRESULT(0)
+        }
+        WM_COMMAND if wparam.0 & 0xFFFF == tray::STOP_CAPTURE_COMMAND => {
+            CaptureSettings::set_enabled(false);
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
         WM_ENDSESSION if wparam.0 != 0 && lparam.0 & ENDSESSION_CLOSEAPP as isize != 0 => {
             let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
             LRESULT(0)
@@ -344,6 +434,7 @@ unsafe extern "system" fn host_window_proc(
         WM_DESTROY => {
             unsafe {
                 if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+                    tray::remove(hwnd);
                     let _ = UnregisterHotKey(Some(hwnd), HOST_HOTKEY_ID);
                 }
                 PostQuitMessage(0);

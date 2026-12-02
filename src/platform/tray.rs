@@ -1,4 +1,8 @@
-use std::{mem::size_of, sync::OnceLock};
+use std::{
+    mem::size_of,
+    process::{Child, Command},
+    sync::OnceLock,
+};
 
 use windows::{
     Win32::{
@@ -10,20 +14,21 @@ use windows::{
                 Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
-                AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IDI_APPLICATION,
-                LoadIconW, MF_STRING, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
-                TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_NULL,
+                AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW,
+                GetCursorPos, IDI_APPLICATION, IsIconic, IsWindowVisible, LoadIconW, MF_STRING,
+                PostMessageW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow,
+                ShowWindowAsync, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_NULL,
             },
         },
     },
     core::{PCWSTR, w},
 };
 
-use crate::{i18n::Language, platform::text::wide};
+use crate::{app::VIEWER_WINDOW_CLASS, i18n::Language, platform::text::wide};
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 20;
 pub const SHOW_WINDOW_COMMAND: usize = 0x7f01;
-pub const EXIT_COMMAND: usize = 0x7f02;
+pub const STOP_CAPTURE_COMMAND: usize = 0x7f02;
 
 const TRAY_ICON_ID: u32 = 1;
 static TASKBAR_CREATED_MESSAGE: OnceLock<u32> = OnceLock::new();
@@ -62,12 +67,41 @@ pub fn remove(hwnd: HWND) {
     }
 }
 
+pub fn open_viewer(starting: &mut Option<Child>) -> Result<(), String> {
+    if let Ok(viewer) = unsafe { FindWindowW(VIEWER_WINDOW_CLASS, PCWSTR::null()) } {
+        *starting = None;
+        unsafe {
+            if IsIconic(viewer).as_bool() || !IsWindowVisible(viewer).as_bool() {
+                let _ = ShowWindowAsync(viewer, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(viewer);
+        }
+        return Ok(());
+    }
+
+    if let Some(child) = starting
+        && child
+            .try_wait()
+            .map_err(|error| error.to_string())?
+            .is_none()
+    {
+        return Ok(());
+    }
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let child = Command::new(executable)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+    *starting = Some(child);
+    Ok(())
+}
+
 pub fn show_context_menu(hwnd: HWND, language: Language) -> Result<(), String> {
     let menu = unsafe { CreatePopupMenu() }.map_err(|error| error.to_string())?;
     let (show, exit) = if language == Language::Spanish {
-        ("Abrir KGen View", "Salir de KGen View")
+        ("Abrir KGen View", "Detener capturas")
     } else {
-        ("Open KGen View", "Exit KGen View")
+        ("Open KGen View", "Stop screenshot capture")
     };
     let show_text = wide(show);
     let exit_text = wide(exit);
@@ -80,8 +114,13 @@ pub fn show_context_menu(hwnd: HWND, language: Language) -> Result<(), String> {
                 PCWSTR(show_text.as_ptr()),
             )
             .map_err(|error| error.to_string())?;
-            AppendMenuW(menu, MF_STRING, EXIT_COMMAND, PCWSTR(exit_text.as_ptr()))
-                .map_err(|error| error.to_string())?;
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                STOP_CAPTURE_COMMAND,
+                PCWSTR(exit_text.as_ptr()),
+            )
+            .map_err(|error| error.to_string())?;
             let _ = SetForegroundWindow(hwnd);
             let mut point = POINT::default();
             GetCursorPos(&mut point).map_err(|error| error.to_string())?;

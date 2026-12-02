@@ -24,7 +24,7 @@ use crate::{
     commands as cmd,
     i18n::{Language, Text, tr},
     platform::{screenshot, text::wide},
-    settings::{CaptureHotkey, Settings},
+    settings::CaptureSettings,
 };
 
 struct MenuLabel {
@@ -39,7 +39,7 @@ pub struct ThemedMenu {
     background: HBRUSH,
     dark: bool,
     scale: f32,
-    pub(crate) capture_frozen: bool,
+    capture: CaptureSettings,
 }
 
 impl ThemedMenu {
@@ -48,9 +48,6 @@ impl ThemedMenu {
         language: Language,
         dark: bool,
         always_on_top: bool,
-        capture_enabled: bool,
-        capture_start_with_windows: bool,
-        capture_hotkey: CaptureHotkey,
         auto_advance: bool,
         auto_advance_ms: u32,
     ) -> Result<Self, WinError> {
@@ -67,20 +64,14 @@ impl ThemedMenu {
             background,
             dark,
             scale: unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0,
-            capture_frozen: Settings::freeze_captures(),
+            capture: CaptureSettings::load(),
         };
-        unsafe {
-            menu.build(
-                language,
-                always_on_top,
-                capture_enabled,
-                capture_start_with_windows,
-                capture_hotkey,
-                auto_advance,
-                auto_advance_ms,
-            )?
-        };
+        unsafe { menu.build(language, always_on_top, auto_advance, auto_advance_ms)? };
         Ok(menu)
+    }
+
+    pub fn capture_options_changed(&self) -> bool {
+        self.capture != CaptureSettings::load()
     }
 
     pub unsafe fn show_category(&self, hwnd: HWND, index: usize, x: i32, y: i32) {
@@ -116,9 +107,6 @@ impl ThemedMenu {
         &mut self,
         language: Language,
         always_on_top: bool,
-        capture_enabled: bool,
-        capture_start_with_windows: bool,
-        capture_hotkey: CaptureHotkey,
         auto_advance: bool,
         auto_advance_ms: u32,
     ) -> Result<(), WinError> {
@@ -247,7 +235,7 @@ impl ThemedMenu {
             self.item(
                 options,
                 cmd::CAPTURE_TOGGLE,
-                match (language, capture_enabled) {
+                match (language, self.capture.enabled) {
                     (Language::Spanish, true) => "✓ Captura rectangular activada",
                     (Language::Spanish, false) => "Activar captura rectangular",
                     (Language::English, true) => "✓ Rectangular capture enabled",
@@ -255,7 +243,7 @@ impl ThemedMenu {
                 },
             )?;
             let hotkey_text =
-                screenshot::hotkey_text(capture_hotkey, language == Language::Spanish);
+                screenshot::hotkey_text(self.capture.hotkey, language == Language::Spanish);
             let hotkey_label = match language {
                 Language::Spanish => format!("Cambiar atajo de captura ({hotkey_text})..."),
                 Language::English => format!("Change capture shortcut ({hotkey_text})..."),
@@ -264,7 +252,7 @@ impl ThemedMenu {
             self.item(
                 options,
                 cmd::CAPTURE_FREEZE,
-                match (language, self.capture_frozen) {
+                match (language, self.capture.frozen) {
                     (Language::Spanish, true) => "✓ Congelar capturas",
                     (Language::Spanish, false) => "Congelar capturas",
                     (Language::English, true) => "✓ Freeze screenshots",
@@ -274,7 +262,7 @@ impl ThemedMenu {
             self.item(
                 options,
                 cmd::CAPTURE_STARTUP,
-                match (language, capture_start_with_windows) {
+                match (language, self.capture.start_with_windows) {
                     (Language::Spanish, true) => "✓ Iniciar capturas con Windows",
                     (Language::Spanish, false) => "Iniciar capturas con Windows",
                     (Language::English, true) => "✓ Start capture with Windows",
