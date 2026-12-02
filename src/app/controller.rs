@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use windows::{
@@ -125,7 +125,8 @@ const TIMER_UPDATE_CHECK: usize = 9;
 const FOLDER_REFRESH_INTERVAL_MS: u32 = 5_000;
 const STARTUP_WINDOW_DELAY_MS: u32 = 700;
 const WHEEL_NAVIGATION_COALESCE_MS: u32 = 24;
-const UPDATE_CHECK_INTERVAL_MS: u32 = 15 * 60 * 1_000;
+const UPDATE_CHECK_INTERVAL_MS: u32 = 5 * 60 * 1_000;
+const UPDATE_CHECK_RETRY_MS: u32 = 30_000;
 #[derive(Clone, Copy, Debug)]
 enum ZoomMode {
     Fit,
@@ -188,6 +189,13 @@ enum PendingAction {
     Exit,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UpdateCheck {
+    Automatic,
+    Manual,
+    Install,
+}
+
 struct AppState {
     hwnd: HWND,
     settings: Settings,
@@ -237,7 +245,8 @@ struct AppState {
     upload_result: Arc<Mailbox<UploadPayload>>,
     update_events: Arc<Mailbox<UpdateEvent>>,
     update_available: Option<UpdateInfo>,
-    update_check_busy: bool,
+    update_check: Option<UpdateCheck>,
+    update_last_check: Option<Instant>,
     update_download_busy: bool,
     install_on_exit: Option<updater::InstallOnExit>,
     chrome: Chrome,

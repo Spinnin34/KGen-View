@@ -49,3 +49,5 @@ pub const AUTO_INTERVAL_1000_MS: usize = 175;
 pub const AUTO_INTERVAL_2000_MS: usize = 176;
 pub const AUTO_INTERVAL_3000_MS: usize = 177;
 pub const AUTO_INTERVAL_5000_MS: usize = 178;
+pub const VIEWER_STARTUP: usize = 179;
+pub const CHECK_UPDATE: usize = 180;

@@ -67,15 +67,22 @@ pub fn remove(hwnd: HWND) {
     }
 }
 
-pub fn open_viewer(starting: &mut Option<Child>) -> Result<(), String> {
+pub fn activate_viewer() -> bool {
     if let Ok(viewer) = unsafe { FindWindowW(VIEWER_WINDOW_CLASS, PCWSTR::null()) } {
-        *starting = None;
         unsafe {
             if IsIconic(viewer).as_bool() || !IsWindowVisible(viewer).as_bool() {
                 let _ = ShowWindowAsync(viewer, SW_RESTORE);
             }
             let _ = SetForegroundWindow(viewer);
         }
+        return true;
+    }
+    false
+}
+
+pub fn open_viewer(starting: &mut Option<Child>) -> Result<(), String> {
+    if activate_viewer() {
+        *starting = None;
         return Ok(());
     }
 

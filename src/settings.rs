@@ -2,7 +2,7 @@ use std::os::windows::ffi::OsStrExt;
 
 use windows::{
     Win32::{
-        Foundation::ERROR_SUCCESS,
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
         System::Registry::{
             HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
             RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
@@ -14,6 +14,9 @@ use windows::{
 use crate::i18n::Language;
 
 const KEY: &str = "Software\\KGenView";
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const VIEWER_STARTUP: &str = "KGenView";
+pub const VIEWER_STARTUP_ARGUMENT: &str = "--startup-viewer";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ThemeMode {
@@ -90,7 +93,7 @@ impl CaptureSettings {
 
     pub fn set_start_with_windows(enabled: bool) {
         write_dword("CaptureStartup", u32::from(enabled));
-        sync_capture_startup(enabled);
+        let _ = set_startup_entry("KGenViewCapture", enabled, "--capture-background");
     }
 
     pub fn set_hotkey(hotkey: CaptureHotkey) {
@@ -137,6 +140,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn viewer_starts_with_windows() -> bool {
+        read_string_at(RUN_KEY, VIEWER_STARTUP).is_some_and(|value| !value.is_empty())
+    }
+
+    pub fn set_viewer_startup(enabled: bool) -> Result<(), String> {
+        set_startup_entry(VIEWER_STARTUP, enabled, VIEWER_STARTUP_ARGUMENT)
+    }
+
     pub fn saved_language() -> Language {
         match read_dword("Language") {
             Some(1) => Language::English,
@@ -227,38 +238,48 @@ impl Settings {
     }
 }
 
-fn sync_capture_startup(enabled: bool) {
-    const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    const VALUE_NAME: &str = "KGenViewCapture";
+fn set_startup_entry(value_name: &str, enabled: bool, argument: &str) -> Result<(), String> {
     let key = wide(RUN_KEY);
-    let name = wide(VALUE_NAME);
-    if enabled {
-        let Some(executable) = std::env::current_exe().ok() else {
-            return;
-        };
-        let mut command = vec![b'"' as u16];
-        command.extend(executable.as_os_str().encode_wide());
-        command.extend("\" --capture-background".encode_utf16());
-        command.push(0);
+    let name = wide(value_name);
+    let result = if enabled {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let command = startup_command(executable.as_os_str(), argument)?;
         unsafe {
-            let _ = RegSetKeyValueW(
+            RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 PCWSTR(key.as_ptr()),
                 PCWSTR(name.as_ptr()),
                 REG_SZ.0,
                 Some(command.as_ptr().cast()),
                 (command.len() * 2) as u32,
-            );
+            )
         }
     } else {
         unsafe {
-            let _ = RegDeleteKeyValueW(
+            RegDeleteKeyValueW(
                 HKEY_CURRENT_USER,
                 PCWSTR(key.as_ptr()),
                 PCWSTR(name.as_ptr()),
-            );
+            )
         }
+    };
+    if result == ERROR_SUCCESS || (!enabled && result == ERROR_FILE_NOT_FOUND) {
+        Ok(())
+    } else {
+        Err(windows::core::Error::from_hresult(result.to_hresult()).to_string())
     }
+}
+
+fn startup_command(executable: &std::ffi::OsStr, argument: &str) -> Result<Vec<u16>, String> {
+    let mut command = vec![b'"' as u16];
+    command.extend(executable.encode_wide());
+    command.extend("\" ".encode_utf16());
+    command.extend(argument.encode_utf16());
+    if command.len() > 260 {
+        return Err("La ruta supera el límite de inicio automático de Windows.".into());
+    }
+    command.push(0);
+    Ok(command)
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -304,7 +325,11 @@ fn write_dword(name: &str, value: u32) {
 }
 
 pub(crate) fn read_string(name: &str) -> Option<String> {
-    let key = wide(KEY);
+    read_string_at(KEY, name)
+}
+
+fn read_string_at(key: &str, name: &str) -> Option<String> {
+    let key = wide(key);
     let name = wide(name);
     let mut size = 0u32;
     let first = unsafe {
@@ -366,4 +391,22 @@ fn system_uses_dark_mode() -> bool {
     )
     .map(|value| value == 0)
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn viewer_startup_quotes_the_executable_and_keeps_its_own_argument() {
+        let path = OsStr::new("C:\\Usuarios\\Ángela\\KGen View\\KGenView.exe");
+        let command = startup_command(path, VIEWER_STARTUP_ARGUMENT).unwrap();
+        assert_eq!(command.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16(&command[..command.len() - 1]).unwrap(),
+            format!("\"{}\" --startup-viewer", path.to_string_lossy()),
+        );
+        assert!(startup_command(OsStr::new(&"a".repeat(270)), VIEWER_STARTUP_ARGUMENT).is_err());
+    }
 }

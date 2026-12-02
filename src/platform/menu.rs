@@ -24,7 +24,7 @@ use crate::{
     commands as cmd,
     i18n::{Language, Text, tr},
     platform::{screenshot, text::wide},
-    settings::CaptureSettings,
+    settings::{CaptureSettings, Settings},
 };
 
 struct MenuLabel {
@@ -40,6 +40,7 @@ pub struct ThemedMenu {
     dark: bool,
     scale: f32,
     capture: CaptureSettings,
+    viewer_startup: bool,
 }
 
 impl ThemedMenu {
@@ -50,6 +51,7 @@ impl ThemedMenu {
         always_on_top: bool,
         auto_advance: bool,
         auto_advance_ms: u32,
+        update_available: bool,
     ) -> Result<Self, WinError> {
         let background_color = if dark {
             COLORREF(0x001c1714)
@@ -65,13 +67,23 @@ impl ThemedMenu {
             dark,
             scale: unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0,
             capture: CaptureSettings::load(),
+            viewer_startup: Settings::viewer_starts_with_windows(),
         };
-        unsafe { menu.build(language, always_on_top, auto_advance, auto_advance_ms)? };
+        unsafe {
+            menu.build(
+                language,
+                always_on_top,
+                auto_advance,
+                auto_advance_ms,
+                update_available,
+            )?
+        };
         Ok(menu)
     }
 
-    pub fn capture_options_changed(&self) -> bool {
+    pub fn startup_or_capture_changed(&self) -> bool {
         self.capture != CaptureSettings::load()
+            || self.viewer_startup != Settings::viewer_starts_with_windows()
     }
 
     pub unsafe fn show_category(&self, hwnd: HWND, index: usize, x: i32, y: i32) {
@@ -109,6 +121,7 @@ impl ThemedMenu {
         always_on_top: bool,
         auto_advance: bool,
         auto_advance_ms: u32,
+        update_available: bool,
     ) -> Result<(), WinError> {
         let file = unsafe { CreatePopupMenu()? };
         unsafe {
@@ -232,6 +245,21 @@ impl ThemedMenu {
             let options = CreatePopupMenu()?;
             self.item(options, cmd::LANGUAGE, tr(language, Text::LanguageMenu))?;
             self.item(options, cmd::THEME, tr(language, Text::Theme))?;
+            self.item(
+                options,
+                cmd::VIEWER_STARTUP,
+                match (language, self.viewer_startup) {
+                    (Language::Spanish, true) => "✓ Abrir KGen View al iniciar Windows",
+                    (Language::Spanish, false) => "Abrir KGen View al iniciar Windows",
+                    (Language::English, true) => "✓ Open KGen View at Windows sign-in",
+                    (Language::English, false) => "Open KGen View at Windows sign-in",
+                },
+            )?;
+            self.item(options, cmd::CHECK_UPDATE, tr(language, Text::CheckUpdate))?;
+            if update_available {
+                self.item(options, cmd::UPDATE, tr(language, Text::DownloadUpdate))?;
+            }
+            AppendMenuW(options, MF_SEPARATOR, 0, None)?;
             self.item(
                 options,
                 cmd::CAPTURE_TOGGLE,

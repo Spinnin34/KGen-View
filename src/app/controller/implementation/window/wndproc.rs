@@ -127,6 +127,13 @@ pub(super) unsafe extern "system" fn window_proc(
                     .submit(state.generation, path.to_path_buf(), hwnd);
             }
             state.video_activation_changed(active);
+            if active
+                && state
+                    .update_last_check
+                    .is_some_and(|last| last.elapsed() >= Duration::from_secs(60))
+            {
+                state.begin_update_check(false);
+            }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         WM_SETCURSOR if video_cursor_hidden() => {
@@ -494,7 +501,8 @@ pub(super) unsafe extern "system" fn window_proc(
             } else if wparam.0 == TIMER_STARTUP_WINDOW {
                 state.present_startup_window();
             } else if wparam.0 == TIMER_UPDATE_CHECK {
-                state.begin_update_check();
+                state.accept_update_event();
+                state.begin_update_check(false);
             }
             LRESULT(0)
         }

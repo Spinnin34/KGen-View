@@ -589,6 +589,7 @@ dependencies = [
  "jxl-oxide",
  "png 0.18.1",
  "resvg",
+ "roxmltree",
  "serde_json",
  "windows",
  "zip",

@@ -129,7 +129,9 @@ KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**.
 
 ## Instalación
 
-Las instalaciones hechas con el instalador comprueban GitHub al abrirse. Cada subida a `main` publica una beta que se ofrece a todos; las etiquetas `vX.Y.Z` publican versiones estables. Si hay una versión nueva, pulsa el botón de descarga de la barra para descargarla y aplicarla. La app verifica el SHA-256 antes de abrir el instalador. Para actualizar la versión portátil, descarga y extrae el ZIP de la nueva publicación.
+KGen comprueba GitHub al abrirse y cada cinco minutos mientras permanece abierto. Si falla la conexión, vuelve a intentarlo a los 30 segundos. También puedes usar **Opciones → Buscar actualizaciones**. Cada subida a `main` publica una beta y las etiquetas `vX.Y.Z` publican versiones estables. Si hay una versión nueva, pulsa el botón de descarga. En la copia instalada, KGen verifica el tamaño y el SHA-256 antes de abrir el instalador. En la versión portátil, el botón abre la publicación para descargar el ZIP.
+
+Activa **Opciones → Abrir KGen View al iniciar Windows** para abrir el visor al iniciar sesión en tu cuenta. Este ajuste es independiente de **Iniciar capturas con Windows**.
 
 El instalador `KGenView-Setup-x64.exe` instala la aplicación en el perfil del usuario sin permisos de administrador y la ofrece en **Abrir con** para imágenes, ZIP, CBZ y formatos de vídeo como MP4, MKV, WebM, MOV y AVI.
 

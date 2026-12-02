@@ -68,6 +68,8 @@ pub enum Text {
     Unsupported,
     CodecMissing,
     DownloadUpdate,
+    CheckUpdate,
+    CheckingUpdate,
     DownloadingUpdate,
     InstallingUpdate,
     SaveChanges,
@@ -122,6 +124,8 @@ pub fn tr(lang: Language, key: Text) -> &'static str {
         (Language::Spanish, Unsupported) => "No se pudo abrir la imagen.",
         (Language::Spanish, CodecMissing) => "Puede faltar el codec de Windows para este formato.",
         (Language::Spanish, DownloadUpdate) => "Descargar actualización",
+        (Language::Spanish, CheckUpdate) => "Buscar actualizaciones…",
+        (Language::Spanish, CheckingUpdate) => "Buscando actualizaciones…",
         (Language::Spanish, DownloadingUpdate) => "Descargando actualización…",
         (Language::Spanish, InstallingUpdate) => "Instalando actualización…",
         (Language::Spanish, SaveChanges) => {
@@ -174,6 +178,8 @@ pub fn tr(lang: Language, key: Text) -> &'static str {
         (Language::English, Unsupported) => "The image could not be opened.",
         (Language::English, CodecMissing) => "The Windows codec for this format may be missing.",
         (Language::English, DownloadUpdate) => "Download update",
+        (Language::English, CheckUpdate) => "Check for updates…",
+        (Language::English, CheckingUpdate) => "Checking for updates…",
         (Language::English, DownloadingUpdate) => "Downloading update…",
         (Language::English, InstallingUpdate) => "Installing update…",
         (Language::English, SaveChanges) => {

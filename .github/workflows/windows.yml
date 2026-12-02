@@ -71,6 +71,7 @@ jobs:
         shell: pwsh
         env:
           KGEN_BUILD_ID: ${{ github.sha }}
+          KGEN_RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
         run: .\scripts\build-release.ps1 -SkipValidation
       - name: Create checksums and update manifest
         shell: pwsh

@@ -171,11 +171,18 @@ impl ChromeLayout {
             let gap = px(GROUP_GAP_DIP, scale);
             let edge = px(EDGE_DIP, scale);
             let mut x = edge;
-            let icons_right = width - edge;
+            let update_item = (update_available && width >= edge * 2.0 + button)
+                .then(|| {
+                    toolbar_items()
+                        .iter()
+                        .position(|item| item.command == crate::commands::UPDATE)
+                })
+                .flatten();
+            let icons_right = width - edge - update_item.map_or(0.0, |_| button + gap);
             let visible_items: Vec<_> = toolbar_items()
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| item.command != crate::commands::UPDATE || update_available)
+                .filter(|(_, item)| item.command != crate::commands::UPDATE)
                 .collect();
             let mut cursor = 0;
             while cursor < visible_items.len() {
@@ -218,6 +225,20 @@ impl ChromeLayout {
                 if x >= icons_right {
                     break;
                 }
+            }
+            if let Some(index) = update_item {
+                let right = width - edge;
+                let rect = PxRect::new(
+                    right - button,
+                    menu_height + 2.0 * scale,
+                    right,
+                    toolbar.bottom - 3.0 * scale,
+                );
+                placed.push(PlacedToolbarItem {
+                    index,
+                    rect,
+                    group_rect: rect,
+                });
             }
         }
 

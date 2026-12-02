@@ -9,6 +9,7 @@ impl AppState {
             self.settings.always_on_top,
             self.auto_advance,
             self.settings.auto_advance_ms,
+            self.update_available.is_some(),
         ) {
             self.menu = Some(menu);
             let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
@@ -28,7 +29,7 @@ impl AppState {
                 && self
                     .menu
                     .as_ref()
-                    .is_some_and(ThemedMenu::capture_options_changed)
+                    .is_some_and(ThemedMenu::startup_or_capture_changed)
             {
                 self.rebuild_menu();
             }
@@ -72,6 +73,12 @@ impl AppState {
                 }
             }
             cmd::CAPTURE_TOGGLE => self.toggle_capture(),
+            cmd::VIEWER_STARTUP => {
+                match Settings::set_viewer_startup(!Settings::viewer_starts_with_windows()) {
+                    Ok(()) => unsafe { self.rebuild_menu() },
+                    Err(error) => self.show_error(&error),
+                }
+            }
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
             cmd::CAPTURE_STARTUP => self.toggle_capture_startup(),
             cmd::CAPTURE_FREEZE => {
@@ -79,6 +86,7 @@ impl AppState {
                 unsafe { self.rebuild_menu() };
             }
             cmd::UPDATE => self.begin_update_install(),
+            cmd::CHECK_UPDATE => self.begin_update_check(true),
             cmd::EXIT => self.request_leave(PendingAction::Exit),
             cmd::UNDO => self.edit(|doc| {
                 doc.undo();
@@ -152,7 +160,7 @@ impl AppState {
             }
             cmd::ABOUT => {
                 let about = format!(
-                    "KGen View {}\n\nVisor nativo para Windows\nRust + WIC + Direct2D\nLicencia MIT\n\nSin telemetría. Las instalaciones y copias portables comprueban actualizaciones en GitHub al iniciar y cada 15 minutos mientras la app está abierta. En copias portables, el botón abre GitHub para descargar manualmente; no se instalan actualizaciones automáticamente. Copiar enlace usa ImgBB.",
+                    "KGen View {}\n\nVisor nativo para Windows\nRust + WIC + Direct2D\nLicencia MIT\n\nSin telemetría. KGen busca actualizaciones al abrirse y permite comprobarlas en Opciones. En copias portables, el botón abre la descarga de GitHub. Copiar enlace usa ImgBB.",
                     env!("CARGO_PKG_VERSION")
                 );
                 let text = wide(&about);

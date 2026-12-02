@@ -1,18 +1,54 @@
 use super::*;
+use windows::Win32::UI::WindowsAndMessaging::MB_YESNO;
 
 impl AppState {
-    pub(super) fn begin_update_check(&mut self) {
-        if self.update_check_busy
-            || self.update_available.is_some()
-            || self.update_download_busy
+    pub(super) fn begin_update_check(&mut self, manual: bool) {
+        if self.update_download_busy
             || self.install_on_exit.is_some()
+            || matches!(self.pending_action, Some(PendingAction::Install(_)))
         {
             return;
         }
-
+        if manual {
+            self.update_status(Some(tr(self.lang(), Text::CheckingUpdate)));
+        }
+        if let Some(check) = &mut self.update_check {
+            if manual && *check == UpdateCheck::Automatic {
+                *check = UpdateCheck::Manual;
+            }
+            return;
+        }
+        if !manual
+            && self
+                .update_last_check
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.update_last_check = Some(Instant::now());
         match updater::start_check(self.hwnd, self.alive.clone(), self.update_events.clone()) {
-            Ok(()) => self.update_check_busy = true,
-            Err(error) => eprintln!("KGen View update check: {error}"),
+            Ok(()) => {
+                self.update_check = Some(if manual {
+                    UpdateCheck::Manual
+                } else {
+                    UpdateCheck::Automatic
+                })
+            }
+            Err(error) => {
+                self.schedule_update_check(UPDATE_CHECK_RETRY_MS);
+                if manual {
+                    self.update_status(None);
+                    self.show_error(&error);
+                } else {
+                    eprintln!("KGen View update check: {error}");
+                }
+            }
+        }
+    }
+
+    fn schedule_update_check(&self, interval_ms: u32) {
+        if unsafe { SetTimer(Some(self.hwnd), TIMER_UPDATE_CHECK, interval_ms, None) } == 0 {
+            eprintln!("KGen View could not schedule the next update check.");
         }
     }
 
@@ -22,19 +58,48 @@ impl AppState {
         };
         match event {
             UpdateEvent::CheckComplete(result) => {
-                self.update_check_busy = false;
+                let intent = self.update_check.take().unwrap_or(UpdateCheck::Automatic);
+                self.update_last_check = Some(Instant::now());
+                if intent != UpdateCheck::Automatic {
+                    self.update_status(None);
+                }
                 match result {
                     Ok(update) => {
+                        self.schedule_update_check(UPDATE_CHECK_INTERVAL_MS);
+                        let changed = self
+                            .update_available
+                            .as_ref()
+                            .map(|previous| &previous.release_url)
+                            != update.as_ref().map(|current| &current.release_url);
                         self.update_available = update;
-                        self.layout_video_panel();
-                        if self.update_available.is_some() {
-                            self.reveal_video_panel();
+                        if changed {
+                            self.layout_video_panel();
+                            if self.update_available.is_some() {
+                                self.reveal_video_panel();
+                            }
+                            unsafe { self.rebuild_menu() };
                         }
-                        unsafe {
-                            let _ = InvalidateRect(Some(self.hwnd), None, false);
+                        if intent == UpdateCheck::Install && self.update_available.is_some() {
+                            self.begin_update_install();
+                        } else if intent != UpdateCheck::Automatic {
+                            self.show_update_result();
                         }
                     }
-                    Err(error) => eprintln!("KGen View update check: {error}"),
+                    Err(error) => {
+                        self.schedule_update_check(UPDATE_CHECK_RETRY_MS);
+                        if intent == UpdateCheck::Install && self.update_available.is_some() {
+                            self.begin_update_install();
+                        } else if intent != UpdateCheck::Automatic {
+                            let message = if self.lang() == Language::Spanish {
+                                "No se pudieron comprobar las actualizaciones."
+                            } else {
+                                "Could not check for updates."
+                            };
+                            self.show_error(&format!("{message}\n\n{error}"));
+                        } else {
+                            eprintln!("KGen View update check: {error}");
+                        }
+                    }
                 }
             }
             UpdateEvent::DownloadComplete(result) => {
@@ -42,9 +107,45 @@ impl AppState {
                 self.update_status(None);
                 match result {
                     Ok(installer) => self.request_leave(PendingAction::Install(installer)),
-                    Err(error) => self.show_error(&error),
+                    Err(error) => {
+                        self.schedule_update_check(UPDATE_CHECK_RETRY_MS);
+                        self.show_error(&error);
+                    }
                 }
             }
+        }
+    }
+
+    fn show_update_result(&mut self) {
+        let spanish = self.lang() == Language::Spanish;
+        let (text, buttons) = if let Some(update) = &self.update_available {
+            let version = update.display_version();
+            let question = match (spanish, updater::is_installed_copy()) {
+                (true, true) => "¿Descargar e instalar ahora?",
+                (true, false) => "¿Abrir la página de descarga?",
+                (false, true) => "Download and install now?",
+                (false, false) => "Open the download page?",
+            };
+            (format!("KGen View {version}\n\n{question}"), MB_YESNO)
+        } else {
+            let text = if spanish {
+                "KGen View está actualizado."
+            } else {
+                "KGen View is up to date."
+            };
+            (text.to_owned(), MB_OK)
+        };
+        let text = wide(&text);
+        let reply = unsafe {
+            MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(text.as_ptr()),
+                w!("KGen View"),
+                buttons | MB_ICONINFORMATION,
+            )
+        };
+        if reply.0 == 6 {
+            self.begin_update_install();
         }
     }
 
@@ -75,6 +176,11 @@ impl AppState {
         let Some(update) = self.update_available.clone() else {
             return;
         };
+        if self.update_check.is_some() {
+            self.update_check = Some(UpdateCheck::Install);
+            self.update_status(Some(tr(self.lang(), Text::CheckingUpdate)));
+            return;
+        }
         if !updater::is_installed_copy() {
             let url = wide(&update.release_url);
             let result = unsafe {
@@ -94,10 +200,9 @@ impl AppState {
         }
         self.update_download_busy = true;
         let message = format!(
-            "{} {} ({})",
+            "{} {}",
             tr(self.lang(), Text::DownloadingUpdate),
-            update.version,
-            update.channel
+            update.display_version(),
         );
         self.update_status(Some(&message));
         if let Err(error) = updater::start_download(

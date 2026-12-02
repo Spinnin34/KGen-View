@@ -35,6 +35,13 @@ fn main() {
         }
         return;
     }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == settings::VIEWER_STARTUP_ARGUMENT)
+        && platform::tray::activate_viewer()
+    {
+        return;
+    }
     if let Err(error) = app::run() {
         app::fatal_error(&error.to_string());
     }

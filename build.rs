@@ -11,6 +11,7 @@ fn main() {
     println!("cargo:rerun-if-changed=resources/toolbar");
     println!("cargo:rerun-if-changed=resources/filetype_pack");
     println!("cargo:rerun-if-env-changed=KGEN_BUILD_ID");
+    println!("cargo:rerun-if-env-changed=KGEN_RELEASE_TAG");
 
     let version = env::var("CARGO_PKG_VERSION").expect("Cargo package version");
     let mut components = version.split(['.', '-', '+']);
@@ -28,6 +29,14 @@ fn main() {
         panic!("KGEN_BUILD_ID must contain only ASCII letters, digits, '-' or '_'");
     }
     println!("cargo:rustc-env=KGEN_BUILD_ID={build_id}");
+    if let Ok(tag) = env::var("KGEN_RELEASE_TAG") {
+        assert!(
+            tag.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')),
+            "KGEN_RELEASE_TAG contains invalid characters"
+        );
+        println!("cargo:rustc-env=KGEN_RELEASE_TAG={tag}");
+    }
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let icon = out.join("kgen-view.ico");

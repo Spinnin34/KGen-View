@@ -103,7 +103,7 @@ pub(super) fn command_line_paths() -> Vec<PathBuf> {
     let mut arguments = std::env::args_os().skip(1);
     let mut paths = Vec::new();
     while let Some(argument) = arguments.next() {
-        if argument == "--mcp" {
+        if argument == "--mcp" || argument == crate::settings::VIEWER_STARTUP_ARGUMENT {
             continue;
         }
         if argument == "--open-archive-member" {

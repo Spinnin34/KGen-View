@@ -130,7 +130,7 @@ pub fn run() -> Result<(), WinError> {
             // Initialize Direct2D while the worker decodes the opening image.
             let _ = state.ensure_target();
         }
-        state.begin_update_check();
+        state.begin_update_check(false);
     }
     if capture_enabled && let Err(error) = crate::platform::screenshot::start_background() {
         unsafe { state_mut(hwnd).present_startup_window() };
