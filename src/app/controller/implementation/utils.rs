@@ -119,6 +119,55 @@ pub(super) fn command_line_paths() -> Vec<PathBuf> {
     paths
 }
 
+pub(super) fn command_line_remote_url() -> Option<String> {
+    std::env::args_os().skip(1).find_map(|argument| {
+        let argument = argument.to_str()?;
+        let (scheme, remainder) = argument.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("kgen-view") {
+            return None;
+        }
+        let query = remainder.strip_prefix("open?")?;
+        let encoded_url = query
+            .split('&')
+            .find_map(|parameter| parameter.strip_prefix("url="))?;
+        if encoded_url.len() > 48_000 {
+            return None;
+        }
+        let url = decode_query_component(encoded_url)?;
+        if url.len() > 16_384 || crate::platform::remote::validate_https_url(&url).is_err() {
+            return None;
+        }
+        Some(url)
+    })
+}
+
+fn decode_query_component(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = *bytes.get(index + 1)?;
+            let low = *bytes.get(index + 2)?;
+            decoded.push((url_hex_value(high)? << 4) | url_hex_value(low)?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn url_hex_value(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
 pub(super) fn restored_archive_member() -> Option<ExplorerArchiveSelection> {
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {

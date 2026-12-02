@@ -62,6 +62,10 @@ Root: HKCU; Subkey: "Software\Classes\KGenView.Archive\shell\open\command"; Valu
 Root: HKCU; Subkey: "Software\Classes\KGenView.Video"; ValueType: string; ValueName: ""; ValueData: "Vídeo de KGen View"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\KGenView.Video\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\icons\video.ico"
 Root: HKCU; Subkey: "Software\Classes\KGenView.Video\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\kgen-view"; ValueType: string; ValueName: ""; ValueData: "URL:KGen View catalog"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\kgen-view"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\kgen-view\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKCU; Subkey: "Software\Classes\kgen-view\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 Root: HKCU; Subkey: "Software\Classes\Applications\KGenView.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "KGen View"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\KGenView.exe\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"

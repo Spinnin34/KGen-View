@@ -192,6 +192,11 @@ KGen View no recopila telemetría. Al iniciar, las copias instaladas consultan l
 
 Usa **Archivo > Abrir enlace o catálogo** para abrir una URL que hayas copiado al portapapeles. También puedes configurar un enlace API de catálogo y una clave de lectura desde **Información**; ese panel se puede abrir aunque todavía no haya una imagen cargada. KGen entiende catálogos JSON que devuelvan imágenes en `items`, `images`, `files` o `results`, con enlaces absolutos o relativos y paginación opcional. En la API Java de Karmancos, configura la URL de un catálogo concreto, con la forma `https://dominio/api/v1/kgen/catalogs/slug`. Para catálogos grandes, las imágenes se descargan al navegar, no todas al abrir el catálogo. KGen limita la caché de cada catálogo a 512 MiB y la lectura del catálogo a dos minutos. Las credenciales solo se envían a enlaces del mismo origen que el enlace API configurado.
 
+El instalador de Windows registra el protocolo `kgen-view://`. La web de Karmancos puede
+usarlo para abrir directamente el catálogo remoto en KGen. Las copias portables no
+registran protocolos de Windows automáticamente; para abrir un catálogo desde una copia
+portable, copia el enlace API y usa **Archivo > Abrir enlace o catálogo**.
+
 La clave de lectura se guarda por usuario en el Registro de Windows, bajo:
 
 ```text

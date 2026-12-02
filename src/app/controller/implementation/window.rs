@@ -31,14 +31,15 @@ pub fn run() -> Result<(), WinError> {
     }
     let settings = Settings::load();
     let capture_enabled = CaptureSettings::load().enabled;
+    let remote_url = command_line_remote_url();
     let paths = command_line_paths();
     let initial_archive_selection = restored_archive_member().or_else(|| {
         paths
             .first()
             .and_then(|path| resolve_explorer_archive_selection(path, launch_window))
     });
-    let fit_on_startup =
-        settings.auto_resize && (initial_archive_selection.is_some() || !paths.is_empty());
+    let fit_on_startup = settings.auto_resize
+        && (remote_url.is_some() || initial_archive_selection.is_some() || !paths.is_empty());
     let always_on_top = settings.always_on_top;
     let raw_state = Box::into_raw(Box::new(AppState::new(settings)?));
     let hwnd = unsafe {
@@ -122,6 +123,10 @@ pub fn run() -> Result<(), WinError> {
     } else if let Some(path) = paths.first() {
         unsafe {
             state_mut(hwnd).start_load(path.clone());
+        }
+    } else if let Some(url) = remote_url {
+        unsafe {
+            state_mut(hwnd).begin_remote_open(url);
         }
     }
     unsafe {
