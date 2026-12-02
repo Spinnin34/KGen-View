@@ -15,13 +15,13 @@ mod settings;
 mod ui;
 
 fn main() {
-    if std::env::args().any(|arg| arg == "--capture-stop") {
+    if std::env::args_os().any(|arg| arg == "--capture-stop") {
         platform::screenshot::stop_background();
         return;
     }
-    if std::env::args().any(|arg| arg == "--capture-background") {
+    if std::env::args_os().any(|arg| arg == "--capture-background") {
         if let Err(error) = platform::screenshot::run_background() {
-            if !std::env::args().any(|arg| arg == "--quiet") {
+            if !std::env::args_os().any(|arg| arg == "--quiet") {
                 app::fatal_error(&error);
             }
             std::process::exit(1);

@@ -39,6 +39,7 @@ pub const CAPTURE_TOGGLE: usize = 165;
 pub const CAPTURE_HOTKEY: usize = 166;
 pub const CAPTURE_STARTUP: usize = 167;
 pub const UPDATE: usize = 168;
+pub const CAPTURE_FREEZE: usize = 169;
 pub const AUTO_ADVANCE: usize = 170;
 pub const AUTO_INTERVAL_100_MS: usize = 171;
 pub const AUTO_INTERVAL_250_MS: usize = 172;

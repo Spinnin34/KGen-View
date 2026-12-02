@@ -5,6 +5,7 @@
 pub mod icons;
 pub mod layout;
 pub mod menu_bar;
+pub(crate) mod screenshot;
 pub mod status;
 pub mod theme;
 pub mod toolbar;

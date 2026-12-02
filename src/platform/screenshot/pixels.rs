@@ -1,0 +1,294 @@
+use std::{mem::size_of, ptr, slice};
+
+use windows::Win32::{
+    Foundation::RECT,
+    Graphics::Gdi::{
+        AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BLENDFUNCTION,
+        BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, ExcludeClipRect, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, PatBlt, ReleaseDC,
+        RestoreDC, SRCCOPY, SaveDC, SelectObject,
+    },
+};
+
+use crate::resources::{CPU_LIMIT, Reservation, cpu_budget};
+
+pub(super) fn intersect(a: RECT, b: RECT) -> RECT {
+    RECT {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    }
+}
+
+pub(super) fn dimensions(rect: RECT) -> (i32, i32) {
+    (
+        rect.right.saturating_sub(rect.left),
+        rect.bottom.saturating_sub(rect.top),
+    )
+}
+
+fn pixel_length(width: i32, height: i32) -> Result<usize, String> {
+    if width <= 0 || height <= 0 {
+        return Err("El área seleccionada está vacía.".into());
+    }
+    let length = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|&bytes| bytes <= CPU_LIMIT / 2)
+        .ok_or("El área seleccionada supera el límite de memoria de captura (256 MiB).")?;
+    Ok(length)
+}
+
+pub(super) struct CapturePixels {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    _memory: Reservation,
+}
+
+pub(super) struct DesktopFrame {
+    screen: Dib,
+    desktop: RECT,
+    shade: Option<Dib>,
+}
+
+impl DesktopFrame {
+    pub(super) fn grab(desktop: RECT, frozen: bool) -> Result<Self, String> {
+        let (width, height) = dimensions(desktop);
+        let bitmap = Dib::new(width, height)?;
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return Err("No se pudo acceder al escritorio para capturar la selección.".into());
+            }
+            let result = BitBlt(
+                bitmap.dc,
+                0,
+                0,
+                width,
+                height,
+                Some(screen),
+                desktop.left,
+                desktop.top,
+                SRCCOPY | CAPTUREBLT,
+            );
+            let _ = ReleaseDC(None, screen);
+            result.map_err(|error| format!("No se pudo leer la imagen de la pantalla: {error}"))?;
+        }
+        let shade = if frozen {
+            let shade = Dib::new(1, 1)?;
+            unsafe { PatBlt(shade.dc, 0, 0, 1, 1, BLACKNESS) }
+                .ok()
+                .map_err(|error| format!("No se pudo preparar la pantalla congelada: {error}"))?;
+            Some(shade)
+        } else {
+            None
+        };
+        Ok(Self {
+            screen: bitmap,
+            desktop,
+            shade,
+        })
+    }
+
+    pub(super) fn pixels(&self, rect: RECT) -> Result<CapturePixels, String> {
+        let rect = intersect(self.desktop, rect);
+        let (width, height) = dimensions(rect);
+        let length = pixel_length(width, height)?;
+        let memory = cpu_budget().reserve(length).map_err(str::to_string)?;
+        let mut bgra = Vec::new();
+        bgra.try_reserve_exact(length)
+            .map_err(|_| "No se pudo reservar memoria para la captura.")?;
+        if !unsafe { GdiFlush() }.as_bool() {
+            return Err("No se pudo completar la lectura de la captura.".into());
+        }
+        let source = unsafe { slice::from_raw_parts(self.screen.pixels, self.screen.length) };
+        let stride = (self.desktop.right - self.desktop.left) as usize * 4;
+        let first = (rect.top - self.desktop.top) as usize * stride
+            + (rect.left - self.desktop.left) as usize * 4;
+        let row = width as usize * 4;
+        for y in 0..height as usize {
+            let offset = first + y * stride;
+            bgra.extend_from_slice(&source[offset..offset + row]);
+        }
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        Ok(CapturePixels {
+            width: width as u32,
+            height: height as u32,
+            bgra,
+            _memory: memory,
+        })
+    }
+
+    pub(super) fn paint(&self, target: HDC, dirty: RECT, selection: Option<RECT>) {
+        let (width, height) = dimensions(dirty);
+        unsafe {
+            let _ = BitBlt(
+                target,
+                dirty.left,
+                dirty.top,
+                width,
+                height,
+                Some(self.screen.dc),
+                dirty.left,
+                dirty.top,
+                SRCCOPY,
+            );
+            if let Some(shade) = &self.shade {
+                let saved = SaveDC(target);
+                if saved == 0 {
+                    return;
+                }
+                if let Some(rect) = selection {
+                    ExcludeClipRect(target, rect.left, rect.top, rect.right, rect.bottom);
+                }
+                let _ = AlphaBlend(
+                    target,
+                    dirty.left,
+                    dirty.top,
+                    width,
+                    height,
+                    shade.dc,
+                    0,
+                    0,
+                    1,
+                    1,
+                    BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        SourceConstantAlpha: 158,
+                        ..Default::default()
+                    },
+                );
+                let _ = RestoreDC(target, saved);
+            }
+        }
+    }
+}
+
+struct Dib {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    pixels: *const u8,
+    length: usize,
+    _memory: Reservation,
+}
+
+impl Dib {
+    fn new(width: i32, height: i32) -> Result<Self, String> {
+        let length = pixel_length(width, height)?;
+        let memory = cpu_budget().reserve(length).map_err(str::to_string)?;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return Err("No se pudo preparar la captura de pantalla.".into());
+            }
+            let mut pixels = ptr::null_mut();
+            let bitmap =
+                match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0) {
+                    Ok(bitmap) => bitmap,
+                    Err(error) => {
+                        let _ = DeleteDC(dc);
+                        return Err(format!(
+                            "No se pudo reservar memoria para la captura: {error}"
+                        ));
+                    }
+                };
+            let previous = SelectObject(dc, HGDIOBJ(bitmap.0));
+            if previous.is_invalid() || pixels.is_null() {
+                let _ = DeleteDC(dc);
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                return Err("No se pudo preparar la imagen de captura.".into());
+            }
+            Ok(Self {
+                dc,
+                bitmap,
+                previous,
+                pixels: pixels.cast(),
+                length,
+                _memory: memory,
+            })
+        }
+    }
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.dc, self.previous);
+            let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frozen_crop_uses_desktop_coordinates_and_correct_rows() {
+        let bitmap = Dib::new(4, 3).unwrap();
+        let _ = unsafe { GdiFlush() };
+        for y in 0..3 {
+            for x in 0..4 {
+                let offset = (y * 4 + x) * 4;
+                unsafe {
+                    bitmap
+                        .pixels
+                        .cast_mut()
+                        .add(offset)
+                        .write((y * 10 + x) as u8)
+                };
+            }
+        }
+        let desktop = RECT {
+            left: -4,
+            top: -3,
+            right: 0,
+            bottom: 0,
+        };
+        let frame = DesktopFrame {
+            screen: bitmap,
+            desktop,
+            shade: None,
+        };
+        let crop = frame
+            .pixels(RECT {
+                left: -3,
+                top: -2,
+                right: 2,
+                bottom: 0,
+            })
+            .unwrap();
+        assert_eq!((crop.width, crop.height), (3, 2));
+        let (pixels, _) = crop.bgra.as_chunks::<4>();
+        assert_eq!(
+            pixels.iter().map(|pixel| pixel[0]).collect::<Vec<_>>(),
+            [11, 12, 13, 21, 22, 23]
+        );
+        assert!(pixels.iter().all(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
+    fn oversized_or_empty_capture_returns_an_error() {
+        assert!(pixel_length(0, 3840).is_err());
+        assert!(pixel_length(16384, 16384).is_err());
+        assert_eq!(pixel_length(3840, 2160).unwrap(), 33_177_600);
+    }
+}

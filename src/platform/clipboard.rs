@@ -89,6 +89,10 @@ impl PreparedImage {
         Ok(image)
     }
     pub fn publish(mut self, hwnd: HWND) -> Result<(), String> {
+        self.try_publish(hwnd)
+    }
+
+    pub fn try_publish(&mut self, hwnd: HWND) -> Result<(), String> {
         unsafe {
             OpenClipboard(Some(hwnd)).map_err(|e| e.to_string())?;
             let result = EmptyClipboard().and_then(|()| {

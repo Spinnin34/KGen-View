@@ -82,6 +82,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn freeze_captures() -> bool {
+        read_dword("CaptureFreeze").is_some_and(|value| value != 0)
+    }
+
+    pub fn toggle_freeze_captures() {
+        write_dword("CaptureFreeze", u32::from(!Self::freeze_captures()));
+    }
+
+    pub fn saved_language() -> Language {
+        match read_dword("Language") {
+            Some(1) => Language::English,
+            Some(0) => Language::Spanish,
+            _ => Language::detect(),
+        }
+    }
+
     pub fn load() -> Self {
         let defaults = Self::default();
         let saved_capture_key = read_dword("CaptureHotkeyKey");
@@ -106,11 +122,7 @@ impl Settings {
             }
         };
         Self {
-            language: match read_dword("Language") {
-                Some(1) => Language::English,
-                Some(0) => Language::Spanish,
-                _ => defaults.language,
-            },
+            language: Self::saved_language(),
             theme: match read_dword("Theme") {
                 Some(1) => ThemeMode::Light,
                 Some(2) => ThemeMode::Dark,

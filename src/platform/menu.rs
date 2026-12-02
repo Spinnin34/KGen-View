@@ -24,7 +24,7 @@ use crate::{
     commands as cmd,
     i18n::{Language, Text, tr},
     platform::{screenshot, text::wide},
-    settings::CaptureHotkey,
+    settings::{CaptureHotkey, Settings},
 };
 
 struct MenuLabel {
@@ -39,6 +39,7 @@ pub struct ThemedMenu {
     background: HBRUSH,
     dark: bool,
     scale: f32,
+    pub(crate) capture_frozen: bool,
 }
 
 impl ThemedMenu {
@@ -66,6 +67,7 @@ impl ThemedMenu {
             background,
             dark,
             scale: unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0,
+            capture_frozen: Settings::freeze_captures(),
         };
         unsafe {
             menu.build(
@@ -259,6 +261,16 @@ impl ThemedMenu {
                 Language::English => format!("Change capture shortcut ({hotkey_text})..."),
             };
             self.item(options, cmd::CAPTURE_HOTKEY, &hotkey_label)?;
+            self.item(
+                options,
+                cmd::CAPTURE_FREEZE,
+                match (language, self.capture_frozen) {
+                    (Language::Spanish, true) => "✓ Congelar capturas",
+                    (Language::Spanish, false) => "Congelar capturas",
+                    (Language::English, true) => "✓ Freeze screenshots",
+                    (Language::English, false) => "Freeze screenshots",
+                },
+            )?;
             self.item(
                 options,
                 cmd::CAPTURE_STARTUP,

@@ -132,20 +132,9 @@ pub fn run() -> Result<(), WinError> {
         }
         state.begin_update_check();
     }
-    if capture_enabled {
-        unsafe {
-            state_mut(hwnd).settings.save();
-        }
-        if let Err(error) = crate::platform::screenshot::start_background() {
-            unsafe {
-                let state = state_mut(hwnd);
-                state.settings.capture_enabled = false;
-                state.settings.save();
-                state.rebuild_menu();
-                state.present_startup_window();
-            }
-            fatal_error(&error);
-        }
+    if capture_enabled && let Err(error) = crate::platform::screenshot::start_background() {
+        unsafe { state_mut(hwnd).present_startup_window() };
+        fatal_error(&error);
     }
     if paths.len() > 1
         && let Ok(executable) = std::env::current_exe()

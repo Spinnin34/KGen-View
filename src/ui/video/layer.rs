@@ -22,7 +22,9 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
+            Input::KeyboardAndMouse::{
+                GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+            },
             Shell::{DragAcceptFiles, DragFinish, HDROP},
             WindowsAndMessaging::*,
         },
@@ -33,6 +35,8 @@ use windows::{
 pub const WM_PANEL_INPUT: u32 = WM_APP + 13;
 pub const WM_VOLUME_INPUT: u32 = WM_APP + 14;
 pub const WM_VIDEO_MENU_INPUT: u32 = WM_APP + 15;
+pub(crate) const WM_CAPTURE_TOOLBAR_INPUT: u32 = WM_APP + 72;
+pub(crate) const WM_CAPTURE_TOOLBAR_LEAVE: u32 = 0x02a3; // WM_MOUSELEAVE
 const CLASS: windows::core::PCWSTR = w!("KGenView.VideoControls");
 
 thread_local! {
@@ -62,6 +66,7 @@ pub enum LayerKind {
     Menu,
     Volume,
     Progress,
+    Capture,
 }
 
 pub struct Layer {
@@ -117,6 +122,11 @@ impl Layer {
                     WINDOW_EX_STYLE::default(),
                 ),
                 LayerKind::Progress => (w!("KGen View Video Progress"), 0, WS_EX_TRANSPARENT),
+                LayerKind::Capture => (
+                    w!("KGen View Capture Toolbar"),
+                    WM_CAPTURE_TOOLBAR_INPUT,
+                    WS_EX_TOPMOST,
+                ),
             };
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | extra_style,
@@ -133,7 +143,7 @@ impl Layer {
                 None,
             )?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, route as isize);
-            if route != 0 {
+            if route != 0 && route != WM_CAPTURE_TOOLBAR_INPUT {
                 DragAcceptFiles(hwnd, true);
             }
             Ok(Self {
@@ -297,6 +307,27 @@ unsafe extern "system" fn window_proc(
             WM_SETCURSOR if video_cursor_hidden() => {
                 let _ = SetCursor(None);
                 LRESULT(1)
+            }
+            WM_MOUSEMOVE | WM_CAPTURE_TOOLBAR_LEAVE
+                if GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u32 == WM_CAPTURE_TOOLBAR_INPUT =>
+            {
+                if msg == WM_MOUSEMOVE {
+                    let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    });
+                }
+                if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
+                    let _ = PostMessageW(
+                        Some(owner),
+                        WM_CAPTURE_TOOLBAR_INPUT,
+                        WPARAM(msg as usize),
+                        lparam,
+                    );
+                }
+                LRESULT(0)
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 let route = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u32;

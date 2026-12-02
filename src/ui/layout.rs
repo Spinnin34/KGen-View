@@ -47,6 +47,15 @@ impl PxRect {
         )
     }
 
+    pub(super) fn scaled(self, scale: f32) -> Self {
+        Self::new(
+            self.left * scale,
+            self.top * scale,
+            self.right * scale,
+            self.bottom * scale,
+        )
+    }
+
     pub fn as_d2d(self) -> D2D_RECT_F {
         D2D_RECT_F {
             left: self.left,

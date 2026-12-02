@@ -34,6 +34,7 @@ pub use layer::{
     Layer, LayerKind, WM_PANEL_INPUT, WM_VIDEO_MENU_INPUT, WM_VOLUME_INPUT,
     set_video_cursor_hidden, video_cursor_hidden,
 };
+pub(crate) use layer::{WM_CAPTURE_TOOLBAR_INPUT, WM_CAPTURE_TOOLBAR_LEAVE};
 pub use menu::{MenuCommand, MenuHit, MenuPage, MenuRow, VideoMenu};
 
 const ACCENT: D2D1_COLOR_F = rgb(0xff8d42);
@@ -419,7 +420,7 @@ fn speaker_glyph(preferences: Preferences) -> u16 {
     }
 }
 
-fn text_format(
+pub(super) fn text_format(
     factory: &IDWriteFactory,
     name: PCWSTR,
     size: f32,

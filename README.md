@@ -92,7 +92,9 @@ La opción **Guardar como** también ofrece los codificadores disponibles y cons
 
 ## Atajos de teclado
 
-Activa **Opciones -> Activar captura rectangular** para habilitar la captura. Cada seleccion se copia como imagen al portapapeles y se guarda como PNG en la carpeta conocida **Imagenes\KGen** de Windows. Al terminar, KGen muestra una notificacion de Windows y reproduce el sonido de sistema. El marco cuadrado de 1 px usa dibujo GDI nativo; `Esc` cancela. En **Opciones -> Cambiar atajo de captura** puedes elegir otra combinacion, incluida la tecla Windows; **Iniciar capturas con Windows** es una opcion separada y esta desactivada inicialmente. El capturador residente no usa sondeo periodico. Si cierras KGen View mientras la captura esta activa, la ventana se oculta en la bandeja del sistema y el atajo sigue funcionando. Usa el icono para restaurar la ventana o salir; salir detiene la captura.
+Activa **Opciones → Activar captura rectangular** y pulsa `Ctrl + Win + Z` para abrir la barra de captura. Arrastra para seleccionar un área, elige **Pantalla completa** o pulsa `Enter` para capturar el monitor donde estaba el cursor. El botón **Cancelar** y `Esc` cierran la selección. **Opciones → Congelar capturas** conserva la imagen del escritorio tal como estaba al pulsar el atajo. Esta opción viene desactivada y se aplica desde la siguiente captura.
+
+KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**. Al terminar, muestra una notificación de Windows y reproduce el sonido del sistema. En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Si cierras la ventana con la captura activa, KGen queda en la bandeja del sistema y el atajo sigue funcionando. Puedes restaurar la ventana o salir desde ese icono. Al salir se detiene el atajo.
 
 | Acción | Atajo |
 |---|---|

@@ -18,7 +18,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn show_menu(&self, index: usize, layout: &ChromeLayout) {
+    pub(super) fn show_menu(&mut self, index: usize, layout: &ChromeLayout) {
         let Some(item) = layout.menu_items.iter().find(|item| item.index == index) else {
             return;
         };
@@ -27,6 +27,14 @@ impl AppState {
             y: item.rect.bottom.round() as i32,
         };
         unsafe {
+            if matches!(index, 4 | 6)
+                && self
+                    .menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.capture_frozen != Settings::freeze_captures())
+            {
+                self.rebuild_menu();
+            }
             let _ = ClientToScreen(self.hwnd, &mut anchor);
             if let Some(menu) = &self.menu {
                 if index == 6 {
@@ -69,6 +77,10 @@ impl AppState {
             cmd::CAPTURE_TOGGLE => self.toggle_capture(),
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
             cmd::CAPTURE_STARTUP => self.toggle_capture_startup(),
+            cmd::CAPTURE_FREEZE => {
+                Settings::toggle_freeze_captures();
+                unsafe { self.rebuild_menu() };
+            }
             cmd::UPDATE => self.begin_update_install(),
             cmd::EXIT => self.request_leave(PendingAction::Exit),
             cmd::UNDO => self.edit(|doc| {
