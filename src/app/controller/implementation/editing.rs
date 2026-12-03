@@ -452,7 +452,6 @@ impl AppState {
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_SLIDESHOW);
             }
-            self.rebuild_menu();
         }
     }
 
@@ -473,7 +472,6 @@ impl AppState {
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_AUTO_ADVANCE);
             }
-            self.rebuild_menu();
         }
     }
 
@@ -489,9 +487,6 @@ impl AppState {
                     None,
                 );
             }
-        }
-        unsafe {
-            self.rebuild_menu();
         }
     }
 

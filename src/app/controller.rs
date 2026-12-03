@@ -113,6 +113,8 @@ const WM_MCP_REQUEST: u32 = WM_APP + 8;
 const WM_UPDATE_DONE: u32 = updater::WM_UPDATE_EVENT;
 const WM_REMOTE_DONE: u32 = WM_APP + 10;
 const WM_REMOTE_CATALOG_DONE: u32 = WM_APP + 16;
+const WM_OPEN_APPLICATION_MENU: u32 = WM_APP + 17;
+const MENU_AT_CURSOR: usize = usize::MAX - 1;
 const TIMER_VIEW: usize = 5;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
@@ -258,7 +260,7 @@ struct AppState {
     install_on_exit: Option<updater::InstallOnExit>,
     chrome: Chrome,
     status_model: StatusModel,
-    menu: Option<ThemedMenu>,
+    active_menu: Option<ThemedMenu>,
     conversion_window: HWND,
     zoom_mode: ZoomMode,
     zoom: f32,

@@ -106,10 +106,29 @@ impl Chrome {
         }
 
         for item in &layout.menu_items {
-            if self.menu.hovered == Some(item.index) || self.menu.pressed == Some(item.index) {
+            let open = self.menu.open == Some(item.index);
+            if open
+                || self.menu.hovered == Some(item.index)
+                || self.menu.pressed == Some(item.index)
+            {
                 unsafe {
-                    target
-                        .FillRoundedRectangle(&item.rect.inset(1.0).as_rounded(4.0), &brushes.hover)
+                    target.FillRoundedRectangle(
+                        &item.rect.inset(layout.scale).as_rounded(4.0 * layout.scale),
+                        &brushes.hover,
+                    )
+                };
+            }
+            if open {
+                let center = (item.rect.left + item.rect.right) / 2.0;
+                let bottom = item.rect.bottom - layout.scale;
+                let marker = PxRect::new(
+                    center - 7.0 * layout.scale,
+                    bottom - 2.0 * layout.scale,
+                    center + 7.0 * layout.scale,
+                    bottom,
+                );
+                unsafe {
+                    target.FillRoundedRectangle(&marker.as_rounded(layout.scale), &brushes.accent)
                 };
             }
         }

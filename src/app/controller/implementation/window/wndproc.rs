@@ -1,17 +1,25 @@
 use super::super::video::TIMER_VIDEO_PANEL;
 use super::*;
 use crate::platform::playback::{WM_PLAYBACK, WM_PLAYBACK_CLOSED};
+use crate::ui::layout::OVERFLOW_MENU_INDEX;
 use crate::ui::video::{
     WM_PANEL_INPUT, WM_VIDEO_MENU_INPUT, WM_VOLUME_INPUT, set_video_cursor_hidden,
     video_cursor_hidden,
 };
 use windows::Win32::UI::{
-    Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN, VK_TAB, VK_UP},
+    Controls::WM_MOUSELEAVE,
+    Input::KeyboardAndMouse::{
+        GetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_F10, VK_RETURN,
+        VK_TAB, VK_UP,
+    },
     WindowsAndMessaging::{
-        ENDSESSION_CLOSEAPP, SW_RESTORE, SetCursor, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
-        WM_ENDSESSION, WM_LBUTTONUP, WM_MOVE, WM_QUERYENDSESSION, WM_SETCURSOR,
+        ENDSESSION_CLOSEAPP, GetCursorPos, SC_KEYMENU, SW_RESTORE, SetCursor, ShowWindow,
+        WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_ENDSESSION, WM_LBUTTONUP, WM_MOVE,
+        WM_QUERYENDSESSION, WM_SETCURSOR, WM_SYSCOMMAND,
     },
 };
+
+const KEYBOARD_MENU: usize = usize::MAX;
 
 pub(super) unsafe extern "system" fn window_proc(
     hwnd: HWND,
@@ -32,6 +40,10 @@ pub(super) unsafe extern "system" fn window_proc(
     let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState };
     if pointer.is_null() {
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+    }
+    if message == WM_OPEN_APPLICATION_MENU {
+        unsafe { track_application_menu(hwnd, pointer, wparam.0) };
+        return LRESULT(0);
     }
     let state = unsafe { &mut *pointer };
     match message {
@@ -103,7 +115,6 @@ pub(super) unsafe extern "system" fn window_proc(
                     suggested.bottom - suggested.top,
                     SWP_NOACTIVATE | SWP_NOZORDER,
                 );
-                state.rebuild_menu();
                 state.layout_video();
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -145,7 +156,6 @@ pub(super) unsafe extern "system" fn window_proc(
             if state.settings.theme == ThemeMode::System {
                 unsafe {
                     state.apply_theme();
-                    state.rebuild_menu();
                 }
             }
             LRESULT(0)
@@ -160,9 +170,12 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MEASUREITEM => {
-            let handled = state.menu.as_ref().is_some_and(|menu| unsafe {
-                menu.measure(lparam.0 as *mut windows::Win32::UI::Controls::MEASUREITEMSTRUCT)
-            });
+            let value = lparam.0 as *mut windows::Win32::UI::Controls::MEASUREITEMSTRUCT;
+            let handled = state
+                .active_menu
+                .as_ref()
+                .zip(unsafe { value.as_mut() })
+                .is_some_and(|(menu, value)| menu.measure(hwnd, value));
             if handled {
                 LRESULT(1)
             } else {
@@ -170,9 +183,12 @@ pub(super) unsafe extern "system" fn window_proc(
             }
         }
         WM_DRAWITEM => {
-            let handled = state.menu.as_ref().is_some_and(|menu| unsafe {
-                menu.draw(lparam.0 as *mut windows::Win32::UI::Controls::DRAWITEMSTRUCT)
-            });
+            let value = lparam.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT;
+            let handled = state
+                .active_menu
+                .as_ref()
+                .zip(unsafe { value.as_ref() })
+                .is_some_and(|(menu, value)| menu.draw(value));
             if handled {
                 LRESULT(1)
             } else {
@@ -184,7 +200,17 @@ pub(super) unsafe extern "system" fn window_proc(
             state.handle_command(loword(wparam.0) as usize);
             LRESULT(0)
         }
+        WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_KEYMENU as usize && lparam.0 == 0 => {
+            post_menu(hwnd, KEYBOARD_MENU);
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
+            if wparam.0 == VK_F10.0 as usize {
+                if lparam.0 & (1 << 30) == 0 {
+                    post_menu(hwnd, KEYBOARD_MENU);
+                }
+                return LRESULT(0);
+            }
             if wparam.0 as u32 == u32::from(VK_ESCAPE.0) && state.cancel_canvas_pick() {
                 return LRESULT(0);
             }
@@ -242,10 +268,20 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             let point = point_from_lparam(lparam);
             let layout = state.chrome_layout();
+            let was_hovered =
+                state.chrome.menu.hovered.is_some() || state.chrome.toolbar.hovered.is_some();
             let menu_changed = state.chrome.menu.update_hover(&layout, point);
             let toolbar_changed = state.chrome.toolbar.update_hover(&layout, point);
             if menu_changed || toolbar_changed {
                 unsafe {
+                    if !was_hovered {
+                        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            ..Default::default()
+                        });
+                    }
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
@@ -256,9 +292,10 @@ pub(super) unsafe extern "system" fn window_proc(
                 }
             }
             if wparam.0 & 0x0010 != 0
-                && let Some(previous) = state.middle_start.replace(point)
+                && let Some(previous) = state.middle_start
                 && state.document.is_some()
             {
+                state.middle_start = Some(point);
                 state.zoom_mode = ZoomMode::Custom;
                 state.center.0 -= (point.x - previous.x) as f32 / state.zoom;
                 state.center.1 -= (point.y - previous.y) as f32 / state.zoom;
@@ -279,20 +316,40 @@ pub(super) unsafe extern "system" fn window_proc(
             let toolbar_interaction = state.chrome.toolbar.pressed.is_some();
             let menu_index = state.chrome.menu.release(&layout, point);
             let command = state.chrome.toolbar.release(&layout, point);
+            if !menu_interaction && !toolbar_interaction && state.selection_start.is_some() {
+                state.selection_end = Some(point);
+                state.finish_selection();
+            }
+            let release = state.middle_start.is_none() && unsafe { GetCapture() } == hwnd;
+            if let Some(index) = menu_index {
+                post_menu(hwnd, index);
+            } else if let Some(command) = command {
+                let _ = unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(command), LPARAM(0)) };
+            }
             unsafe {
-                let _ = ReleaseCapture();
+                if release {
+                    let _ = ReleaseCapture();
+                }
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
-            if menu_interaction {
-                if let Some(index) = menu_index {
-                    state.show_menu(index, &layout);
-                }
-            } else if toolbar_interaction {
-                if let Some(command) = command {
-                    state.handle_command(command);
-                }
-            } else {
-                state.finish_selection();
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            let menu = state.chrome.menu.hovered.take();
+            let toolbar = state.chrome.toolbar.hovered.take();
+            if menu.is_some() || toolbar.is_some() {
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            let menu = state.chrome.menu.pressed.take();
+            let toolbar = state.chrome.toolbar.pressed.take();
+            let selection = state.selection_start.take();
+            state.selection_end = None;
+            state.middle_start = None;
+            if menu.is_some() || toolbar.is_some() || selection.is_some() {
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
         }
@@ -309,7 +366,13 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_MBUTTONUP => {
             state.middle_start = None;
             unsafe {
-                let _ = ReleaseCapture();
+                if GetCapture() == hwnd
+                    && state.selection_start.is_none()
+                    && state.chrome.menu.pressed.is_none()
+                    && state.chrome.toolbar.pressed.is_none()
+                {
+                    let _ = ReleaseCapture();
+                }
             }
             LRESULT(0)
         }
@@ -556,6 +619,113 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+fn post_menu(hwnd: HWND, index: usize) {
+    let _ = unsafe {
+        PostMessageW(
+            Some(hwnd),
+            WM_OPEN_APPLICATION_MENU,
+            WPARAM(index),
+            LPARAM(0),
+        )
+    };
+}
+
+unsafe fn track_application_menu(hwnd: HWND, pointer: *mut AppState, index: usize) {
+    let (handle, anchor) = {
+        let state = unsafe { &mut *pointer };
+        if state.active_menu.is_some() || unsafe { GetForegroundWindow() } != hwnd {
+            return;
+        }
+        let (handle_index, active_index, anchor) = if index == MENU_AT_CURSOR {
+            let mut cursor = POINT::default();
+            if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+                return;
+            }
+            (
+                OVERFLOW_MENU_INDEX,
+                None,
+                RECT {
+                    left: cursor.x,
+                    top: cursor.y,
+                    right: cursor.x,
+                    bottom: cursor.y,
+                },
+            )
+        } else {
+            let layout = state.chrome_layout();
+            let item = if index == KEYBOARD_MENU {
+                layout.menu_items.first()
+            } else {
+                layout.menu_items.iter().find(|item| item.index == index)
+            };
+            let Some(item) = item else { return };
+            let Some(anchor) = menu_anchor(hwnd, &layout, item.rect) else {
+                return;
+            };
+            let handle_index = if index == KEYBOARD_MENU {
+                OVERFLOW_MENU_INDEX
+            } else {
+                item.index
+            };
+            (handle_index, Some(item.index), anchor)
+        };
+        let menu = match state.build_menu() {
+            Ok(menu) => menu,
+            Err(error) => {
+                eprintln!("KGen View could not create the menu: {error}");
+                return;
+            }
+        };
+        let handle = menu.handle(handle_index);
+        if handle.0.is_null() {
+            return;
+        }
+        state.active_menu = Some(menu);
+        state.chrome.menu.open = active_index;
+        (handle, anchor)
+    };
+
+    // The native menu runs a nested message loop. Keep it alive without
+    // borrowing AppState across drawing callbacks and worker notifications.
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+        let _ = UpdateWindow(hwnd);
+    }
+    let command = ThemedMenu::track(hwnd, handle, anchor);
+    let state = unsafe { &mut *pointer };
+    state.active_menu = None;
+    state.chrome.menu.open = None;
+    state.chrome.menu.hovered = None;
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+        if command != 0 {
+            let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(command), LPARAM(0));
+        }
+    }
+}
+
+fn menu_anchor(hwnd: HWND, layout: &ChromeLayout, rect: crate::ui::layout::PxRect) -> Option<RECT> {
+    let mut top_left = POINT {
+        x: rect.left.round() as i32,
+        y: rect.top.round() as i32,
+    };
+    let mut bottom_right = POINT {
+        x: rect.right.round() as i32,
+        y: (layout.menu.bottom + 2.0 * layout.scale).round() as i32,
+    };
+    if !unsafe { ClientToScreen(hwnd, &mut top_left) }.as_bool()
+        || !unsafe { ClientToScreen(hwnd, &mut bottom_right) }.as_bool()
+    {
+        return None;
+    }
+    Some(RECT {
+        left: top_left.x,
+        top: top_left.y,
+        right: bottom_right.x,
+        bottom: bottom_right.y,
+    })
 }
 
 fn handle_key(state: &mut AppState, key: u32) {

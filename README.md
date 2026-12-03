@@ -99,6 +99,7 @@ KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**.
 | Acción | Atajo |
 |---|---|
 | Abrir archivo | `Ctrl + O` |
+| Abrir el menú principal | `Alt` o `F10` |
 | Guardar como | `Ctrl + Shift + S` |
 | Archivo anterior / siguiente | `←` / `→` |
 | Primer / último archivo de la carpeta | `Inicio` / `Fin` |

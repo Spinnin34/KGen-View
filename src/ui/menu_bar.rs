@@ -33,8 +33,9 @@ const LABELS: [Text; 6] = [
 pub struct MenuBarState {
     pub hovered: Option<usize>,
     pub pressed: Option<usize>,
+    pub open: Option<usize>,
     dwrite_factory: Option<IDWriteFactory>,
-    text_format: Option<IDWriteTextFormat>,
+    text_format: Option<(f32, Language, IDWriteTextFormat)>,
     brushes: Option<MenuBrushes>,
 }
 
@@ -91,7 +92,16 @@ impl MenuBarState {
             return;
         };
 
-        if self.text_format.is_none() {
+        if !self
+            .text_format
+            .as_ref()
+            .is_some_and(|(scale, lang, _)| *scale == layout.scale && *lang == language)
+        {
+            self.text_format = None;
+            let locale = match language {
+                Language::Spanish => w!("es-ES"),
+                Language::English => w!("en-US"),
+            };
             let format = unsafe {
                 factory.CreateTextFormat(
                     w!("Segoe UI"),
@@ -100,16 +110,16 @@ impl MenuBarState {
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     12.0 * layout.scale,
-                    w!("es-ES"),
+                    locale,
                 )
             };
             if let Ok(fmt) = format {
                 let _ = unsafe { fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER) };
                 let _ = unsafe { fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER) };
-                self.text_format = Some(fmt);
+                self.text_format = Some((layout.scale, language, fmt));
             }
         }
-        let Some(text_format) = &self.text_format else {
+        let Some((_, _, text_format)) = &self.text_format else {
             return;
         };
 
@@ -172,7 +182,7 @@ impl MenuBarState {
             } else {
                 "•••"
             };
-            let brush = if self.hovered == Some(item.index) {
+            let brush = if [self.hovered, self.pressed, self.open].contains(&Some(item.index)) {
                 &brushes.foreground
             } else {
                 &brushes.muted

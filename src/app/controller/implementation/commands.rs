@@ -21,8 +21,8 @@ fn remote_command_needs_original(id: usize) -> bool {
 }
 
 impl AppState {
-    pub(super) unsafe fn rebuild_menu(&mut self) {
-        if let Ok(menu) = ThemedMenu::new(
+    pub(super) fn build_menu(&self) -> Result<ThemedMenu, WinError> {
+        ThemedMenu::new(
             self.hwnd,
             self.lang(),
             self.settings.is_dark(),
@@ -30,38 +30,7 @@ impl AppState {
             self.auto_advance,
             self.settings.auto_advance_ms,
             self.update_available.is_some(),
-        ) {
-            self.menu = Some(menu);
-            let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
-        }
-    }
-
-    pub(super) fn show_menu(&mut self, index: usize, layout: &ChromeLayout) {
-        let Some(item) = layout.menu_items.iter().find(|item| item.index == index) else {
-            return;
-        };
-        let mut anchor = POINT {
-            x: item.rect.left.round() as i32,
-            y: item.rect.bottom.round() as i32,
-        };
-        unsafe {
-            if matches!(index, 4 | 6)
-                && self
-                    .menu
-                    .as_ref()
-                    .is_some_and(ThemedMenu::startup_or_capture_changed)
-            {
-                self.rebuild_menu();
-            }
-            let _ = ClientToScreen(self.hwnd, &mut anchor);
-            if let Some(menu) = &self.menu {
-                if index == 6 {
-                    menu.show_all(self.hwnd, anchor.x, anchor.y);
-                } else {
-                    menu.show_category(self.hwnd, index, anchor.x, anchor.y);
-                }
-            }
-        }
+        )
     }
 
     pub(super) fn handle_command(&mut self, id: usize) {
@@ -108,21 +77,20 @@ impl AppState {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
-                    self.rebuild_menu();
                 }
             }
             cmd::CAPTURE_TOGGLE => self.toggle_capture(),
             cmd::VIEWER_STARTUP => {
-                match Settings::set_viewer_startup(!Settings::viewer_starts_with_windows()) {
-                    Ok(()) => unsafe { self.rebuild_menu() },
-                    Err(error) => self.show_error(&error),
+                if let Err(error) =
+                    Settings::set_viewer_startup(!Settings::viewer_starts_with_windows())
+                {
+                    self.show_error(&error);
                 }
             }
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
             cmd::CAPTURE_STARTUP => self.toggle_capture_startup(),
             cmd::CAPTURE_FREEZE => {
                 CaptureSettings::toggle_freeze_captures();
-                unsafe { self.rebuild_menu() };
             }
             cmd::UPDATE => self.begin_update_install(),
             cmd::CHECK_UPDATE => self.begin_update_check(true),
@@ -184,9 +152,6 @@ impl AppState {
             cmd::LANGUAGE => {
                 self.settings.language = self.settings.language.toggle();
                 self.settings.save();
-                unsafe {
-                    self.rebuild_menu();
-                }
                 self.update_title();
                 self.update_status(None);
             }
@@ -194,7 +159,6 @@ impl AppState {
                 self.settings.cycle_theme();
                 unsafe {
                     self.apply_theme();
-                    self.rebuild_menu();
                 }
             }
             cmd::ABOUT => {
@@ -221,21 +185,13 @@ impl AppState {
         if CaptureSettings::load().enabled {
             CaptureSettings::set_enabled(false);
             crate::platform::screenshot::stop_background();
-            unsafe {
-                self.rebuild_menu();
-            }
             return;
         }
 
         CaptureSettings::set_enabled(true);
-        match crate::platform::screenshot::start_background() {
-            Ok(()) => unsafe {
-                self.rebuild_menu();
-            },
-            Err(error) => {
-                CaptureSettings::set_enabled(false);
-                self.show_capture_error(&error);
-            }
+        if let Err(error) = crate::platform::screenshot::start_background() {
+            CaptureSettings::set_enabled(false);
+            self.show_capture_error(&error);
         }
     }
 
@@ -266,10 +222,6 @@ impl AppState {
             CaptureSettings::set_hotkey(preferences.hotkey);
             let _ = crate::platform::screenshot::start_background();
             self.show_capture_error(&error);
-            return;
-        }
-        unsafe {
-            self.rebuild_menu();
         }
     }
 
@@ -293,9 +245,6 @@ impl AppState {
             return;
         }
         CaptureSettings::set_start_with_windows(!preferences.start_with_windows);
-        unsafe {
-            self.rebuild_menu();
-        }
     }
 
     fn show_capture_error(&self, error: &str) {

@@ -390,13 +390,14 @@ impl AppState {
             }
             MenuCommand::ApplicationMenu => {
                 self.close_video_menu();
-                let mut anchor = POINT::default();
-                if let Some(menu) = &self.menu {
-                    unsafe {
-                        let _ = GetCursorPos(&mut anchor);
-                        menu.show_all(self.hwnd, anchor.x, anchor.y);
-                    }
-                }
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(self.hwnd),
+                        WM_OPEN_APPLICATION_MENU,
+                        WPARAM(MENU_AT_CURSOR),
+                        LPARAM(0),
+                    )
+                };
             }
         }
         self.refresh_video_menu();

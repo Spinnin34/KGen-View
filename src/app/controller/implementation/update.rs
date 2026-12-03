@@ -77,7 +77,7 @@ impl AppState {
                             if self.update_available.is_some() {
                                 self.reveal_video_panel();
                             }
-                            unsafe { self.rebuild_menu() };
+                            let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
                         }
                         if intent == UpdateCheck::Install && self.update_available.is_some() {
                             self.begin_update_install();

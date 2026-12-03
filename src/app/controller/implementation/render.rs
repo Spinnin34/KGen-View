@@ -4,9 +4,6 @@ impl AppState {
     pub(super) unsafe fn create_controls(&mut self) {
         self.file_service.start(self.hwnd);
         self.folder_watcher.start(self.hwnd);
-        unsafe {
-            self.rebuild_menu();
-        }
         unsafe { DragAcceptFiles(self.hwnd, true) };
         unsafe {
             self.apply_theme();

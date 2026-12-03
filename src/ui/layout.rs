@@ -12,6 +12,7 @@ const STATUS_DIP: f32 = 20.0;
 const BUTTON_DIP: f32 = 29.0;
 const GROUP_GAP_DIP: f32 = 4.0;
 const EDGE_DIP: f32 = 3.0;
+pub const OVERFLOW_MENU_INDEX: usize = 6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PxRect {
@@ -147,7 +148,7 @@ impl ChromeLayout {
                 };
                 if x + item_width + reserve > width {
                     menu_items.push(PlacedMenuItem {
-                        index: 6,
+                        index: OVERFLOW_MENU_INDEX,
                         rect: PxRect::new(
                             x,
                             2.0 * scale,

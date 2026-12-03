@@ -67,7 +67,7 @@ impl AppState {
             install_on_exit: None,
             chrome: Chrome::new(),
             status_model: StatusModel::default(),
-            menu: None,
+            active_menu: None,
             conversion_window: HWND::default(),
             zoom_mode: ZoomMode::Fit,
             zoom: 1.0,
