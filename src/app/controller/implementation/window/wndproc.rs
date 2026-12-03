@@ -13,13 +13,14 @@ use windows::Win32::UI::{
         VK_TAB, VK_UP,
     },
     WindowsAndMessaging::{
-        ENDSESSION_CLOSEAPP, GetCursorPos, SC_KEYMENU, SW_RESTORE, SetCursor, ShowWindow,
-        WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_ENDSESSION, WM_LBUTTONUP, WM_MOVE,
-        WM_QUERYENDSESSION, WM_SETCURSOR, WM_SYSCOMMAND,
+        ENDSESSION_CLOSEAPP, GetCursorPos, HMENU, SC_KEYMENU, SW_RESTORE, SetCursor, ShowWindow,
+        WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_ENDSESSION, WM_INITMENUPOPUP, WM_LBUTTONUP,
+        WM_MOVE, WM_QUERYENDSESSION, WM_SETCURSOR, WM_SYSCOMMAND,
     },
 };
 
 const KEYBOARD_MENU: usize = usize::MAX;
+const WM_STYLE_MENU_POPUP: u32 = WM_APP + 18;
 
 pub(super) unsafe extern "system" fn window_proc(
     hwnd: HWND,
@@ -166,6 +167,19 @@ pub(super) unsafe extern "system" fn window_proc(
                 BeginPaint(hwnd, &mut ps);
                 state.paint(ps.hdc);
                 let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_INITMENUPOPUP if state.active_menu.is_some() => {
+            // The popup window is assigned after native menu initialization.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_STYLE_MENU_POPUP, wparam, LPARAM(0));
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+        }
+        WM_STYLE_MENU_POPUP => {
+            if let Some(menu) = &state.active_menu {
+                menu.style_popup_frame(HMENU(wparam.0 as *mut c_void));
             }
             LRESULT(0)
         }

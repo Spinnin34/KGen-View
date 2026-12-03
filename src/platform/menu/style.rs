@@ -1,8 +1,8 @@
-use std::{cell::Cell, mem::size_of};
+use std::mem::size_of;
 
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
+        Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, SIZE},
         Graphics::{
             Dwm::{
                 DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL,
@@ -13,16 +13,20 @@ use windows::{
                 GetDC, GetStockObject, GetTextExtentPoint32W, GetTextMetricsW, HBRUSH, HDC, HFONT,
                 HGDIOBJ, IntersectClipRect, LOGFONTW, NULL_PEN, Polyline, ReleaseDC, RestoreDC,
                 RoundRect, SaveDC, SelectObject, SetBkMode, SetDCBrushColor, SetDCPenColor,
-                SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW, WindowFromDC,
+                SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
             },
         },
+        System::Threading::GetCurrentThreadId,
         UI::{
             Controls::{DRAWITEMSTRUCT, ODS_CHECKED, ODS_DISABLED, ODS_GRAYED, ODS_SELECTED},
             HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi},
-            WindowsAndMessaging::{GetClassNameW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS},
+            WindowsAndMessaging::{
+                EnumThreadWindows, GetMenuBarInfo, HMENU, MENUBARINFO, NONCLIENTMETRICSW,
+                OBJID_CLIENT, SPI_GETNONCLIENTMETRICS,
+            },
         },
     },
-    core::w,
+    core::BOOL,
 };
 
 use crate::ui::theme::MenuPalette;
@@ -51,7 +55,6 @@ pub(super) struct PopupStyle {
     font: HFONT,
     palette: MenuPalette,
     dpi: i32,
-    last_popup: Cell<HWND>,
 }
 
 impl PopupStyle {
@@ -94,7 +97,6 @@ impl PopupStyle {
             font: unsafe { CreateFontIndirectW(&font_spec) },
             palette,
             dpi,
-            last_popup: Cell::default(),
         };
         (!style.background.0.is_null() && !style.font.0.is_null()).then_some(style)
     }
@@ -131,7 +133,6 @@ impl PopupStyle {
 
     pub(super) fn draw(&self, item: &DRAWITEMSTRUCT, label: &MenuLabel) {
         let dc = item.hDC;
-        self.style_frame(dc);
         let saved = unsafe { SaveDC(dc) };
         if saved == 0 {
             return;
@@ -159,31 +160,16 @@ impl PopupStyle {
         let _ = unsafe { RestoreDC(dc, saved) };
     }
 
-    fn style_frame(&self, dc: HDC) {
-        let popup = unsafe { WindowFromDC(dc) };
-        if popup.0.is_null() || self.last_popup.replace(popup) == popup {
-            return;
-        }
-        let mut class = [0; 16];
-        let len = unsafe { GetClassNameW(popup, &mut class) } as usize;
-        let menu_class = w!("#32768");
-        if &class[..len] != unsafe { menu_class.as_wide() } {
-            return;
-        }
-        let corners = DWMWCP_ROUNDSMALL;
-        let border = colorref(self.palette.border);
+    pub(super) fn style_frame(&self, menu: HMENU) {
+        let frame = MenuFrame {
+            menu,
+            border: colorref(self.palette.border),
+        };
         unsafe {
-            let _ = DwmSetWindowAttribute(
-                popup,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                std::ptr::from_ref(&corners).cast(),
-                size_of_val(&corners) as u32,
-            );
-            let _ = DwmSetWindowAttribute(
-                popup,
-                DWMWA_BORDER_COLOR,
-                std::ptr::from_ref(&border).cast(),
-                size_of_val(&border) as u32,
+            let _ = EnumThreadWindows(
+                GetCurrentThreadId(),
+                Some(style_menu_window),
+                LPARAM(std::ptr::from_ref(&frame) as isize),
             );
         }
     }
@@ -248,6 +234,41 @@ impl PopupStyle {
             }
         }
     }
+}
+
+struct MenuFrame {
+    menu: HMENU,
+    border: COLORREF,
+}
+
+unsafe extern "system" fn style_menu_window(hwnd: HWND, data: LPARAM) -> BOOL {
+    let frame = unsafe { &*(data.0 as *const MenuFrame) };
+    let mut info = MENUBARINFO {
+        cbSize: size_of::<MENUBARINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMenuBarInfo(hwnd, OBJID_CLIENT, 0, &mut info) }.is_err()
+        || info.hMenu != frame.menu
+    {
+        return true.into();
+    }
+
+    let corners = DWMWCP_ROUNDSMALL;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&corners).cast(),
+            size_of_val(&corners) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            std::ptr::from_ref(&frame.border).cast(),
+            size_of_val(&frame.border) as u32,
+        );
+    }
+    false.into()
 }
 
 impl Drop for PopupStyle {

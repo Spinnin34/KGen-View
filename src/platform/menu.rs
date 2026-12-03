@@ -297,6 +297,12 @@ impl ThemedMenu {
         Ok(())
     }
 
+    pub fn style_popup_frame(&self, popup: HMENU) {
+        if let Some(style) = &self.style {
+            style.style_frame(popup);
+        }
+    }
+
     fn item(&mut self, menu: HMENU, id: usize, value: &str) -> Result<(), WinError> {
         self.toggle(menu, id, value, false)
     }
