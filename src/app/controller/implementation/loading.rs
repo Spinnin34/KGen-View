@@ -26,6 +26,20 @@ impl AppState {
             .remote_catalog
             .as_ref()
             .is_some_and(|catalog| catalog.index_of(&path).is_some());
+        if is_remote_entry
+            && self.remote_preview_only
+            && let Some(catalog) = self.remote_catalog.as_ref()
+            && let Some(current_path) = self.active_path.as_deref()
+            && catalog.is_preview_path(current_path)
+            && let Some(index) = catalog.index_of(current_path)
+            && let Some(document) = self
+                .document
+                .as_ref()
+                .filter(|document| !document.dirty && !document.metadata_dirty)
+                .cloned()
+        {
+            catalog.cache_decoded_preview(index, current_path.to_path_buf(), document);
+        }
         if let Some((pending_index, _)) = self.pending_remote_command
             && self
                 .remote_catalog
@@ -131,6 +145,26 @@ impl AppState {
             return;
         }
         self.stop_video();
+
+        let cached_remote_preview = self.remote_catalog.as_ref().and_then(|catalog| {
+            let index = catalog.index_of(&path)?;
+            if index == catalog.active_index {
+                return None;
+            }
+            catalog.take_decoded_preview(index)
+        });
+        if let Some((cached_path, document)) = cached_remote_preview {
+            self.load_time_ms = 0;
+            self.first_visible_cache_hit = true;
+            self.first_visible = self.load_started.take();
+            self.accept_load(LoadPayload {
+                generation,
+                path: cached_path,
+                result: Ok(document),
+                archive: None,
+            });
+            return;
+        }
 
         if is_remote_entry && !path.is_file() {
             let Some((index, is_preview, preview_path)) =

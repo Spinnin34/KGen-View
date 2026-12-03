@@ -22,9 +22,14 @@ use windows::{
         WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
         WinHttpSetTimeouts,
     },
+    Win32::System::{
+        Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+        Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL},
+    },
     core::PCWSTR,
 };
 
+use crate::imaging::{DecodeRequest, ImageDocument};
 use crate::platform::text::wide;
 
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
@@ -35,6 +40,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CATALOG_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CACHED_REMOTE_IMAGES: usize = 40;
+const MAX_REMOTE_DECODE_CACHE_BYTES: usize = 384 * 1024 * 1024;
+const MAX_REMOTE_PREFETCH_DECODE_BYTES: usize = 16 * 1024 * 1024;
 const PREFETCH_CONCURRENCY: usize = 4;
 // Keep the active image plus 38 images ahead and one behind in the disk cache.
 const PREFETCH_AHEAD: usize = MAX_CACHED_REMOTE_IMAGES - 2;
@@ -54,9 +61,10 @@ type InFlightSlot = Arc<(Mutex<Option<Result<(), String>>>, Condvar)>;
 
 struct RemoteRuntime {
     cache: Mutex<RemoteCache>,
+    decoded_cache: Mutex<RemoteDocumentCache>,
     active_index: AtomicUsize,
     inflight: Mutex<HashMap<(usize, bool), InFlightSlot>>,
-    prefetch_queue: Mutex<HashSet<(usize, bool)>>,
+    prefetch_queue: Mutex<RemotePrefetchQueue>,
     cancelled: AtomicBool,
 }
 
@@ -64,6 +72,113 @@ struct RemoteRuntime {
 struct RemoteCache {
     files: VecDeque<(usize, PathBuf, u64)>,
     bytes: u64,
+}
+
+#[derive(Default)]
+struct RemoteDocumentCache {
+    documents: VecDeque<(usize, PathBuf, ImageDocument, usize)>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct RemotePrefetchQueue {
+    pending: VecDeque<(usize, bool)>,
+    queued: HashSet<(usize, bool)>,
+    workers: usize,
+}
+
+impl RemoteDocumentCache {
+    fn clear(&mut self) {
+        self.documents.clear();
+        self.bytes = 0;
+    }
+
+    fn contains(&mut self, index: usize) -> bool {
+        let Some(position) = self
+            .documents
+            .iter()
+            .position(|(cached_index, _, _, _)| *cached_index == index)
+        else {
+            return false;
+        };
+        if !self.documents[position].1.is_file() {
+            if let Some((_, _, _, bytes)) = self.documents.remove(position) {
+                self.bytes = self.bytes.saturating_sub(bytes);
+            }
+            return false;
+        }
+        if let Some(document) = self.documents.remove(position) {
+            self.documents.push_back(document);
+        }
+        true
+    }
+
+    fn take(&mut self, index: usize) -> Option<(PathBuf, ImageDocument)> {
+        let position = self
+            .documents
+            .iter()
+            .position(|(cached_index, _, _, _)| *cached_index == index)?;
+        let (_, path, document, bytes) = self.documents.remove(position)?;
+        self.bytes = self.bytes.saturating_sub(bytes);
+        Some((path, document))
+    }
+
+    fn insert(
+        &mut self,
+        index: usize,
+        active_index: usize,
+        path: PathBuf,
+        document: ImageDocument,
+    ) {
+        if !path.is_file() {
+            return;
+        }
+        let bytes = document.frames.iter().fold(0usize, |total, frame| {
+            total.saturating_add(frame.byte_len())
+        });
+        if bytes == 0 || bytes > MAX_REMOTE_DECODE_CACHE_BYTES {
+            return;
+        }
+        if let Some(position) = self
+            .documents
+            .iter()
+            .position(|(cached_index, _, _, _)| *cached_index == index)
+        {
+            let existing_is_better = self.documents[position].1.is_file()
+                && self.documents[position]
+                    .2
+                    .current_frame()
+                    .width
+                    .saturating_mul(self.documents[position].2.current_frame().height)
+                    >= document
+                        .current_frame()
+                        .width
+                        .saturating_mul(document.current_frame().height);
+            if existing_is_better {
+                if let Some(existing) = self.documents.remove(position) {
+                    self.documents.push_back(existing);
+                }
+                return;
+            }
+            if let Some((_, _, _, removed_bytes)) = self.documents.remove(position) {
+                self.bytes = self.bytes.saturating_sub(removed_bytes);
+            }
+        }
+        while self.documents.len() >= MAX_CACHED_REMOTE_IMAGES
+            || self.bytes.saturating_add(bytes) > MAX_REMOTE_DECODE_CACHE_BYTES
+        {
+            let Some(position) = self.documents.iter().position(|(cached_index, _, _, _)| {
+                *cached_index != active_index && *cached_index != index
+            }) else {
+                return;
+            };
+            if let Some((_, _, _, removed_bytes)) = self.documents.remove(position) {
+                self.bytes = self.bytes.saturating_sub(removed_bytes);
+            }
+        }
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.documents.push_back((index, path, document, bytes));
+    }
 }
 
 impl RemoteCache {
@@ -212,9 +327,10 @@ impl RemoteCatalog {
             api_key,
             runtime: Arc::new(RemoteRuntime {
                 cache: Mutex::new(RemoteCache::default()),
+                decoded_cache: Mutex::new(RemoteDocumentCache::default()),
                 active_index: AtomicUsize::new(0),
                 inflight: Mutex::new(HashMap::new()),
-                prefetch_queue: Mutex::new(HashSet::new()),
+                prefetch_queue: Mutex::new(RemotePrefetchQueue::default()),
                 cancelled: AtomicBool::new(false),
             }),
         }
@@ -222,6 +338,11 @@ impl RemoteCatalog {
 
     pub fn cancel(&self) {
         self.runtime.cancelled.store(true, Ordering::Release);
+        self.runtime
+            .decoded_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
 
     pub fn set_active_index(&mut self, index: usize) {
@@ -261,6 +382,33 @@ impl RemoteCatalog {
         self.entries
             .get(index)
             .map(|entry| entry.cache_path.clone())
+    }
+
+    pub fn take_decoded_preview(&self, index: usize) -> Option<(PathBuf, ImageDocument)> {
+        let cached = self
+            .runtime
+            .decoded_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take(index)?;
+        cached.0.is_file().then_some(cached)
+    }
+
+    pub fn cache_decoded_preview(&self, index: usize, path: PathBuf, document: ImageDocument) {
+        let mut cache = self
+            .runtime
+            .decoded_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.runtime.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        cache.insert(
+            index,
+            self.runtime.active_index.load(Ordering::Acquire),
+            path,
+            document,
+        );
     }
 
     pub fn load_image(&self, index: usize) -> Result<(), String> {
@@ -438,80 +586,161 @@ impl RemoteCatalog {
             }
         }
 
-        let to_fetch: Vec<(usize, bool)> = {
-            let mut queued = self
+        let ordered_keys: Vec<(usize, bool)> = {
+            let mut decoded = self
                 .runtime
-                .prefetch_queue
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let inflight = self
-                .runtime
-                .inflight
+                .decoded_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             candidates
-                .into_iter()
-                .filter_map(|idx| {
-                    let entry = self.entries.get(idx)?;
-                    if entry.cache_path.is_file() {
+                .iter()
+                .filter_map(|index| {
+                    let entry = self.entries.get(*index)?;
+                    if decoded.contains(*index) {
                         return None;
                     }
-                    let preview = entry.preview_url.is_some()
-                        && entry
-                            .preview_cache_path
-                            .as_ref()
-                            .is_some_and(|path| !path.is_file());
-                    if !preview && entry.preview_cache_path.is_some() {
-                        return None;
-                    }
-                    let path = if preview {
-                        entry.preview_cache_path.as_ref()?
-                    } else {
-                        &entry.cache_path
-                    };
-                    let key = (idx, preview);
-                    (!path.is_file() && !inflight.contains_key(&key) && queued.insert(key))
-                        .then_some(key)
+                    Some((
+                        *index,
+                        entry.preview_url.is_some() && entry.preview_cache_path.is_some(),
+                    ))
                 })
                 .collect()
         };
 
-        if to_fetch.is_empty() {
-            return;
-        }
+        let worker_count = {
+            let mut queue = self
+                .runtime
+                .prefetch_queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut pending = std::mem::take(&mut queue.pending);
+            let mut prioritized = VecDeque::new();
+            for key in ordered_keys {
+                if let Some(position) = pending.iter().position(|queued| *queued == key) {
+                    if let Some(key) = pending.remove(position) {
+                        prioritized.push_back(key);
+                    }
+                } else if queue.queued.insert(key) {
+                    prioritized.push_back(key);
+                }
+            }
+            for stale in pending {
+                queue.queued.remove(&stale);
+            }
+            queue.pending = prioritized;
+            let available = PREFETCH_CONCURRENCY.saturating_sub(queue.workers);
+            let workers = available.min(queue.pending.len());
+            queue.workers += workers;
+            workers
+        };
 
-        let worker_count = to_fetch.len().min(PREFETCH_CONCURRENCY);
-        let shared_queue = Arc::new(Mutex::new(to_fetch.into_iter()));
         for worker_id in 0..worker_count {
             let catalog = self.clone();
-            let queue = shared_queue.clone();
-            let _ = thread::Builder::new()
+            if thread::Builder::new()
                 .name(format!("kgen-remote-prefetch-{worker_id}"))
                 .spawn(move || {
+                    let _ = unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)
+                    };
+                    let com_initialized =
+                        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+                    let wic_factory = com_initialized
+                        .then(|| ImageDocument::create_wic_factory().ok())
+                        .flatten();
                     loop {
-                        if catalog.runtime.cancelled.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let next = queue
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .next();
+                        let next = {
+                            let mut queue = catalog
+                                .runtime
+                                .prefetch_queue
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if catalog.runtime.cancelled.load(Ordering::Acquire) {
+                                queue.workers = queue.workers.saturating_sub(1);
+                                None
+                            } else if let Some(next) = queue.pending.pop_front() {
+                                Some(next)
+                            } else {
+                                queue.workers = queue.workers.saturating_sub(1);
+                                None
+                            }
+                        };
                         let Some((index, preview)) = next else {
                             break;
                         };
-                        if catalog.load_asset(index, preview).is_err() && preview {
-                            let _ = catalog.load_image(index);
+                        let cached_path = if preview {
+                            if matches!(catalog.load_preview(index), Ok(true)) {
+                                catalog.preview_path(index)
+                            } else if catalog.load_image(index).is_ok() {
+                                catalog.original_path(index)
+                            } else {
+                                None
+                            }
+                        } else if catalog.load_image(index).is_ok() {
+                            catalog.original_path(index)
+                        } else {
+                            None
+                        };
+                        if let Some(path) = cached_path {
+                            let already_decoded = catalog
+                                .runtime
+                                .decoded_cache
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .contains(index);
+                            let should_cancel =
+                                || catalog.runtime.cancelled.load(Ordering::Acquire);
+                            if !already_decoded
+                                && com_initialized
+                                && let Some(document) = decode_remote_prefetch(
+                                    &path,
+                                    &should_cancel,
+                                    wic_factory.as_ref(),
+                                )
+                            {
+                                catalog.cache_decoded_preview(index, path, document);
+                            }
                         }
                         catalog
                             .runtime
                             .prefetch_queue
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .queued
                             .remove(&(index, preview));
                     }
-                });
+                    drop(wic_factory);
+                    if com_initialized {
+                        unsafe { CoUninitialize() };
+                    }
+                })
+                .is_err()
+            {
+                let mut queue = self
+                    .runtime
+                    .prefetch_queue
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                queue.workers = queue.workers.saturating_sub(1);
+            }
         }
     }
+}
+
+fn decode_remote_prefetch(
+    path: &Path,
+    should_cancel: &impl Fn() -> bool,
+    factory: Option<&windows::Win32::Graphics::Imaging::IWICImagingFactory>,
+) -> Option<ImageDocument> {
+    if should_cancel() {
+        return None;
+    }
+    let file_size = fs::metadata(path).ok()?.len();
+    if !crate::imaging::prefetch_source_supported(path, file_size) {
+        return None;
+    }
+    let mut request = DecodeRequest::preview((1920, 1080));
+    request.max_bytes = MAX_REMOTE_PREFETCH_DECODE_BYTES;
+    ImageDocument::decode_request(path, should_cancel, factory, &request).ok()
 }
 
 pub struct RemotePayload {
