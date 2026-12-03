@@ -1,7 +1,13 @@
 use std::{
+    collections::{HashMap, HashSet},
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -28,12 +34,27 @@ const MAX_MANIFEST_PAGES: usize = 20;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CATALOG_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+const PREFETCH_CONCURRENCY: usize = 4;
+const PREFETCH_AHEAD: usize = 6;
+const WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: u32 = 133;
+const WINHTTP_PROTOCOL_FLAG_HTTP2: u32 = 0x1;
 
 #[derive(Clone)]
 pub struct RemoteEntry {
     pub name: String,
     pub url: String,
     pub cache_path: PathBuf,
+    pub preview_url: Option<String>,
+    pub preview_cache_path: Option<PathBuf>,
+}
+
+type InFlightSlot = Arc<(Mutex<Option<Result<(), String>>>, Condvar)>;
+
+struct RemoteRuntime {
+    cache_lock: Mutex<()>,
+    inflight: Mutex<HashMap<(usize, bool), InFlightSlot>>,
+    prefetch_queue: Mutex<HashSet<(usize, bool)>>,
+    cancelled: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -41,11 +62,49 @@ pub struct RemoteCatalog {
     pub title: String,
     pub entries: Vec<RemoteEntry>,
     pub active_index: usize,
+    pub total_count: usize,
+    pub has_more: bool,
+    next_manifest_url: Option<String>,
+    manifest_page: usize,
     credential_url: String,
     api_key: String,
+    runtime: Arc<RemoteRuntime>,
 }
 
 impl RemoteCatalog {
+    fn new(
+        title: String,
+        entries: Vec<RemoteEntry>,
+        total_count: usize,
+        has_more: bool,
+        next_manifest_url: Option<String>,
+        manifest_page: usize,
+        credential_url: String,
+        api_key: String,
+    ) -> Self {
+        Self {
+            title,
+            entries,
+            active_index: 0,
+            total_count,
+            has_more,
+            next_manifest_url,
+            manifest_page,
+            credential_url,
+            api_key,
+            runtime: Arc::new(RemoteRuntime {
+                cache_lock: Mutex::new(()),
+                inflight: Mutex::new(HashMap::new()),
+                prefetch_queue: Mutex::new(HashSet::new()),
+                cancelled: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.runtime.cancelled.store(true, Ordering::Release);
+    }
+
     pub fn paths(&self) -> Vec<PathBuf> {
         self.entries
             .iter()
@@ -54,9 +113,9 @@ impl RemoteCatalog {
     }
 
     pub fn index_of(&self, path: &Path) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| entry.cache_path == path)
+        self.entries.iter().position(|entry| {
+            entry.cache_path == path || entry.preview_cache_path.as_deref() == Some(path)
+        })
     }
 
     pub fn entry_for(&self, path: &Path) -> Option<(usize, &RemoteEntry)> {
@@ -64,39 +123,248 @@ impl RemoteCatalog {
         Some((index, self.entries.get(index)?))
     }
 
+    pub fn is_preview_path(&self, path: &Path) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.preview_cache_path.as_deref() == Some(path))
+    }
+
+    pub fn preview_path(&self, index: usize) -> Option<PathBuf> {
+        self.entries.get(index)?.preview_cache_path.clone()
+    }
+
+    pub fn original_path(&self, index: usize) -> Option<PathBuf> {
+        self.entries
+            .get(index)
+            .map(|entry| entry.cache_path.clone())
+    }
+
     pub fn load_image(&self, index: usize) -> Result<(), String> {
+        self.load_asset(index, false)
+    }
+
+    pub fn load_preview(&self, index: usize) -> Result<bool, String> {
+        let Some(entry) = self.entries.get(index) else {
+            return Err("La imagen ya no está en el catálogo remoto.".into());
+        };
+        if entry.preview_url.is_none() || entry.preview_cache_path.is_none() {
+            return Ok(false);
+        }
+        self.load_asset(index, true)?;
+        Ok(true)
+    }
+
+    fn load_asset(&self, index: usize, preview: bool) -> Result<(), String> {
         let entry = self
             .entries
             .get(index)
             .ok_or_else(|| "La imagen ya no está en el catálogo remoto.".to_string())?;
+        let (url, cache_path) = if preview {
+            (
+                entry.preview_url.as_deref(),
+                entry.preview_cache_path.as_deref(),
+            )
+        } else {
+            (Some(entry.url.as_str()), Some(entry.cache_path.as_path()))
+        };
+        let (Some(url), Some(cache_path)) = (url, cache_path) else {
+            return Err("La previsualización no está disponible.".into());
+        };
+        if cache_path.is_file() {
+            return Ok(());
+        }
+
+        enum Role {
+            Leader(InFlightSlot),
+            Follower(InFlightSlot),
+        }
+
+        let role = {
+            let mut map = self
+                .runtime
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let key = (index, preview);
+            if let Some(existing) = map.get(&key) {
+                Role::Follower(existing.clone())
+            } else {
+                let slot = Arc::new((Mutex::new(None), Condvar::new()));
+                map.insert(key, slot.clone());
+                Role::Leader(slot)
+            }
+        };
+
+        let slot = match role {
+            Role::Follower(existing) => {
+                let (lock, cond) = &*existing;
+                let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                while guard.is_none() {
+                    guard = cond
+                        .wait(guard)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                return guard.as_ref().expect("inflight result").clone();
+            }
+            Role::Leader(slot) => slot,
+        };
+
+        let result = self.fetch_and_cache_image(index, url, cache_path, preview);
+        {
+            let (lock, cond) = &*slot;
+            *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(result.clone());
+            cond.notify_all();
+        }
+        self.runtime
+            .inflight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&(index, preview));
+        result
+    }
+
+    fn fetch_and_cache_image(
+        &self,
+        index: usize,
+        url: &str,
+        cache_path: &Path,
+        preview: bool,
+    ) -> Result<(), String> {
+        if cache_path.is_file() {
+            return Ok(());
+        }
+        if self.runtime.cancelled.load(Ordering::Acquire) {
+            return Err("La descarga remota se canceló.".into());
+        }
+        let started = Instant::now();
         let response = get(
-            &entry.url,
-            key_for(&entry.url, &self.credential_url, &self.api_key),
+            url,
+            key_for(url, &self.credential_url, &self.api_key),
             MAX_IMAGE_BYTES,
             Instant::now() + REQUEST_TIMEOUT,
         )?;
+        crate::diagnostics::elapsed(
+            if preview {
+                "remote_preview_download"
+            } else {
+                "remote_original_download"
+            },
+            started.elapsed(),
+        );
         if !is_image_type(&response.content_type) && image::guess_format(&response.body).is_err() {
             return Err("El servidor no devolvió una imagen válida.".into());
         }
+        let _guard = self
+            .runtime
+            .cache_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.make_cache_space(index, response.body.len() as u64)?;
-        write_cache(&entry.cache_path, &response.body)
+        write_cache(cache_path, &response.body)
+    }
+
+    pub fn prefetch_around(&self, center: usize, direction: isize) {
+        let count = self.entries.len();
+        if count <= 1 || self.runtime.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        let step = if direction < 0 { -1isize } else { 1isize };
+        let mut candidates = Vec::with_capacity(PREFETCH_AHEAD + 1);
+        for offset in 1..=PREFETCH_AHEAD as isize {
+            let idx = (center as isize + step * offset).rem_euclid(count as isize) as usize;
+            if idx != center && !candidates.contains(&idx) {
+                candidates.push(idx);
+            }
+        }
+        let back = (center as isize - step).rem_euclid(count as isize) as usize;
+        if back != center && !candidates.contains(&back) {
+            candidates.push(back);
+        }
+
+        let to_fetch: Vec<(usize, bool)> = {
+            let mut queued = self
+                .runtime
+                .prefetch_queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let inflight = self
+                .runtime
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            candidates
+                .into_iter()
+                .filter_map(|idx| {
+                    let entry = self.entries.get(idx)?;
+                    let preview = entry.preview_url.is_some()
+                        && entry
+                            .preview_cache_path
+                            .as_ref()
+                            .is_some_and(|path| !path.is_file());
+                    let path = if preview {
+                        entry.preview_cache_path.as_ref()?
+                    } else {
+                        &entry.cache_path
+                    };
+                    let key = (idx, preview);
+                    (!path.is_file() && !inflight.contains_key(&key) && queued.insert(key))
+                        .then_some(key)
+                })
+                .collect()
+        };
+
+        if to_fetch.is_empty() {
+            return;
+        }
+
+        let worker_count = to_fetch.len().min(PREFETCH_CONCURRENCY);
+        let shared_queue = Arc::new(Mutex::new(to_fetch.into_iter()));
+        for worker_id in 0..worker_count {
+            let catalog = self.clone();
+            let queue = shared_queue.clone();
+            let _ = thread::Builder::new()
+                .name(format!("kgen-remote-prefetch-{worker_id}"))
+                .spawn(move || {
+                    loop {
+                        if catalog.runtime.cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let next = queue
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .next();
+                        let Some((index, preview)) = next else {
+                            break;
+                        };
+                        let _ = catalog.load_asset(index, preview);
+                        catalog
+                            .runtime
+                            .prefetch_queue
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .remove(&(index, preview));
+                    }
+                });
+        }
     }
 
     fn make_cache_space(&self, target_index: usize, incoming_bytes: u64) -> Result<(), String> {
         let mut cached = Vec::new();
         let mut total = 0u64;
         for (index, entry) in self.entries.iter().enumerate() {
-            let Ok(metadata) = fs::metadata(&entry.cache_path) else {
-                continue;
-            };
-            let size = metadata.len();
-            total = total.saturating_add(size);
-            cached.push((
-                index,
-                metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                size,
-                entry.cache_path.as_path(),
-            ));
+            for path in std::iter::once(&entry.cache_path).chain(entry.preview_cache_path.iter()) {
+                let Ok(metadata) = fs::metadata(path) else {
+                    continue;
+                };
+                let size = metadata.len();
+                total = total.saturating_add(size);
+                cached.push((
+                    index,
+                    metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    size,
+                    path.as_path(),
+                ));
+            }
         }
         if total.saturating_add(incoming_bytes) <= MAX_CATALOG_CACHE_BYTES {
             return Ok(());
@@ -128,8 +396,10 @@ pub struct RemotePayload {
 
 pub enum RemoteEvent {
     Catalog(Result<RemoteCatalog, String>),
+    CatalogExtended(Result<(Vec<RemoteEntry>, usize), String>),
     ImageReady {
         path: PathBuf,
+        preview: bool,
         result: Result<(), String>,
     },
 }
@@ -145,122 +415,281 @@ pub fn resolve(
         .map_err(|error| format!("No se pudo preparar la caché remota: {error}"))?;
     let credential_url = credential_url.trim().to_owned();
     let api_key = api_key.trim().to_owned();
-    let mut request_url = url.trim().to_owned();
-    let mut entries = Vec::new();
-    let mut title = String::new();
-    let mut page = 1usize;
-    let deadline = Instant::now() + CATALOG_TIMEOUT;
-
-    loop {
-        if page > MAX_MANIFEST_PAGES || entries.len() >= MAX_REMOTE_IMAGES {
-            break;
-        }
-        if Instant::now() >= deadline {
-            return Err("La lectura del catálogo superó el límite de dos minutos.".into());
-        }
-        let limit = if page == 1 {
-            MAX_IMAGE_BYTES
-        } else {
-            MAX_MANIFEST_BYTES
+    let response_started = Instant::now();
+    let response = get(
+        url.trim(),
+        key_for(url.trim(), &credential_url, &api_key),
+        MAX_IMAGE_BYTES,
+        Instant::now() + REQUEST_TIMEOUT,
+    )?;
+    crate::diagnostics::elapsed("remote_initial_response", response_started.elapsed());
+    if is_image_type(&response.content_type) || image::guess_format(&response.body).is_ok() {
+        let name = filename_from_url(url);
+        let entry = RemoteEntry {
+            name,
+            url: url.trim().to_owned(),
+            cache_path: entry_path(cache_dir, 0, url, &response.content_type, "remote-image"),
+            preview_url: None,
+            preview_cache_path: None,
         };
-        let response = get(
-            &request_url,
-            key_for(&request_url, &credential_url, &api_key),
-            limit,
-            deadline,
-        )?;
-        if is_image_type(&response.content_type) || image::guess_format(&response.body).is_ok() {
-            let content_type = response.content_type.clone();
-            let entry = RemoteEntry {
-                name: filename_from_url(url),
-                url: url.trim().to_owned(),
-                cache_path: entry_path(cache_dir, 0, url, &content_type, &filename_from_url(url)),
-            };
-            write_cache(&entry.cache_path, &response.body)?;
-            return Ok(RemoteCatalog {
-                title: entry.name.clone(),
-                entries: vec![entry],
-                active_index: 0,
-                credential_url,
-                api_key,
-            });
-        }
-
-        let json: Value = serde_json::from_slice(&response.body).map_err(|_| {
-            "El enlace no devolvió una imagen ni un catálogo JSON válido.".to_string()
-        })?;
-        let page_entries = image_items(&json);
-        if page_entries.is_empty() {
-            if entries.is_empty() {
-                return Err("La respuesta de la API no contiene imágenes para mostrar.".into());
-            }
-            break;
-        }
-        if title.is_empty() {
-            title = catalog_title(&json).unwrap_or_default();
-        }
-        for item in page_entries {
-            if entries.len() >= MAX_REMOTE_IMAGES {
-                break;
-            }
-            let Some(raw_url) = image_url(item) else {
-                continue;
-            };
-            let Some(absolute_url) = resolve_url(&request_url, raw_url) else {
-                continue;
-            };
-            let content_type = item
-                .get("contentType")
-                .or_else(|| item.get("content_type"))
-                .or_else(|| item.get("mimeType"))
-                .or_else(|| item.get("mime_type"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if !content_type.is_empty() && !is_image_type(&content_type) {
-                continue;
-            }
-            let name = item
-                .get("name")
-                .or_else(|| item.get("filename"))
-                .or_else(|| item.get("fileName"))
-                .or_else(|| item.get("title"))
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| filename_from_url(&absolute_url));
-            let index = entries.len();
-            let cache_path = entry_path(cache_dir, index, &absolute_url, &content_type, &name);
-            entries.push(RemoteEntry {
-                name,
-                url: absolute_url,
-                cache_path,
-            });
-        }
-
-        if !has_more(&json) || entries.len() >= MAX_REMOTE_IMAGES {
-            break;
-        }
-        let Some(next) = next_page_url(&request_url, &json, page + 1) else {
-            break;
-        };
-        request_url = next;
-        page += 1;
+        write_cache(&entry.cache_path, &response.body)?;
+        return Ok(RemoteCatalog::new(
+            entry.name.clone(),
+            vec![entry],
+            1,
+            false,
+            None,
+            1,
+            credential_url,
+            api_key,
+        ));
     }
 
+    let json: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| "El enlace no devolvió una imagen ni un catálogo JSON válido.".to_string())?;
+    let entries = manifest_entries(&json, url, cache_dir, 0);
     if entries.is_empty() {
         return Err("La respuesta de la API no contiene imágenes válidas.".into());
     }
-    if title.is_empty() {
-        title = filename_from_url(url);
-    }
-    Ok(RemoteCatalog {
+    let title = catalog_title(&json).unwrap_or_else(|| filename_from_url(url));
+    let total_count = catalog_total(&json).unwrap_or(entries.len());
+    let next = if has_more(&json) && entries.len() < MAX_REMOTE_IMAGES {
+        next_page_url(url, &json, 2)
+    } else {
+        None
+    };
+    let has_more = next.is_some();
+    Ok(RemoteCatalog::new(
         title,
         entries,
-        active_index: 0,
+        total_count,
+        has_more,
+        next,
+        1,
         credential_url,
         api_key,
-    })
+    ))
+}
+
+impl RemoteCatalog {
+    pub fn load_remaining_entries(&self) -> Result<(Vec<RemoteEntry>, usize), String> {
+        let mut request_url = self.next_manifest_url.clone();
+        let Some(mut request_url) = request_url.take() else {
+            return Ok((Vec::new(), self.total_count));
+        };
+        let cache_dir = self
+            .entries
+            .first()
+            .and_then(|entry| entry.cache_path.parent())
+            .ok_or_else(|| "La ruta de caché remota no es válida.".to_string())?;
+        let base_index = self.entries.len();
+        let mut added = Vec::new();
+        let mut page = self.manifest_page + 1;
+        let mut total_count = self.total_count;
+        let deadline = Instant::now() + CATALOG_TIMEOUT;
+
+        while page <= MAX_MANIFEST_PAGES && base_index + added.len() < MAX_REMOTE_IMAGES {
+            if self.runtime.cancelled.load(Ordering::Acquire) {
+                return Err("La lectura del catálogo remoto se canceló.".into());
+            }
+            if Instant::now() >= deadline {
+                return Err("La lectura del catálogo superó el límite de dos minutos.".into());
+            }
+            let response_started = Instant::now();
+            let response = get(
+                &request_url,
+                key_for(&request_url, &self.credential_url, &self.api_key),
+                MAX_MANIFEST_BYTES,
+                deadline,
+            )?;
+            crate::diagnostics::elapsed("remote_manifest_page", response_started.elapsed());
+            let json: Value = serde_json::from_slice(&response.body)
+                .map_err(|_| "La página remota no contiene un JSON válido.".to_string())?;
+            if let Some(total) = catalog_total(&json) {
+                total_count = total;
+            }
+            let page_entries =
+                manifest_entries(&json, &request_url, cache_dir, base_index + added.len());
+            if page_entries.is_empty() {
+                break;
+            }
+            added.extend(page_entries);
+            if !has_more(&json) || base_index + added.len() >= MAX_REMOTE_IMAGES {
+                break;
+            }
+            let Some(next) = next_page_url(&request_url, &json, page + 1) else {
+                break;
+            };
+            request_url = next;
+            page += 1;
+        }
+        if total_count == 0 {
+            total_count = base_index + added.len();
+        }
+        Ok((added, total_count))
+    }
+}
+
+fn manifest_entries(
+    value: &Value,
+    request_url: &str,
+    cache_dir: &Path,
+    start: usize,
+) -> Vec<RemoteEntry> {
+    let mut entries = Vec::new();
+    for item in image_items(value) {
+        if start + entries.len() >= MAX_REMOTE_IMAGES {
+            break;
+        }
+        let Some(raw_url) = image_url(item) else {
+            continue;
+        };
+        let Some(absolute_url) = resolve_url(request_url, raw_url) else {
+            continue;
+        };
+        let content_type = ["contentType", "content_type", "mimeType", "mime_type"]
+            .iter()
+            .find_map(|key| item.get(*key).and_then(Value::as_str))
+            .unwrap_or_default();
+        if !content_type.is_empty() && !is_image_type(content_type) {
+            continue;
+        }
+        let name = ["name", "filename", "fileName", "title"]
+            .iter()
+            .find_map(|key| item.get(*key).and_then(Value::as_str))
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| filename_from_url(&absolute_url));
+        let index = start + entries.len();
+        let cache_path = entry_path(cache_dir, index, &absolute_url, content_type, &name);
+        let preview_url = ["previewUrl", "preview_url", "thumbnailUrl", "thumbnail_url"]
+            .iter()
+            .find_map(|key| item.get(*key).and_then(Value::as_str))
+            .and_then(|url| resolve_url(request_url, url));
+        let preview_cache_path = preview_url.as_ref().map(|preview| {
+            entry_path(
+                cache_dir,
+                index,
+                preview,
+                "image/webp",
+                &format!("{name}-preview"),
+            )
+        });
+        entries.push(RemoteEntry {
+            name,
+            url: absolute_url,
+            cache_path,
+            preview_url,
+            preview_cache_path,
+        });
+    }
+    entries
+}
+
+fn catalog_total(value: &Value) -> Option<usize> {
+    value
+        .get("total")
+        .or_else(|| value.get("totalCount"))
+        .or_else(|| value.get("total_count"))
+        .and_then(Value::as_u64)
+        .and_then(|total| usize::try_from(total).ok())
+        .or_else(|| {
+            value
+                .get("catalog")
+                .and_then(|catalog| catalog.get("count"))
+                .and_then(Value::as_u64)
+                .and_then(|total| usize::try_from(total).ok())
+        })
+}
+
+struct WinHttpPool {
+    session: InternetHandle,
+    connections: Mutex<HashMap<(String, u16), Arc<InternetHandle>>>,
+}
+
+impl WinHttpPool {
+    fn shared() -> Result<&'static Self, String> {
+        static POOL: OnceLock<Result<WinHttpPool, String>> = OnceLock::new();
+        POOL.get_or_init(Self::create)
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn create() -> Result<Self, String> {
+        let user_agent = wide("KGen View");
+        let session = InternetHandle(unsafe {
+            WinHttpOpen(
+                PCWSTR(user_agent.as_ptr()),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            )
+        });
+        if session.0.is_null() {
+            return Err("No se pudo iniciar una conexión segura con el servidor.".into());
+        }
+        unsafe {
+            WinHttpSetTimeouts(session.0, 3_000, 4_000, 10_000, 30_000).map_err(|error| {
+                format!("No se pudieron configurar los tiempos de red: {error}")
+            })?;
+            WinHttpSetOption(
+                Some(session.0),
+                WINHTTP_OPTION_CONNECT_RETRIES,
+                Some(&1u32.to_ne_bytes()),
+            )
+            .map_err(|error| error.to_string())?;
+            let _ = WinHttpSetOption(
+                Some(session.0),
+                WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
+                Some(&WINHTTP_PROTOCOL_FLAG_HTTP2.to_ne_bytes()),
+            );
+        }
+        Ok(Self {
+            session,
+            connections: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn connection(&self, host: &str, port: u16) -> Result<Arc<InternetHandle>, String> {
+        let key = (host.to_ascii_lowercase(), port);
+        if let Some(existing) = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            return Ok(existing);
+        }
+        let host_wide = wide(host);
+        let handle = InternetHandle(unsafe {
+            WinHttpConnect(self.session.0, PCWSTR(host_wide.as_ptr()), port, 0)
+        });
+        if handle.0.is_null() {
+            return Err("No se pudo conectar con el servidor de imágenes.".into());
+        }
+        let arc = Arc::new(handle);
+        let mut map = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok(map.entry(key).or_insert_with(|| arc.clone()).clone())
+    }
+
+    fn evict(&self, host: &str, port: u16, target: &Arc<InternetHandle>) {
+        let key = (host.to_ascii_lowercase(), port);
+        let mut map = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map
+            .get(&key)
+            .is_some_and(|current| Arc::ptr_eq(current, target))
+        {
+            map.remove(&key);
+        }
+    }
 }
 
 fn get(
@@ -272,38 +701,34 @@ fn get(
     if Instant::now() >= deadline {
         return Err("La solicitud superó el tiempo máximo permitido.".into());
     }
-    let request_deadline = (Instant::now() + REQUEST_TIMEOUT).min(deadline);
     let (host, port, path) = parse_https_url(url)?;
-    let user_agent = wide("KGen View");
-    let host_wide = wide(&host);
-    let path_wide = wide(&path);
-    let session = InternetHandle(unsafe {
-        WinHttpOpen(
-            PCWSTR(user_agent.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        )
-    });
-    if session.0.is_null() {
-        return Err("No se pudo iniciar una conexión segura con el servidor.".into());
+    let pool = WinHttpPool::shared()?;
+    match get_with_connection(pool, &host, port, &path, url, api_key, max_bytes, deadline) {
+        Ok(response) => Ok(response),
+        Err((_error, Some(conn))) if Instant::now() < deadline => {
+            pool.evict(&host, port, &conn);
+            get_with_connection(pool, &host, port, &path, url, api_key, max_bytes, deadline)
+                .map_err(|(retry_error, _)| retry_error)
+        }
+        Err((error, None)) => Err(error),
+        Err((error, _)) => Err(error),
     }
-    unsafe {
-        WinHttpSetTimeouts(session.0, 3_000, 4_000, 10_000, 30_000)
-            .map_err(|error| format!("No se pudieron configurar los tiempos de red: {error}"))?;
-        WinHttpSetOption(
-            Some(session.0),
-            WINHTTP_OPTION_CONNECT_RETRIES,
-            Some(&1u32.to_ne_bytes()),
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    let connection =
-        InternetHandle(unsafe { WinHttpConnect(session.0, PCWSTR(host_wide.as_ptr()), port, 0) });
-    if connection.0.is_null() {
-        return Err("No se pudo conectar con el servidor de imágenes.".into());
-    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn get_with_connection(
+    pool: &WinHttpPool,
+    host: &str,
+    port: u16,
+    path: &str,
+    url: &str,
+    api_key: Option<&str>,
+    max_bytes: u64,
+    deadline: Instant,
+) -> Result<HttpResponse, (String, Option<Arc<InternetHandle>>)> {
+    let request_deadline = (Instant::now() + REQUEST_TIMEOUT).min(deadline);
+    let connection = pool.connection(host, port).map_err(|err| (err, None))?;
+    let path_wide = wide(path);
     let get_method = wide("GET");
     let request = InternetHandle(unsafe {
         WinHttpOpenRequest(
@@ -317,7 +742,10 @@ fn get(
         )
     });
     if request.0.is_null() {
-        return Err("No se pudo preparar la solicitud al servidor.".into());
+        return Err((
+            "No se pudo preparar la solicitud al servidor.".into(),
+            Some(connection),
+        ));
     }
     let max_redirects = if api_key.is_some() { 0u32 } else { 3u32 }.to_ne_bytes();
     let no_https_downgrade = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
@@ -332,21 +760,21 @@ fn get(
             WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
             Some(&max_redirects),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| (error.to_string(), Some(connection.clone())))?;
         WinHttpSetOption(
             Some(request.0),
             WINHTTP_OPTION_REDIRECT_POLICY,
             Some(&no_https_downgrade),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| (error.to_string(), Some(connection.clone())))?;
         WinHttpSetOption(
             Some(request.0),
             WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
             Some(&response_timeout),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| (error.to_string(), Some(connection.clone())))?;
     }
-    let headers = api_key.map_or_else(Vec::new, |key| wide(&format!("X-KGen-Read-Key: {key}\r\n")));
+    let headers = request_headers_utf16(api_key);
     unsafe {
         WinHttpSendRequest(
             request.0,
@@ -360,9 +788,18 @@ fn get(
             0,
             0,
         )
-        .map_err(|error| format!("No se pudo enviar la solicitud al servidor: {error}"))?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut())
-            .map_err(|error| format!("El servidor no completó la respuesta: {error}"))?;
+        .map_err(|error| {
+            (
+                format!("No se pudo enviar la solicitud al servidor: {error}"),
+                Some(connection.clone()),
+            )
+        })?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|error| {
+            (
+                format!("El servidor no completó la respuesta: {error}"),
+                Some(connection.clone()),
+            )
+        })?;
     }
     let mut status_code = 0u32;
     let mut status_bytes = std::mem::size_of::<u32>() as u32;
@@ -377,9 +814,14 @@ fn get(
             &mut header_index,
         )
     }
-    .map_err(|error| format!("No se pudo leer la respuesta del servidor: {error}"))?;
+    .map_err(|error| {
+        (
+            format!("No se pudo leer la respuesta del servidor: {error}"),
+            Some(connection.clone()),
+        )
+    })?;
     if !(200..300).contains(&status_code) {
-        return Err(match status_code {
+        return Err((match status_code {
             401 | 403 => {
                 "La API rechazó la credencial de lectura configurada en Información de imagen."
                     .into()
@@ -388,7 +830,7 @@ fn get(
             503 => "La API de KGen no está configurada. Comprueba que KGEN_READ_API_KEY tenga la misma clave en Astro y en el servicio Java, y reinicia ambos servicios.".into(),
             500 => "La API de imágenes devolvió un error interno. Comprueba los registros del servicio Java.".into(),
             _ => format!("El servidor respondió con HTTP {status_code}."),
-        });
+        }, None));
     }
     let content_type = response_content_type(request.0);
     let binary_image = is_image_type(&content_type)
@@ -403,7 +845,10 @@ fn get(
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         if Instant::now() >= deadline {
-            return Err("La solicitud superó el tiempo máximo permitido.".into());
+            return Err((
+                "La solicitud superó el tiempo máximo permitido.".into(),
+                None,
+            ));
         }
         let mut read = 0u32;
         unsafe {
@@ -414,18 +859,36 @@ fn get(
                 &mut read,
             )
         }
-        .map_err(|error| format!("La descarga desde el servidor falló: {error}"))?;
+        .map_err(|error| {
+            (
+                format!("La descarga desde el servidor falló: {error}"),
+                Some(connection.clone()),
+            )
+        })?;
         if read == 0 {
             break;
         }
         let _size = (body.len() as u64)
             .checked_add(read as u64)
             .filter(|size| *size <= effective_limit)
-            .ok_or_else(|| "La respuesta supera el tamaño máximo permitido.".to_string())?;
+            .ok_or_else(|| {
+                (
+                    "La respuesta supera el tamaño máximo permitido.".to_string(),
+                    None,
+                )
+            })?;
         body.reserve(read as usize);
         body.extend_from_slice(&buffer[..read as usize]);
     }
     Ok(HttpResponse { content_type, body })
+}
+
+fn request_headers_utf16(api_key: Option<&str>) -> Vec<u16> {
+    api_key.map_or_else(Vec::new, |key| {
+        format!("X-KGen-Read-Key: {key}\r\n")
+            .encode_utf16()
+            .collect()
+    })
 }
 
 fn response_content_type(request: *mut c_void) -> String {
@@ -830,6 +1293,11 @@ struct HttpResponse {
 
 struct InternetHandle(*mut c_void);
 
+// WinHTTP session and connection handles support synchronous requests from
+// multiple threads. Arc ownership keeps each handle alive until all requests end.
+unsafe impl Send for InternetHandle {}
+unsafe impl Sync for InternetHandle {}
+
 impl Drop for InternetHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -872,6 +1340,17 @@ mod tests {
         assert!(url.contains("tags=1"));
         assert!(url.contains("page=2"));
         assert_eq!(url.matches("page=").count(), 1);
+    }
+
+    #[test]
+    fn request_headers_exclude_trailing_nul_for_winhttp() {
+        assert!(request_headers_utf16(None).is_empty());
+        let encoded = request_headers_utf16(Some("secret-key-123"));
+        assert_ne!(encoded.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16(&encoded).unwrap(),
+            "X-KGen-Read-Key: secret-key-123\r\n"
+        );
     }
 
     #[test]

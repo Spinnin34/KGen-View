@@ -48,7 +48,10 @@ impl AppState {
 
     pub(super) fn image_position(&self) -> Option<(usize, usize)> {
         if let Some(catalog) = &self.remote_catalog {
-            return Some((catalog.active_index + 1, catalog.entries.len()));
+            return Some((
+                catalog.active_index + 1,
+                catalog.total_count.max(catalog.entries.len()),
+            ));
         }
         if let Some(index) = self.active_archive {
             let archive = self.archive_sessions.get(index)?;
@@ -64,7 +67,7 @@ impl AppState {
     pub(super) fn adjacent_image_path(&self, offset: isize) -> Option<PathBuf> {
         if let Some(catalog) = &self.remote_catalog {
             let count = catalog.entries.len();
-            if count == 0 {
+            if count < 2 {
                 return None;
             }
             let index =
@@ -111,7 +114,7 @@ impl AppState {
     pub(super) fn next_unfailed_image_path(&self, direction: isize) -> Option<PathBuf> {
         if let Some(catalog) = &self.remote_catalog {
             let count = catalog.entries.len();
-            if count == 0 {
+            if count < 2 {
                 return None;
             }
             return (1..=count).find_map(|offset| {
@@ -285,7 +288,7 @@ impl AppState {
                         "{} — {} / {} — {} — KGen View",
                         catalog.title,
                         index + 1,
-                        catalog.entries.len(),
+                        catalog.total_count.max(catalog.entries.len()),
                         entry.name,
                     );
                 }

@@ -23,10 +23,23 @@ impl AppState {
             .remote_catalog
             .as_ref()
             .is_some_and(|catalog| catalog.index_of(&path).is_some());
+        if let Some((pending_index, _)) = self.pending_remote_command
+            && self
+                .remote_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.index_of(&path))
+                != Some(pending_index)
+        {
+            self.pending_remote_command = None;
+        }
         if !is_remote_entry {
-            self.remote_catalog = None;
+            if let Some(catalog) = self.remote_catalog.take() {
+                catalog.cancel();
+            }
             self.remote_opening = false;
             self.remote_download_busy = false;
+            self.remote_preview_only = false;
+            self.pending_remote_command = None;
         }
         self.close_canvas();
         let started = Instant::now();
@@ -117,15 +130,28 @@ impl AppState {
         self.stop_video();
 
         if is_remote_entry && !path.is_file() {
-            self.update_status(Some("Descargando imagen remota…"));
-            let Some(index) = self
-                .remote_catalog
-                .as_ref()
-                .and_then(|catalog| catalog.index_of(&path))
+            let Some((index, is_preview, preview_path)) =
+                self.remote_catalog.as_ref().and_then(|c| {
+                    c.index_of(&path)
+                        .map(|index| (index, c.is_preview_path(&path), c.preview_path(index)))
+                })
             else {
                 return;
             };
-            self.start_remote_image_download(path, index);
+            if is_preview {
+                self.update_status(Some("Descargando previsualización remota…"));
+                self.start_remote_image_download(path, index, true);
+            } else if let Some(preview_path) = preview_path {
+                if preview_path.is_file() {
+                    self.start_load(preview_path);
+                } else {
+                    self.update_status(Some("Descargando previsualización remota…"));
+                    self.start_remote_image_download(preview_path, index, true);
+                }
+            } else {
+                self.update_status(Some("Descargando imagen remota…"));
+                self.start_remote_image_download(path, index, false);
+            }
             return;
         }
 
@@ -190,6 +216,10 @@ impl AppState {
             .remote_catalog
             .as_ref()
             .is_some_and(|catalog| catalog.index_of(&path).is_some());
+        let is_remote_preview = self
+            .remote_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.is_preview_path(&path));
         let loaded_archive_index = if let Some(archive) = archive {
             self.cache.clear();
             self.cache_bytes = 0;
@@ -244,6 +274,7 @@ impl AppState {
                 {
                     catalog.active_index = index;
                 }
+                self.remote_preview_only = is_remote_preview;
                 self.active_path = Some(path.clone());
                 let (width, height) = document.view_dimensions();
                 self.center = (width as f32 / 2.0, height as f32 / 2.0);
@@ -273,11 +304,45 @@ impl AppState {
                 self.invalidate_image();
                 self.present_startup_window();
                 self.prepare_opened_image_view((width, height));
+                if is_remote_entry
+                    && let Some((index, _)) = self
+                        .remote_catalog
+                        .as_ref()
+                        .and_then(|catalog| catalog.entry_for(&path))
+                {
+                    if is_remote_preview
+                        && let Some(original) = self
+                            .remote_catalog
+                            .as_ref()
+                            .and_then(|catalog| catalog.original_path(index))
+                    {
+                        self.start_remote_image_download(original, index, false);
+                    }
+                    if let Some(catalog) = self.remote_catalog.as_ref() {
+                        catalog.prefetch_around(index, self.navigation_direction);
+                    }
+                    if !is_remote_preview
+                        && let Some((pending_index, command)) = self.pending_remote_command
+                        && pending_index == index
+                    {
+                        self.pending_remote_command = None;
+                        self.handle_command(command);
+                    }
+                }
                 if self.pending_catalog.is_none() && self.prefetch_enabled && !is_remote_entry {
                     self.start_prefetch();
                 }
             }
             Err(error) => {
+                if let Some((pending_index, _)) = self.pending_remote_command
+                    && self
+                        .remote_catalog
+                        .as_ref()
+                        .and_then(|catalog| catalog.index_of(&path))
+                        == Some(pending_index)
+                {
+                    self.pending_remote_command = None;
+                }
                 if let Some(started) = self.load_started.take() {
                     self.load_time_ms = started.elapsed().as_millis();
                 }

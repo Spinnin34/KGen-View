@@ -434,6 +434,12 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_REMOTE_CATALOG_DONE => {
+            if let Some(payload) = state.remote_manifest_result.take() {
+                state.accept_remote(payload);
+            }
+            LRESULT(0)
+        }
         WM_UPDATE_DONE => {
             state.accept_update_event();
             LRESULT(0)
@@ -526,6 +532,10 @@ pub(super) unsafe extern "system" fn window_proc(
             set_video_cursor_hidden(false);
             state.alive.store(false, Ordering::Release);
             state.remote_result.close();
+            state.remote_manifest_result.close();
+            if let Some(catalog) = &state.remote_catalog {
+                catalog.cancel();
+            }
             state.update_events.close();
             state.settings.save();
             unsafe {
@@ -571,7 +581,7 @@ fn handle_key(state: &mut AppState, key: u32) {
         k if k == VK_RIGHT.0 as u32 => state.navigate(1),
         k if k == VK_HOME.0 as u32 => state.navigate_edge(true),
         k if k == VK_END.0 as u32 => state.navigate_edge(false),
-        k if k == VK_DELETE.0 as u32 => state.delete_current(),
+        k if k == VK_DELETE.0 as u32 => state.handle_command(cmd::DELETE),
         k if k == VK_F11.0 as u32 => state.toggle_fullscreen(),
         k if k == VK_F5.0 as u32 => state.toggle_slideshow(),
         k if k == VK_F9.0 as u32 => state.handle_command(cmd::RELOAD),
@@ -593,11 +603,9 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x46 if !ctrl => state.set_zoom(ZoomMode::Fit),
         0x49 if !ctrl => state.info(),
         0x4F if ctrl => state.open_dialog(),
-        0x53 if ctrl && shift => {
-            state.save_as_dialog();
-        }
-        0x43 if ctrl => state.copy_image(),
-        0x58 if ctrl && shift => state.crop(),
+        0x53 if ctrl && shift => state.handle_command(cmd::SAVE_AS),
+        0x43 if ctrl => state.handle_command(cmd::COPY),
+        0x58 if ctrl && shift => state.handle_command(cmd::CROP),
         0x5A if ctrl => state.handle_command(cmd::UNDO),
         0x59 if ctrl => state.handle_command(cmd::REDO),
         _ => {}

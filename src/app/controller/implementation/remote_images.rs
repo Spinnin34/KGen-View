@@ -27,8 +27,14 @@ impl AppState {
     }
 
     pub(super) fn begin_remote_open(&mut self, url: String) {
+        if let Some(catalog) = self.remote_catalog.take() {
+            catalog.cancel();
+        }
+        self.remote_preview_only = false;
+        self.pending_remote_command = None;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
+        self.remote_catalog_generation = generation;
         self.loader.invalidate(generation);
         self.catalog_loader.invalidate(generation);
         self.pending_catalog = None;
@@ -69,11 +75,17 @@ impl AppState {
         if let Err(error) = spawn {
             self.remote_opening = false;
             self.update_status(None);
+            self.present_startup_window();
             self.show_error(&format!("No se pudo iniciar la lectura remota: {error}"));
         }
     }
 
-    pub(super) fn start_remote_image_download(&mut self, path: PathBuf, index: usize) {
+    pub(super) fn start_remote_image_download(
+        &mut self,
+        path: PathBuf,
+        index: usize,
+        preview: bool,
+    ) {
         let Some(catalog) = self.remote_catalog.as_ref().cloned() else {
             return;
         };
@@ -89,13 +101,25 @@ impl AppState {
         let spawn = thread::Builder::new()
             .name("kgen-remote-image".into())
             .spawn(move || {
-                let result = catalog.load_image(index);
+                let result = if preview {
+                    catalog.load_preview(index).and_then(|loaded| {
+                        loaded
+                            .then_some(())
+                            .ok_or_else(|| "La previsualización no está disponible.".to_string())
+                    })
+                } else {
+                    catalog.load_image(index)
+                };
                 if !alive.load(Ordering::Acquire) {
                     return;
                 }
                 if result_mailbox.publish(RemotePayload {
                     generation,
-                    event: remote::RemoteEvent::ImageReady { path, result },
+                    event: remote::RemoteEvent::ImageReady {
+                        path,
+                        preview,
+                        result,
+                    },
                 }) {
                     let _ = unsafe {
                         PostMessageW(
@@ -109,13 +133,62 @@ impl AppState {
             });
         if let Err(error) = spawn {
             self.remote_download_busy = false;
+            if self
+                .pending_remote_command
+                .is_some_and(|(pending_index, _)| pending_index == index)
+            {
+                self.pending_remote_command = None;
+            }
             self.update_status(None);
             self.show_error(&format!("No se pudo iniciar la descarga: {error}"));
         }
     }
 
+    fn start_remote_manifest_download(&mut self) {
+        let Some(catalog) = self.remote_catalog.as_ref().cloned() else {
+            return;
+        };
+        if !catalog.has_more {
+            return;
+        }
+        let generation = self.remote_catalog_generation;
+        let alive = self.alive.clone();
+        let target = self.hwnd.0 as usize;
+        let result_mailbox = self.remote_manifest_result.clone();
+        let spawn = thread::Builder::new()
+            .name("kgen-remote-manifest".into())
+            .spawn(move || {
+                let result = catalog.load_remaining_entries();
+                if !alive.load(Ordering::Acquire) {
+                    return;
+                }
+                if result_mailbox.publish(RemotePayload {
+                    generation,
+                    event: remote::RemoteEvent::CatalogExtended(result),
+                }) {
+                    let _ = unsafe {
+                        PostMessageW(
+                            Some(HWND(target as *mut c_void)),
+                            WM_REMOTE_CATALOG_DONE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                    };
+                }
+            });
+        if spawn.is_err() {
+            if let Some(catalog) = self.remote_catalog.as_mut() {
+                catalog.has_more = false;
+            }
+        }
+    }
+
     pub(super) fn accept_remote(&mut self, payload: RemotePayload) {
-        if payload.generation != self.generation {
+        let is_manifest_extension =
+            matches!(&payload.event, remote::RemoteEvent::CatalogExtended(_));
+        if (is_manifest_extension && payload.generation != self.remote_catalog_generation)
+            || (!is_manifest_extension && payload.generation != self.generation)
+        {
             return;
         }
         match payload.event {
@@ -125,6 +198,7 @@ impl AppState {
                     Ok(mut catalog) => {
                         if catalog.entries.is_empty() {
                             self.update_status(None);
+                            self.present_startup_window();
                             self.show_error("El catálogo remoto no contiene imágenes compatibles.");
                             return;
                         }
@@ -142,20 +216,101 @@ impl AppState {
                         self.cache.clear();
                         self.cache_bytes = 0;
                         self.start_load(first);
+                        self.start_remote_manifest_download();
                     }
                     Err(error) => {
                         self.update_status(None);
+                        self.present_startup_window();
                         self.show_error(&error);
                     }
                 }
             }
-            remote::RemoteEvent::ImageReady { path, result } => {
+            remote::RemoteEvent::CatalogExtended(result) => match result {
+                Ok((entries, total_count)) => {
+                    let Some(catalog) = self.remote_catalog.as_mut() else {
+                        return;
+                    };
+                    catalog.entries.extend(entries);
+                    catalog.total_count = total_count.max(catalog.entries.len());
+                    catalog.has_more = false;
+                    let paths = catalog.paths();
+                    let current = self.current_path().map(Path::to_path_buf);
+                    self.catalog =
+                        FolderCatalog::from_files(paths, current.as_deref(), MediaKind::Image);
+                    self.update_title();
+                    if let Some((index, _)) = current
+                        .as_deref()
+                        .and_then(|path| self.remote_catalog.as_ref()?.entry_for(path))
+                        && let Some(catalog) = self.remote_catalog.as_ref()
+                    {
+                        catalog.prefetch_around(index, self.navigation_direction);
+                    }
+                }
+                Err(_) => {
+                    if let Some(catalog) = self.remote_catalog.as_mut() {
+                        catalog.has_more = false;
+                        catalog.total_count = catalog.entries.len();
+                    }
+                    self.update_title();
+                    self.update_status(Some(
+                        "No se pudieron cargar más imágenes del catálogo remoto.",
+                    ));
+                }
+            },
+            remote::RemoteEvent::ImageReady {
+                path,
+                preview,
+                result,
+            } => {
                 self.remote_download_busy = false;
                 match result {
+                    Ok(()) if preview => {
+                        let Some((index, _)) = self
+                            .remote_catalog
+                            .as_ref()
+                            .and_then(|catalog| catalog.entry_for(&path))
+                        else {
+                            return;
+                        };
+                        self.start_load(path);
+                        if let Some(original) = self
+                            .remote_catalog
+                            .as_ref()
+                            .and_then(|catalog| catalog.original_path(index))
+                        {
+                            self.start_remote_image_download(original, index, false);
+                        }
+                    }
                     Ok(()) => self.start_load(path),
+                    Err(_) if preview => {
+                        let Some((index, _)) = self
+                            .remote_catalog
+                            .as_ref()
+                            .and_then(|catalog| catalog.entry_for(&path))
+                        else {
+                            return;
+                        };
+                        if let Some(original) = self
+                            .remote_catalog
+                            .as_ref()
+                            .and_then(|catalog| catalog.original_path(index))
+                        {
+                            self.start_remote_image_download(original, index, false);
+                        }
+                    }
                     Err(error) => {
+                        if let Some((index, _)) = self.pending_remote_command
+                            && self
+                                .remote_catalog
+                                .as_ref()
+                                .and_then(|catalog| catalog.index_of(&path))
+                                == Some(index)
+                        {
+                            self.pending_remote_command = None;
+                        }
                         self.failed_paths.insert(path);
                         self.update_status(None);
+                        self.present_startup_window();
                         self.show_error(&error);
                     }
                 }

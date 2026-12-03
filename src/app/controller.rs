@@ -112,6 +112,7 @@ const WM_FOLDER_CHANGED: u32 = WM_APP + 7;
 const WM_MCP_REQUEST: u32 = WM_APP + 8;
 const WM_UPDATE_DONE: u32 = updater::WM_UPDATE_EVENT;
 const WM_REMOTE_DONE: u32 = WM_APP + 10;
+const WM_REMOTE_CATALOG_DONE: u32 = WM_APP + 16;
 const TIMER_VIEW: usize = 5;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
@@ -240,9 +241,13 @@ struct AppState {
     requested_page: usize,
     view_key: Option<ViewKey>,
     remote_result: Arc<Mailbox<RemotePayload>>,
+    remote_manifest_result: Arc<Mailbox<RemotePayload>>,
     remote_catalog: Option<RemoteCatalog>,
+    remote_catalog_generation: u64,
     remote_opening: bool,
     remote_download_busy: bool,
+    remote_preview_only: bool,
+    pending_remote_command: Option<(usize, usize)>,
     update_events: Arc<Mailbox<UpdateEvent>>,
     update_available: Option<UpdateInfo>,
     update_check: Option<UpdateCheck>,

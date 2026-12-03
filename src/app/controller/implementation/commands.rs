@@ -1,5 +1,25 @@
 use super::*;
 
+fn remote_command_needs_original(id: usize) -> bool {
+    matches!(
+        id,
+        cmd::COPY
+            | cmd::SAVE_AS
+            | cmd::CONVERT_IMAGE
+            | cmd::UNDO
+            | cmd::REDO
+            | cmd::CROP
+            | cmd::CANVAS_SIZE
+            | cmd::RESIZE
+            | cmd::DELETE
+            | cmd::ROTATE_LEFT
+            | cmd::ROTATE_RIGHT
+            | cmd::FLIP_H
+            | cmd::FLIP_V
+            | cmd::RELOAD
+    )
+}
+
 impl AppState {
     pub(super) unsafe fn rebuild_menu(&mut self) {
         if let Ok(menu) = ThemedMenu::new(
@@ -45,6 +65,25 @@ impl AppState {
     }
 
     pub(super) fn handle_command(&mut self, id: usize) {
+        if self.remote_preview_only && remote_command_needs_original(id) {
+            if let Some(index) = self
+                .current_path()
+                .and_then(|path| self.remote_catalog.as_ref()?.index_of(path))
+            {
+                self.pending_remote_command = Some((index, id));
+                if let Some(original) = self
+                    .remote_catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.original_path(index))
+                {
+                    self.update_status(Some("Cargando la imagen original antes de editar…"));
+                    self.start_remote_image_download(original, index, false);
+                }
+                return;
+            }
+        } else if matches!(id, cmd::NEXT | cmd::PREVIOUS) {
+            self.pending_remote_command = None;
+        }
         match id {
             cmd::OPEN => self.open_dialog(),
             cmd::SAVE_AS => {
