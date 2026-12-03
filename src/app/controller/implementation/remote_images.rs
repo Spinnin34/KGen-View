@@ -176,10 +176,10 @@ impl AppState {
                     };
                 }
             });
-        if spawn.is_err() {
-            if let Some(catalog) = self.remote_catalog.as_mut() {
-                catalog.has_more = false;
-            }
+        if spawn.is_err()
+            && let Some(catalog) = self.remote_catalog.as_mut()
+        {
+            catalog.has_more = false;
         }
     }
 
