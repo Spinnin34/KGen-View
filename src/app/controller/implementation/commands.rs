@@ -21,7 +21,7 @@ fn remote_command_needs_original(id: usize) -> bool {
 }
 
 impl AppState {
-    pub(super) fn build_menu(&self) -> Result<ThemedMenu, WinError> {
+    pub(super) fn build_menu(&self, index: usize, anchor: RECT) -> Result<ThemedMenu, WinError> {
         ThemedMenu::new(
             self.hwnd,
             self.lang(),
@@ -30,6 +30,8 @@ impl AppState {
             self.auto_advance,
             self.settings.auto_advance_ms,
             self.update_available.is_some(),
+            index,
+            anchor,
         )
     }
 

@@ -153,7 +153,11 @@ pub fn run() -> Result<(), WinError> {
         let (tools, conversion) = unsafe {
             let state = &*raw_state;
             (
-                [state.histogram_window, state.canvas_window],
+                [
+                    state.histogram_window,
+                    state.canvas_window,
+                    state.properties_window,
+                ],
                 state.conversion_window,
             )
         };

@@ -11,6 +11,9 @@ use windows::Win32::{
     },
 };
 
+mod property_edit;
+pub(super) use property_edit::install as install_property_edit;
+
 pub(super) struct Section {
     pub rect: RECT,
     pub title: Vec<u16>,

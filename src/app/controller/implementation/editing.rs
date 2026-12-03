@@ -91,6 +91,10 @@ impl AppState {
     }
 
     pub(super) fn image_tool_message(&mut self, window: HWND, action: isize) {
+        if !window.0.is_null() && window == self.properties_window {
+            self.properties_message(window, action);
+            return;
+        }
         if window == self.histogram_window {
             if action == image_tools::TOOL_CLOSED {
                 self.histogram_window = HWND::default();

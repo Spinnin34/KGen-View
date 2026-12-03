@@ -207,7 +207,7 @@ impl Panel {
     }
 
     pub fn command(&mut self, hwnd: HWND, id: i32) -> bool {
-        if id != ACCEPT {
+        if id != ACCEPT || self.result.is_some() {
             return false;
         }
         self.result = Some(PropertiesEdit {
@@ -237,18 +237,20 @@ fn field(
     if id == API_KEY {
         style |= WINDOW_STYLE(ES_PASSWORD as u32);
     }
-    if border {
-        style |= WS_BORDER;
-    }
     if read_only {
         style |= WINDOW_STYLE(ES_READONLY as u32);
     }
-    if height > 20 {
-        style |= WS_VSCROLL | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
+    let multiline = height > 20;
+    if multiline {
+        style |= WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
     } else {
         style |= WINDOW_STYLE(ES_AUTOHSCROLL as u32);
     }
-    d.control(hwnd, id, w!("EDIT"), value, style, [210, y, 420, height])
+    let edit = d.control(hwnd, id, w!("EDIT"), value, style, [210, y, 420, height]);
+    if border {
+        paint::install_property_edit(edit, d.dark, multiline, d.px(8));
+    }
+    edit
 }
 
 fn read(hwnd: HWND, id: i32) -> String {

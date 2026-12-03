@@ -46,6 +46,16 @@ pub(super) unsafe extern "system" fn window_proc(
         unsafe { track_application_menu(hwnd, pointer, wparam.0) };
         return LRESULT(0);
     }
+    if message == WM_STYLE_MENU_POPUP {
+        let frame = unsafe { &*pointer }
+            .active_menu
+            .as_ref()
+            .and_then(|menu| menu.popup_frame(HMENU(wparam.0 as *mut c_void)));
+        if let Some(frame) = frame {
+            frame.apply();
+        }
+        return LRESULT(0);
+    }
     let state = unsafe { &mut *pointer };
     match message {
         WM_CREATE => {
@@ -177,19 +187,13 @@ pub(super) unsafe extern "system" fn window_proc(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
         }
-        WM_STYLE_MENU_POPUP => {
-            if let Some(menu) = &state.active_menu {
-                menu.style_popup_frame(HMENU(wparam.0 as *mut c_void));
-            }
-            LRESULT(0)
-        }
         WM_MEASUREITEM => {
             let value = lparam.0 as *mut windows::Win32::UI::Controls::MEASUREITEMSTRUCT;
             let handled = state
                 .active_menu
                 .as_ref()
                 .zip(unsafe { value.as_mut() })
-                .is_some_and(|(menu, value)| menu.measure(hwnd, value));
+                .is_some_and(|(menu, value)| menu.measure(value));
             if handled {
                 LRESULT(1)
             } else {
@@ -541,6 +545,14 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_TIMER => {
+            if (state.active_menu.is_some() || !state.properties_window.0.is_null())
+                && matches!(
+                    wparam.0,
+                    TIMER_ANIMATION | TIMER_SLIDESHOW | TIMER_AUTO_ADVANCE
+                )
+            {
+                return LRESULT(0);
+            }
             if wparam.0 == TIMER_ANIMATION {
                 state.change_frame(1);
             } else if wparam.0 == TIMER_VIDEO_PANEL {
@@ -685,14 +697,14 @@ unsafe fn track_application_menu(hwnd: HWND, pointer: *mut AppState, index: usiz
             };
             (handle_index, Some(item.index), anchor)
         };
-        let menu = match state.build_menu() {
+        let mut menu = match state.build_menu(handle_index, anchor) {
             Ok(menu) => menu,
             Err(error) => {
                 eprintln!("KGen View could not create the menu: {error}");
                 return;
             }
         };
-        let handle = menu.handle(handle_index);
+        let handle = menu.begin(handle_index);
         if handle.0.is_null() {
             return;
         }

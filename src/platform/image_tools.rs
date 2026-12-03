@@ -39,6 +39,7 @@ pub const UNDO_CANVAS: isize = 3;
 pub const PICK_CANVAS_COLOR: isize = 4;
 pub const TOOL_CLOSED: isize = 5;
 pub const CANCEL_CANVAS_PICK: isize = 6;
+pub const APPLY_PROPERTIES: isize = 7;
 const WM_CANVAS_PALETTE: u32 = WM_APP + 33;
 
 pub fn show_size(
@@ -49,16 +50,13 @@ pub fn show_size(
     dpi: (f64, f64),
 ) -> Option<EditOperation> {
     let body = Body::Resize(size::ResizePanel::new(dimensions, dpi, desktop(owner)));
-    match show(
+    show(
         owner,
         language,
         dark,
         tr(language, Text::ResizeImage).trim_end_matches('…'),
         body,
-    )? {
-        DialogResult::Size(edit) => Some(edit),
-        DialogResult::Properties(_) => None,
-    }
+    )
 }
 
 pub fn show_histogram(owner: HWND, language: Language, dark: bool, data: Box<Histogram>) -> HWND {
@@ -153,21 +151,22 @@ fn desktop(owner: HWND) -> (u32, u32) {
     }
 }
 
-pub fn show_properties(
-    owner: HWND,
-    dark: bool,
-    language: Language,
-    data: PropertiesData,
-) -> Option<PropertiesEdit> {
+pub fn show_properties(owner: HWND, dark: bool, language: Language, data: PropertiesData) -> HWND {
     let title = match language {
         Language::Spanish => "KGen View — Propiedades de la imagen",
         Language::English => "KGen View — Image properties",
     };
     let body = Body::Properties(Box::new(properties::Panel::new(data)));
-    match show(owner, language, dark, title, body)? {
-        DialogResult::Properties(edit) => Some(edit),
-        DialogResult::Size(_) => None,
-    }
+    show_modeless(owner, language, dark, title, body)
+}
+
+pub fn take_properties(hwnd: HWND) -> Option<PropertiesEdit> {
+    let result = with_body(hwnd, |_, body| match body {
+        Body::Properties(panel) => panel.result.take(),
+        _ => None,
+    })??;
+    let _ = unsafe { DestroyWindow(hwnd) };
+    Some(result)
 }
 
 enum Body {
@@ -177,16 +176,12 @@ enum Body {
     Properties(Box<properties::Panel>),
 }
 
-enum DialogResult {
-    Size(EditOperation),
-    Properties(PropertiesEdit),
-}
-
 struct Dialog {
     body: RefCell<Body>,
     sections: RefCell<Vec<paint::Section>>,
     owner: HWND,
     modeless: bool,
+    disables_owner: bool,
     language: Language,
     dark: bool,
     dpi: u32,
@@ -211,7 +206,7 @@ fn show(
     dark: bool,
     title: &str,
     body: Body,
-) -> Option<DialogResult> {
+) -> Option<EditOperation> {
     let (hwnd, dialog, focus) = create(owner, language, dark, title, body, false)?;
     unsafe {
         let _ = EnableWindow(owner, false);
@@ -242,8 +237,7 @@ fn show(
         let _ = SetForegroundWindow(owner);
     }
     match &mut *dialog.body.borrow_mut() {
-        Body::Resize(panel) => panel.result.take().map(DialogResult::Size),
-        Body::Properties(panel) => panel.result.take().map(DialogResult::Properties),
+        Body::Resize(panel) => panel.result.take(),
         _ => None,
     }
 }
@@ -252,8 +246,12 @@ fn show_modeless(owner: HWND, language: Language, dark: bool, title: &str, body:
     let Some((hwnd, dialog, focus)) = create(owner, language, dark, title, body, true) else {
         return HWND::default();
     };
+    let disables_owner = dialog.disables_owner;
     let _ = Box::into_raw(dialog);
     unsafe {
+        if disables_owner {
+            let _ = EnableWindow(owner, false);
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetFocus(Some(focus));
     }
@@ -306,11 +304,14 @@ fn create(
     let work = monitor_info.rcWork;
     let dpi = fit_layout_dpi(window_dpi, (client_w, client_h), (frame_w, frame_h), work);
     let (background, input) = colors(dark);
+    let disables_owner =
+        matches!(&body, Body::Properties(_)) && unsafe { IsWindowEnabled(owner) }.as_bool();
     let dialog = Box::new(Dialog {
         body: RefCell::new(body),
         sections: RefCell::default(),
         owner,
         modeless: false,
+        disables_owner,
         language,
         dark,
         dpi,
@@ -406,6 +407,10 @@ unsafe extern "system" fn window_proc(
         WM_NCDESTROY => unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if dialog.modeless {
+                if dialog.disables_owner {
+                    let _ = EnableWindow(dialog.owner, true);
+                    let _ = SetForegroundWindow(dialog.owner);
+                }
                 let _ = PostMessageW(
                     Some(dialog.owner),
                     WM_IMAGE_TOOL,
@@ -424,7 +429,12 @@ unsafe extern "system" fn window_proc(
                     Body::Canvas(panel) => panel.command(hwnd, dialog, id, notification),
                     Body::Resize(panel) => panel.command(hwnd, dialog, id, notification),
                     Body::Histogram(panel) => panel.command(hwnd, dialog, id),
-                    Body::Properties(panel) => panel.command(hwnd, id),
+                    Body::Properties(panel) => {
+                        if panel.command(hwnd, id) {
+                            dialog.notify(hwnd, APPLY_PROPERTIES);
+                        }
+                        false
+                    }
                 }
             });
             if close {

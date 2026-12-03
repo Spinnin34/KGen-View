@@ -224,6 +224,8 @@ struct AppState {
     histogram_target: Option<HWND>,
     canvas_window: HWND,
     canvas_document: Option<DocumentId>,
+    properties_window: HWND,
+    properties_document: Option<DocumentId>,
     canvas_edit_dialog: HWND,
     canvas_last_revision: Option<u64>,
     canvas_picking: bool,

@@ -10,9 +10,9 @@ use windows::{
                 CreatePopupMenu, DestroyMenu, GetSubMenu, HMENU, InsertMenuItemW, MENUINFO,
                 MENUITEMINFOW, MFS_CHECKED, MFT_OWNERDRAW, MFT_SEPARATOR, MIIM_DATA, MIIM_FTYPE,
                 MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MIM_APPLYTOSUBMENUS,
-                MIM_BACKGROUND, MIM_STYLE, MNS_NOCHECK, SPI_GETHIGHCONTRAST, SetMenuInfo,
-                SystemParametersInfoW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN,
-                TPM_VERTICAL, TPMPARAMS, TrackPopupMenuEx,
+                MIM_BACKGROUND, MIM_MAXHEIGHT, MIM_STYLE, MNS_NOCHECK, SPI_GETHIGHCONTRAST,
+                SetMenuInfo, SystemParametersInfoW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TPM_TOPALIGN, TPM_VERTICAL, TPMPARAMS, TrackPopupMenuEx,
             },
         },
     },
@@ -27,7 +27,9 @@ use crate::{
     ui::layout::OVERFLOW_MENU_INDEX,
 };
 
+mod frame;
 mod style;
+use frame::{MenuBounds, MenuFrame};
 use style::{MenuLabel, PopupStyle};
 
 struct Popup(HMENU);
@@ -56,6 +58,9 @@ pub struct ThemedMenu {
     style: Option<PopupStyle>,
     capture: CaptureSettings,
     viewer_startup: bool,
+    bounds: Option<MenuBounds>,
+    parents: Vec<(HMENU, HMENU)>,
+    tracked: HMENU,
 }
 
 impl ThemedMenu {
@@ -67,12 +72,16 @@ impl ThemedMenu {
         auto_advance: bool,
         auto_advance_ms: u32,
         update_available: bool,
+        index: usize,
+        anchor: RECT,
     ) -> Result<Self, WinError> {
         let root = Popup::new()?;
+        let bounds = MenuBounds::new(hwnd, anchor);
+        let cascades = matches!(index, 3 | OVERFLOW_MENU_INDEX);
         let style = if high_contrast() {
             None
         } else {
-            PopupStyle::new(hwnd, dark)
+            PopupStyle::new(hwnd, dark, bounds, cascades)
         };
         let mut menu = Self {
             root,
@@ -80,6 +89,9 @@ impl ThemedMenu {
             style,
             capture: CaptureSettings::load(),
             viewer_startup: Settings::viewer_starts_with_windows(),
+            bounds,
+            parents: Vec::new(),
+            tracked: HMENU::default(),
         };
         menu.build(
             language,
@@ -88,25 +100,33 @@ impl ThemedMenu {
             auto_advance_ms,
             update_available,
         )?;
+        let mut info = MENUINFO {
+            cbSize: size_of::<MENUINFO>() as u32,
+            fMask: MIM_APPLYTOSUBMENUS,
+            ..Default::default()
+        };
+        if let Some(bounds) = menu.bounds {
+            info.fMask |= MIM_MAXHEIGHT;
+            info.cyMax = bounds.max_height();
+        }
         if let Some(style) = &menu.style {
-            let info = MENUINFO {
-                cbSize: size_of::<MENUINFO>() as u32,
-                fMask: MIM_BACKGROUND | MIM_STYLE | MIM_APPLYTOSUBMENUS,
-                hbrBack: style.background,
-                dwStyle: MNS_NOCHECK,
-                ..Default::default()
-            };
+            info.fMask |= MIM_BACKGROUND | MIM_STYLE;
+            info.hbrBack = style.background;
+            info.dwStyle = MNS_NOCHECK;
+        }
+        if info.fMask != MIM_APPLYTOSUBMENUS {
             unsafe { SetMenuInfo(menu.root.0, &info)? };
         }
         Ok(menu)
     }
 
-    pub fn handle(&self, index: usize) -> HMENU {
-        if index == OVERFLOW_MENU_INDEX {
+    pub fn begin(&mut self, index: usize) -> HMENU {
+        self.tracked = if index == OVERFLOW_MENU_INDEX {
             self.root.0
         } else {
             unsafe { GetSubMenu(self.root.0, index as i32) }
-        }
+        };
+        self.tracked
     }
 
     pub fn track(hwnd: HWND, menu: HMENU, anchor: RECT) -> usize {
@@ -297,10 +317,19 @@ impl ThemedMenu {
         Ok(())
     }
 
-    pub fn style_popup_frame(&self, popup: HMENU) {
-        if let Some(style) = &self.style {
-            style.style_frame(popup);
-        }
+    pub fn popup_frame(&self, popup: HMENU) -> Option<MenuFrame> {
+        let parent = if popup == self.tracked {
+            HMENU::default()
+        } else {
+            self.parents.iter().find(|(menu, _)| *menu == popup)?.1
+        };
+        Some(MenuFrame {
+            menu: popup,
+            parent,
+            has_child: self.parents.iter().any(|(_, parent)| *parent == popup),
+            bounds: self.bounds,
+            border: self.style.as_ref().map(PopupStyle::border),
+        })
     }
 
     fn item(&mut self, menu: HMENU, id: usize, value: &str) -> Result<(), WinError> {
@@ -320,7 +349,9 @@ impl ThemedMenu {
     fn popup(&mut self, parent: HMENU, value: &str) -> Result<HMENU, WinError> {
         let popup = Popup::new()?;
         self.insert(parent, 0, value, false, popup.0)?;
-        Ok(popup.attach())
+        let handle = popup.attach();
+        self.parents.push((handle, parent));
+        Ok(handle)
     }
 
     fn separator(&mut self, menu: HMENU) -> Result<(), WinError> {
@@ -355,24 +386,24 @@ impl ThemedMenu {
             info.fMask |= MIIM_SUBMENU;
             info.hSubMenu = submenu;
         }
-        if self.style.is_some() {
+        if let Some(style) = &self.style {
             info.fMask |= MIIM_DATA | MIIM_FTYPE;
             info.fType |= MFT_OWNERDRAW;
-            self.labels.push(MenuLabel::new(value));
+            self.labels.push(style.label(value, !submenu.0.is_null()));
             info.dwItemData = self.labels.len();
         }
         // Inserting past the last index appends the item.
         unsafe { InsertMenuItemW(menu, u32::MAX, true, &info) }
     }
 
-    pub fn measure(&self, hwnd: HWND, value: &mut MEASUREITEMSTRUCT) -> bool {
+    pub fn measure(&self, value: &mut MEASUREITEMSTRUCT) -> bool {
         if value.CtlType != ODT_MENU {
             return false;
         }
-        let Some((style, label)) = self.item_style(value.itemData) else {
+        let Some((_, label)) = self.item_style(value.itemData) else {
             return false;
         };
-        (value.itemWidth, value.itemHeight) = style.measure(hwnd, label);
+        (value.itemWidth, value.itemHeight) = label.size;
         true
     }
 

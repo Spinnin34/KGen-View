@@ -31,6 +31,8 @@ impl AppState {
             histogram_target: None,
             canvas_window: HWND::default(),
             canvas_document: None,
+            properties_window: HWND::default(),
+            properties_document: None,
             canvas_edit_dialog: HWND::default(),
             canvas_last_revision: None,
             canvas_picking: false,

@@ -222,6 +222,10 @@ impl AppState {
     }
 
     pub(super) fn info(&mut self) {
+        if unsafe { IsWindow(Some(self.properties_window)) }.as_bool() {
+            let _ = unsafe { SetForegroundWindow(self.properties_window) };
+            return;
+        }
         if self.file_busy {
             return;
         }
@@ -231,14 +235,7 @@ impl AppState {
                 image_api_key: self.settings.image_api_key.clone(),
                 ..PropertiesData::default()
             };
-            if let Some(edit) = crate::platform::image_tools::show_properties(
-                self.hwnd,
-                self.settings.is_dark(),
-                self.lang(),
-                data,
-            ) {
-                self.finish_properties(edit);
-            }
+            self.open_properties(data);
             return;
         };
         let spanish = self.lang() == Language::Spanish;
@@ -353,15 +350,41 @@ impl AppState {
             image_api_url: self.settings.image_api_url.clone(),
             image_api_key: self.settings.image_api_key.clone(),
         };
-        let Some(edit) = crate::platform::image_tools::show_properties(
+        self.open_properties(data);
+    }
+
+    fn open_properties(&mut self, data: PropertiesData) {
+        self.properties_document = self.document.as_ref().map(|document| document.id);
+        self.properties_window = crate::platform::image_tools::show_properties(
             self.hwnd,
             self.settings.is_dark(),
             self.lang(),
             data,
-        ) else {
-            return;
-        };
-        self.apply_properties(edit);
+        );
+    }
+
+    pub(super) fn properties_message(&mut self, window: HWND, action: isize) {
+        use crate::platform::image_tools;
+        if action == image_tools::TOOL_CLOSED {
+            self.properties_window = HWND::default();
+            self.properties_document = None;
+        } else if action == image_tools::APPLY_PROPERTIES
+            && let Some(edit) = image_tools::take_properties(window)
+        {
+            self.properties_window = HWND::default();
+            if self.properties_document.take() == self.document.as_ref().map(|doc| doc.id)
+                && !self.file_busy
+            {
+                self.apply_properties(edit);
+            } else {
+                let message = if self.lang() == Language::Spanish {
+                    "La imagen cambió. Vuelve a abrir sus propiedades para editarla."
+                } else {
+                    "The image changed. Reopen its properties to edit it."
+                };
+                self.show_error(message);
+            }
+        }
     }
 
     pub(super) fn apply_properties(&mut self, edit: PropertiesEdit) {
