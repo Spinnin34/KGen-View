@@ -17,6 +17,9 @@ impl AppState {
         if self.video.as_ref().is_some_and(|view| view.closing) {
             return;
         }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_REMOTE_ORIGINAL);
+        }
         self.remote_opening = false;
         self.remote_download_busy = false;
         let is_remote_entry = self
@@ -272,7 +275,7 @@ impl AppState {
                     .and_then(|catalog| catalog.index_of(&path))
                     && let Some(catalog) = self.remote_catalog.as_mut()
                 {
-                    catalog.active_index = index;
+                    catalog.set_active_index(index);
                 }
                 self.remote_preview_only = is_remote_preview;
                 self.active_path = Some(path.clone());
@@ -310,16 +313,20 @@ impl AppState {
                         .as_ref()
                         .and_then(|catalog| catalog.entry_for(&path))
                 {
-                    if is_remote_preview
-                        && let Some(original) = self
-                            .remote_catalog
-                            .as_ref()
-                            .and_then(|catalog| catalog.original_path(index))
-                    {
-                        self.start_remote_image_download(original, index, false);
-                    }
                     if let Some(catalog) = self.remote_catalog.as_ref() {
                         catalog.prefetch_around(index, self.navigation_direction);
+                    }
+                    if is_remote_preview
+                        && unsafe {
+                            SetTimer(
+                                Some(self.hwnd),
+                                TIMER_REMOTE_ORIGINAL,
+                                REMOTE_ORIGINAL_DELAY_MS,
+                                None,
+                            )
+                        } == 0
+                    {
+                        self.upgrade_remote_preview();
                     }
                     if !is_remote_preview
                         && let Some((pending_index, command)) = self.pending_remote_command
@@ -334,6 +341,15 @@ impl AppState {
                 }
             }
             Err(error) => {
+                if is_remote_preview
+                    && let Some(catalog) = self.remote_catalog.as_ref()
+                    && let Some(index) = catalog.index_of(&path)
+                    && let Some(original) = catalog.original_path(index)
+                {
+                    let _ = std::fs::remove_file(&path);
+                    self.start_remote_image_download(original, index, false);
+                    return;
+                }
                 if let Some((pending_index, _)) = self.pending_remote_command
                     && self
                         .remote_catalog

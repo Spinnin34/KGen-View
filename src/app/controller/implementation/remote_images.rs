@@ -27,6 +27,9 @@ impl AppState {
     }
 
     pub(super) fn begin_remote_open(&mut self, url: String) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_REMOTE_ORIGINAL);
+        }
         if let Some(catalog) = self.remote_catalog.take() {
             catalog.cancel();
         }
@@ -77,6 +80,16 @@ impl AppState {
             self.update_status(None);
             self.present_startup_window();
             self.show_error(&format!("No se pudo iniciar la lectura remota: {error}"));
+        }
+    }
+
+    pub(super) fn upgrade_remote_preview(&mut self) {
+        if self.remote_preview_only
+            && self.load_started.is_none()
+            && let Some(catalog) = self.remote_catalog.as_ref()
+            && let Some(path) = catalog.original_path(catalog.active_index)
+        {
+            self.start_remote_image_download(path, catalog.active_index, false);
         }
     }
 
@@ -264,23 +277,6 @@ impl AppState {
             } => {
                 self.remote_download_busy = false;
                 match result {
-                    Ok(()) if preview => {
-                        let Some((index, _)) = self
-                            .remote_catalog
-                            .as_ref()
-                            .and_then(|catalog| catalog.entry_for(&path))
-                        else {
-                            return;
-                        };
-                        self.start_load(path);
-                        if let Some(original) = self
-                            .remote_catalog
-                            .as_ref()
-                            .and_then(|catalog| catalog.original_path(index))
-                        {
-                            self.start_remote_image_download(original, index, false);
-                        }
-                    }
                     Ok(()) => self.start_load(path),
                     Err(_) if preview => {
                         let Some((index, _)) = self

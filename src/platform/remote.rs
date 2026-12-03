@@ -1,14 +1,14 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
@@ -51,10 +51,61 @@ pub struct RemoteEntry {
 type InFlightSlot = Arc<(Mutex<Option<Result<(), String>>>, Condvar)>;
 
 struct RemoteRuntime {
-    cache_lock: Mutex<()>,
+    cache: Mutex<RemoteCache>,
+    active_index: AtomicUsize,
     inflight: Mutex<HashMap<(usize, bool), InFlightSlot>>,
     prefetch_queue: Mutex<HashSet<(usize, bool)>>,
     cancelled: AtomicBool,
+}
+
+#[derive(Default)]
+struct RemoteCache {
+    files: VecDeque<(usize, PathBuf, u64)>,
+    bytes: u64,
+}
+
+impl RemoteCache {
+    fn write(
+        &mut self,
+        index: usize,
+        active: usize,
+        path: &Path,
+        body: &[u8],
+    ) -> Result<(), String> {
+        let incoming = body.len() as u64;
+        if self.bytes + incoming > MAX_CATALOG_CACHE_BYTES {
+            self.files.retain(|(cached_index, cached_path, size)| {
+                if self.bytes + incoming <= MAX_CATALOG_CACHE_BYTES
+                    || *cached_index == index
+                    || *cached_index == active
+                {
+                    return true;
+                }
+                match fs::remove_file(cached_path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return true,
+                }
+                self.bytes -= *size;
+                false
+            });
+        }
+        if self.bytes + incoming > MAX_CATALOG_CACHE_BYTES {
+            return Err("La caché de este catálogo alcanzó el límite de 512 MiB.".into());
+        }
+        write_cache(path, body)?;
+        if let Some(position) = self
+            .files
+            .iter()
+            .position(|(_, existing, _)| existing == path)
+            && let Some((_, _, size)) = self.files.remove(position)
+        {
+            self.bytes -= size;
+        }
+        self.files.push_back((index, path.to_path_buf(), incoming));
+        self.bytes += incoming;
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -93,7 +144,8 @@ impl RemoteCatalog {
             credential_url,
             api_key,
             runtime: Arc::new(RemoteRuntime {
-                cache_lock: Mutex::new(()),
+                cache: Mutex::new(RemoteCache::default()),
+                active_index: AtomicUsize::new(0),
                 inflight: Mutex::new(HashMap::new()),
                 prefetch_queue: Mutex::new(HashSet::new()),
                 cancelled: AtomicBool::new(false),
@@ -103,6 +155,11 @@ impl RemoteCatalog {
 
     pub fn cancel(&self) {
         self.runtime.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn set_active_index(&mut self, index: usize) {
+        self.active_index = index;
+        self.runtime.active_index.store(index, Ordering::Release);
     }
 
     pub fn paths(&self) -> Vec<PathBuf> {
@@ -240,7 +297,11 @@ impl RemoteCatalog {
         let response = get(
             url,
             key_for(url, &self.credential_url, &self.api_key),
-            MAX_IMAGE_BYTES,
+            if preview {
+                MAX_MANIFEST_BYTES
+            } else {
+                MAX_IMAGE_BYTES
+            },
             Instant::now() + REQUEST_TIMEOUT,
         )?;
         crate::diagnostics::elapsed(
@@ -254,13 +315,16 @@ impl RemoteCatalog {
         if !is_image_type(&response.content_type) && image::guess_format(&response.body).is_err() {
             return Err("El servidor no devolvió una imagen válida.".into());
         }
-        let _guard = self
-            .runtime
-            .cache_lock
+        self.runtime
+            .cache
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.make_cache_space(index, response.body.len() as u64)?;
-        write_cache(cache_path, &response.body)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .write(
+                index,
+                self.runtime.active_index.load(Ordering::Acquire),
+                cache_path,
+                &response.body,
+            )
     }
 
     pub fn prefetch_around(&self, center: usize, direction: isize) {
@@ -296,11 +360,17 @@ impl RemoteCatalog {
                 .into_iter()
                 .filter_map(|idx| {
                     let entry = self.entries.get(idx)?;
+                    if entry.cache_path.is_file() {
+                        return None;
+                    }
                     let preview = entry.preview_url.is_some()
                         && entry
                             .preview_cache_path
                             .as_ref()
                             .is_some_and(|path| !path.is_file());
+                    if !preview && entry.preview_cache_path.is_some() {
+                        return None;
+                    }
                     let path = if preview {
                         entry.preview_cache_path.as_ref()?
                     } else {
@@ -336,7 +406,9 @@ impl RemoteCatalog {
                         let Some((index, preview)) = next else {
                             break;
                         };
-                        let _ = catalog.load_asset(index, preview);
+                        if catalog.load_asset(index, preview).is_err() && preview {
+                            let _ = catalog.load_image(index);
+                        }
                         catalog
                             .runtime
                             .prefetch_queue
@@ -345,46 +417,6 @@ impl RemoteCatalog {
                             .remove(&(index, preview));
                     }
                 });
-        }
-    }
-
-    fn make_cache_space(&self, target_index: usize, incoming_bytes: u64) -> Result<(), String> {
-        let mut cached = Vec::new();
-        let mut total = 0u64;
-        for (index, entry) in self.entries.iter().enumerate() {
-            for path in std::iter::once(&entry.cache_path).chain(entry.preview_cache_path.iter()) {
-                let Ok(metadata) = fs::metadata(path) else {
-                    continue;
-                };
-                let size = metadata.len();
-                total = total.saturating_add(size);
-                cached.push((
-                    index,
-                    metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    size,
-                    path.as_path(),
-                ));
-            }
-        }
-        if total.saturating_add(incoming_bytes) <= MAX_CATALOG_CACHE_BYTES {
-            return Ok(());
-        }
-        cached.sort_by_key(|(_, modified, _, _)| *modified);
-        for (index, _, size, path) in cached {
-            if index == target_index || index == self.active_index {
-                continue;
-            }
-            if fs::remove_file(path).is_ok() {
-                total = total.saturating_sub(size);
-            }
-            if total.saturating_add(incoming_bytes) <= MAX_CATALOG_CACHE_BYTES {
-                return Ok(());
-            }
-        }
-        if total.saturating_add(incoming_bytes) <= MAX_CATALOG_CACHE_BYTES {
-            Ok(())
-        } else {
-            Err("La caché de este catálogo alcanzó el límite de 512 MiB.".into())
         }
     }
 }
@@ -415,10 +447,16 @@ pub fn resolve(
         .map_err(|error| format!("No se pudo preparar la caché remota: {error}"))?;
     let credential_url = credential_url.trim().to_owned();
     let api_key = api_key.trim().to_owned();
+    let url = url.trim();
+    let first_url = if is_kgen_catalog_url(url) {
+        set_query(url, "startup", "1")
+    } else {
+        url.to_owned()
+    };
     let response_started = Instant::now();
     let response = get(
-        url.trim(),
-        key_for(url.trim(), &credential_url, &api_key),
+        &first_url,
+        key_for(&first_url, &credential_url, &api_key),
         MAX_IMAGE_BYTES,
         Instant::now() + REQUEST_TIMEOUT,
     )?;
@@ -454,7 +492,7 @@ pub fn resolve(
     let title = catalog_title(&json).unwrap_or_else(|| filename_from_url(url));
     let total_count = catalog_total(&json).unwrap_or(entries.len());
     let next = if has_more(&json) && entries.len() < MAX_REMOTE_IMAGES {
-        next_page_url(url, &json, 2)
+        next_page_url(&first_url, &json, 2)
     } else {
         None
     };
@@ -566,15 +604,9 @@ fn manifest_entries(
             .iter()
             .find_map(|key| item.get(*key).and_then(Value::as_str))
             .and_then(|url| resolve_url(request_url, url));
-        let preview_cache_path = preview_url.as_ref().map(|preview| {
-            entry_path(
-                cache_dir,
-                index,
-                preview,
-                "image/webp",
-                &format!("{name}-preview"),
-            )
-        });
+        let preview_cache_path = preview_url
+            .as_ref()
+            .map(|_| cache_dir.join(format!("preview-{:05}.webp", index + 1)));
         entries.push(RemoteEntry {
             name,
             url: absolute_url,
@@ -837,7 +869,7 @@ fn get_with_connection(
         || (content_type.is_empty() || content_type == "application/octet-stream")
             && url_extension(url).is_some();
     let effective_limit = if binary_image {
-        MAX_IMAGE_BYTES
+        MAX_IMAGE_BYTES.min(max_bytes)
     } else {
         MAX_MANIFEST_BYTES.min(max_bytes)
     };
@@ -1013,16 +1045,29 @@ fn next_page_url(current: &str, value: &Value, next_page: usize) -> Option<Strin
     {
         return Some(set_query(current, "after", cursor));
     }
-    let _current_limit = value
+    let limit = value
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(500)
         .clamp(1, 500);
     Some(set_query(
-        &set_query(current, "limit", "500"),
+        &set_query(current, "limit", &limit.to_string()),
         "page",
         &next_page.to_string(),
     ))
+}
+
+fn is_kgen_catalog_url(url: &str) -> bool {
+    let Ok((_, _, path)) = parse_https_url(url) else {
+        return false;
+    };
+    let route = path.split('?').next().unwrap_or_default();
+    route
+        .strip_prefix("/api/v1/kgen/catalogs/")
+        .is_some_and(|slug| {
+            let slug = slug.strip_suffix("/images").unwrap_or(slug);
+            !slug.is_empty() && !slug.contains('/')
+        })
 }
 
 fn set_query(url: &str, key: &str, value: &str) -> String {
@@ -1365,7 +1410,27 @@ mod tests {
         assert_eq!(catalog_title(&response).as_deref(), Some("Cats"));
         assert!(has_more(&response));
         let next = next_page_url("https://host.test/catalog", &response, 2).unwrap();
-        assert!(next.contains("limit=500"));
+        assert!(next.contains("limit=100"));
         assert!(next.contains("page=2"));
+    }
+
+    #[test]
+    fn preview_path_is_distinct_from_a_long_webp_original() {
+        let response = serde_json::json!({"items": [{
+            "filename": "a".repeat(80) + ".webp",
+            "contentType": "image/webp",
+            "url": "/images/original",
+            "previewUrl": "/images/preview"
+        }]});
+        let entries = manifest_entries(
+            &response,
+            "https://host.test/catalog",
+            Path::new("cache"),
+            0,
+        );
+        assert_ne!(
+            Some(&entries[0].cache_path),
+            entries[0].preview_cache_path.as_ref()
+        );
     }
 }

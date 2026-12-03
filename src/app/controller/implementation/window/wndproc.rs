@@ -475,6 +475,11 @@ pub(super) unsafe extern "system" fn window_proc(
                 state.settings.save_video_preferences();
             } else if wparam.0 == TIMER_WHEEL_NAVIGATION {
                 state.flush_wheel_navigation();
+            } else if wparam.0 == TIMER_REMOTE_ORIGINAL {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_REMOTE_ORIGINAL);
+                }
+                state.upgrade_remote_preview();
             } else if wparam.0 == TIMER_VIEW {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_VIEW);
