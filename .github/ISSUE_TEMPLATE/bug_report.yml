@@ -1,0 +1,49 @@
+name: Informar de un error
+description: Reporta un problema reproducible en KGen View.
+title: "[Error]: "
+body:
+  - type: markdown
+    attributes:
+      value: "No incluyas claves, tokens, enlaces privados ni datos personales."
+  - type: input
+    id: version
+    attributes:
+      label: Versión de KGen View
+      description: Indica la versión o etiqueta beta y si es la instalación o la copia portable.
+      placeholder: "1.2.0 beta 66, instalación"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Versión de Windows
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      description: Enumera los pasos mínimos y, si aplica, el formato de archivo.
+      placeholder: "1. Abre…\n2. Pulsa…\n3. Observa…"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Resultado esperado
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Resultado observado
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Información adicional
+      description: Añade mensajes de error o capturas después de ocultar rutas, nombres y contenido privado.
+    validations:
+      required: false

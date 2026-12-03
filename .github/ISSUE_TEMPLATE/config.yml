@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Informar de una vulnerabilidad de seguridad
+    url: https://github.com/Spinnin34/KGen-View/blob/main/SECURITY.md
+    about: Lee la política y usa un canal privado; no publiques detalles de seguridad.

@@ -1,0 +1,33 @@
+name: Reportar una barrera de accesibilidad
+description: Ayuda a identificar una barrera de teclado, visión, lectura o interacción.
+title: "[Accesibilidad]: "
+body:
+  - type: markdown
+    attributes:
+      value: "Consulta [ACCESSIBILITY.md](https://github.com/Spinnin34/KGen-View/blob/main/ACCESSIBILITY.md). No adjuntes contenido privado ni datos personales."
+  - type: input
+    id: version
+    attributes:
+      label: Versión de KGen View
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Windows y tecnología de asistencia
+      description: Indica la versión de Windows, lector de pantalla, lupa u otra tecnología usada.
+    validations:
+      required: true
+  - type: textarea
+    id: barrier
+    attributes:
+      label: Barrera observada
+      description: Explica qué intentabas hacer y los pasos para reproducirlo.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Resultado esperado y observado
+    validations:
+      required: true

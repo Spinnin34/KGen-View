@@ -246,6 +246,10 @@ Se conservan los límites de dimensiones de 100.000 × 100.000 píxeles, 512 pá
 
 Consulta [docs/performance.md](docs/performance.md) para reproducir mediciones, revisar las decisiones de arquitectura y ejecutar las comprobaciones de calidad.
 
+## Comunidad y contribuciones
+
+Consulta el [código de conducta](CODE_OF_CONDUCT.md), la [guía para contribuir](CONTRIBUTING.md), la [política de seguridad](SECURITY.md) y la [declaración de accesibilidad](ACCESSIBILITY.md) antes de participar o informar de un problema.
+
 ## Licencia
 
 KGen View se distribuye bajo la licencia MIT. Consulta [LICENSE](LICENSE) para ver el texto completo.
