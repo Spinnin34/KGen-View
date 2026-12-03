@@ -34,8 +34,10 @@ const MAX_MANIFEST_PAGES: usize = 20;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CATALOG_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_CACHED_REMOTE_IMAGES: usize = 40;
 const PREFETCH_CONCURRENCY: usize = 4;
-const PREFETCH_AHEAD: usize = 6;
+// Keep the active image plus 38 images ahead and one behind in the disk cache.
+const PREFETCH_AHEAD: usize = MAX_CACHED_REMOTE_IMAGES - 2;
 const WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: u32 = 133;
 const WINHTTP_PROTOCOL_FLAG_HTTP2: u32 = 0x1;
 
@@ -65,6 +67,71 @@ struct RemoteCache {
 }
 
 impl RemoteCache {
+    fn image_count(&self) -> usize {
+        self.files
+            .iter()
+            .map(|(index, _, _)| *index)
+            .collect::<HashSet<_>>()
+            .len()
+    }
+
+    fn touch(&mut self, index: usize) {
+        let mut touched = VecDeque::new();
+        let mut untouched = VecDeque::with_capacity(self.files.len());
+        while let Some(entry) = self.files.pop_front() {
+            if entry.0 == index {
+                touched.push_back(entry);
+            } else {
+                untouched.push_back(entry);
+            }
+        }
+        untouched.append(&mut touched);
+        self.files = untouched;
+    }
+
+    fn evict_image(&mut self, index: usize) -> bool {
+        let mut retained = VecDeque::with_capacity(self.files.len());
+        let mut removed_any = false;
+        while let Some((cached_index, path, size)) = self.files.pop_front() {
+            if cached_index != index {
+                retained.push_back((cached_index, path, size));
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    self.bytes = self.bytes.saturating_sub(size);
+                    removed_any = true;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    self.bytes = self.bytes.saturating_sub(size);
+                    removed_any = true;
+                }
+                Err(_) => retained.push_back((cached_index, path, size)),
+            }
+        }
+        self.files = retained;
+        removed_any
+    }
+
+    fn evict_oldest_image(&mut self, active: usize, incoming: usize) -> bool {
+        let attempts = self.image_count();
+        for _ in 0..attempts {
+            let Some(index) = self
+                .files
+                .iter()
+                .map(|(index, _, _)| *index)
+                .find(|index| *index != active && *index != incoming)
+            else {
+                return false;
+            };
+            if self.evict_image(index) {
+                return true;
+            }
+            self.touch(index);
+        }
+        false
+    }
+
     fn write(
         &mut self,
         index: usize,
@@ -73,37 +140,37 @@ impl RemoteCache {
         body: &[u8],
     ) -> Result<(), String> {
         let incoming = body.len() as u64;
-        if self.bytes + incoming > MAX_CATALOG_CACHE_BYTES {
-            self.files.retain(|(cached_index, cached_path, size)| {
-                if self.bytes + incoming <= MAX_CATALOG_CACHE_BYTES
-                    || *cached_index == index
-                    || *cached_index == active
-                {
-                    return true;
-                }
-                match fs::remove_file(cached_path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => return true,
-                }
-                self.bytes -= *size;
-                false
-            });
+        if incoming > MAX_CATALOG_CACHE_BYTES {
+            return Err("La imagen supera el límite de 512 MiB de la caché remota.".into());
         }
-        if self.bytes + incoming > MAX_CATALOG_CACHE_BYTES {
-            return Err("La caché de este catálogo alcanzó el límite de 512 MiB.".into());
-        }
-        write_cache(path, body)?;
         if let Some(position) = self
             .files
             .iter()
             .position(|(_, existing, _)| existing == path)
             && let Some((_, _, size)) = self.files.remove(position)
         {
-            self.bytes -= size;
+            self.bytes = self.bytes.saturating_sub(size);
         }
+        if !self
+            .files
+            .iter()
+            .any(|(cached_index, _, _)| *cached_index == index)
+        {
+            while self.image_count() >= MAX_CACHED_REMOTE_IMAGES {
+                if !self.evict_oldest_image(active, index) {
+                    return Err("La caché remota alcanzó el límite de 40 imágenes.".into());
+                }
+            }
+        }
+        while self.bytes + incoming > MAX_CATALOG_CACHE_BYTES {
+            if !self.evict_oldest_image(active, index) {
+                return Err("La caché de este catálogo alcanzó el límite de 512 MiB.".into());
+            }
+        }
+        write_cache(path, body)?;
         self.files.push_back((index, path.to_path_buf(), incoming));
         self.bytes += incoming;
+        self.touch(index);
         Ok(())
     }
 }
@@ -228,6 +295,11 @@ impl RemoteCatalog {
             return Err("La previsualización no está disponible.".into());
         };
         if cache_path.is_file() {
+            self.runtime
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .touch(index);
             return Ok(());
         }
 
@@ -343,6 +415,27 @@ impl RemoteCatalog {
         let back = (center as isize - step).rem_euclid(count as isize) as usize;
         if back != center && !candidates.contains(&back) {
             candidates.push(back);
+        }
+
+        {
+            let mut cache = self
+                .runtime
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for idx in std::iter::once(center).chain(candidates.iter().copied()) {
+                let Some(entry) = self.entries.get(idx) else {
+                    continue;
+                };
+                if entry.cache_path.is_file()
+                    || entry
+                        .preview_cache_path
+                        .as_ref()
+                        .is_some_and(|path| path.is_file())
+                {
+                    cache.touch(idx);
+                }
+            }
         }
 
         let to_fetch: Vec<(usize, bool)> = {
