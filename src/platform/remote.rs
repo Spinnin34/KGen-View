@@ -385,6 +385,8 @@ fn get(
                     .into()
             }
             404 => "El enlace no existe en el servidor.".into(),
+            503 => "La API de KGen no está configurada. Comprueba que KGEN_READ_API_KEY tenga la misma clave en Astro y en el servicio Java, y reinicia ambos servicios.".into(),
+            500 => "La API de imágenes devolvió un error interno. Comprueba los registros del servicio Java.".into(),
             _ => format!("El servidor respondió con HTTP {status_code}."),
         });
     }

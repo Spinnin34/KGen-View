@@ -16,6 +16,7 @@ use crate::i18n::Language;
 const KEY: &str = "Software\\KGenView";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VIEWER_STARTUP: &str = "KGenView";
+const DEFAULT_IMAGE_API_URL: &str = "https://work.karmancos.space/api/v1/kgen/catalogs/";
 pub const VIEWER_STARTUP_ARGUMENT: &str = "--startup-viewer";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -130,7 +131,7 @@ impl Default for Settings {
             slideshow_ms: 3000,
             auto_advance_ms: 1000,
             confirm_delete: true,
-            image_api_url: String::new(),
+            image_api_url: DEFAULT_IMAGE_API_URL.to_owned(),
             image_api_key: String::new(),
             video_volume: 100,
             video_muted: false,
@@ -165,7 +166,7 @@ impl Settings {
             .unwrap_or(100);
         let image_api_url = read_string("ImageApiUrl")
             .filter(|value| value.len() <= 4096)
-            .unwrap_or_default();
+            .unwrap_or_else(|| DEFAULT_IMAGE_API_URL.to_owned());
         let image_api_key = read_string("ImageApiKey")
             .filter(|value| {
                 value.len() <= 256 && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
