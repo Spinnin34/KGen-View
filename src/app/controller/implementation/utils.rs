@@ -120,25 +120,36 @@ pub(super) fn command_line_paths() -> Vec<PathBuf> {
 }
 
 pub(super) fn command_line_remote_url() -> Option<String> {
-    std::env::args_os().skip(1).find_map(|argument| {
-        let argument = argument.to_str()?;
-        let (scheme, remainder) = argument.split_once("://")?;
-        if !scheme.eq_ignore_ascii_case("kgen-view") {
-            return None;
-        }
-        let query = remainder.strip_prefix("open?")?;
-        let encoded_url = query
-            .split('&')
-            .find_map(|parameter| parameter.strip_prefix("url="))?;
-        if encoded_url.len() > 48_000 {
-            return None;
-        }
-        let url = decode_query_component(encoded_url)?;
-        if url.len() > 16_384 || crate::platform::remote::validate_https_url(&url).is_err() {
-            return None;
-        }
-        Some(url)
-    })
+    std::env::args_os()
+        .skip(1)
+        .find_map(|argument| parse_kgen_view_url(argument.to_str()?))
+}
+
+fn parse_kgen_view_url(argument: &str) -> Option<String> {
+    let (scheme, remainder) = argument.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("kgen-view") {
+        return None;
+    }
+    let (action, query) = remainder.split_once('?')?;
+    if !action
+        .strip_suffix('/')
+        .unwrap_or(action)
+        .eq_ignore_ascii_case("open")
+    {
+        return None;
+    }
+    let query = query.split('#').next()?;
+    let encoded_url = query
+        .split('&')
+        .find_map(|parameter| parameter.strip_prefix("url="))?;
+    if encoded_url.len() > 48_000 {
+        return None;
+    }
+    let url = decode_query_component(encoded_url)?;
+    if url.len() > 16_384 || crate::platform::remote::validate_https_url(&url).is_err() {
+        return None;
+    }
+    Some(url)
 }
 
 fn decode_query_component(value: &str) -> Option<String> {
@@ -470,5 +481,18 @@ mod tests {
         );
         assert!(file_url_to_path("https://example.com/Comic.zip").is_none());
         assert!(file_url_to_path("file:///C:/Comic%XZ.zip").is_none());
+    }
+
+    #[test]
+    fn kgen_view_protocol_accepts_both_query_forms() {
+        let target = "https://work.karmancos.space/api/v1/kgen/catalogs/Test%20Set";
+        let encoded =
+            "https%3A%2F%2Fwork.karmancos.space%2Fapi%2Fv1%2Fkgen%2Fcatalogs%2FTest%2520Set";
+        for action in ["open", "open/", "OPEN/"] {
+            let link = format!("kgen-view://{action}?url={encoded}#launcher");
+            assert_eq!(parse_kgen_view_url(&link).as_deref(), Some(target));
+        }
+        assert!(parse_kgen_view_url(&format!("kgen-view://open/album?url={encoded}")).is_none());
+        assert!(parse_kgen_view_url("kgen-view://open?url=http%3A%2F%2Fexample.com").is_none());
     }
 }
