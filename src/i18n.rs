@@ -77,6 +77,28 @@ pub enum Text {
     SaveChanges,
     ConfirmDelete,
     Error,
+    ToolbarOpen,
+    ToolbarSaveAs,
+    ToolbarPrevious,
+    ToolbarNext,
+    ToolbarInformation,
+    ToolbarCopy,
+    ToolbarOpenRemote,
+    ToolbarRotateLeft,
+    ToolbarRotateRight,
+    ToolbarFullscreen,
+    RemoteWait,
+    RemoteNeedUrl,
+    RemoteReading,
+    RemoteDownloading,
+    RemoteDownloadingPreview,
+    RemotePreviewBeforeEdit,
+    RemoteCatalogEmpty,
+    RemoteManifestFailed,
+    RemotePreviewUnavailable,
+    RemoteStartFailed,
+    RemoteDownloadStartFailed,
+    ConvertingCopy,
 }
 
 pub fn tr(lang: Language, key: Text) -> &'static str {
@@ -137,6 +159,36 @@ pub fn tr(lang: Language, key: Text) -> &'static str {
         }
         (Language::Spanish, ConfirmDelete) => "¿Enviar esta imagen a la Papelera?",
         (Language::Spanish, Error) => "Error",
+        (Language::Spanish, ToolbarOpen) => "Abrir",
+        (Language::Spanish, ToolbarSaveAs) => "Guardar como",
+        (Language::Spanish, ToolbarPrevious) => "Anterior",
+        (Language::Spanish, ToolbarNext) => "Siguiente",
+        (Language::Spanish, ToolbarInformation) => "Información",
+        (Language::Spanish, ToolbarCopy) => "Copiar imagen",
+        (Language::Spanish, ToolbarOpenRemote) => "Abrir enlace remoto",
+        (Language::Spanish, ToolbarRotateLeft) => "Girar a la izquierda",
+        (Language::Spanish, ToolbarRotateRight) => "Girar a la derecha",
+        (Language::Spanish, ToolbarFullscreen) => "Pantalla completa",
+        (Language::Spanish, RemoteWait) => "Espera a que termine la solicitud de imágenes.",
+        (Language::Spanish, RemoteNeedUrl) => {
+            "Copia un enlace HTTPS de imagen o catálogo y vuelve a pulsar Abrir enlace. También puedes configurar un enlace API desde Información de imagen."
+        }
+        (Language::Spanish, RemoteReading) => "Leyendo el catálogo remoto…",
+        (Language::Spanish, RemoteDownloading) => "Descargando imagen remota…",
+        (Language::Spanish, RemoteDownloadingPreview) => "Descargando previsualización remota…",
+        (Language::Spanish, RemotePreviewBeforeEdit) => {
+            "Cargando la imagen original antes de editar…"
+        }
+        (Language::Spanish, RemoteCatalogEmpty) => {
+            "El catálogo remoto no contiene imágenes compatibles."
+        }
+        (Language::Spanish, RemoteManifestFailed) => {
+            "No se pudieron cargar más imágenes del catálogo remoto."
+        }
+        (Language::Spanish, RemotePreviewUnavailable) => "La previsualización no está disponible.",
+        (Language::Spanish, RemoteStartFailed) => "No se pudo iniciar la lectura remota",
+        (Language::Spanish, RemoteDownloadStartFailed) => "No se pudo iniciar la descarga",
+        (Language::Spanish, ConvertingCopy) => "Convirtiendo una copia en segundo plano…",
 
         (Language::English, AppTitle) => "KGen View",
         (Language::English, File) => "File",
@@ -193,5 +245,35 @@ pub fn tr(lang: Language, key: Text) -> &'static str {
         }
         (Language::English, ConfirmDelete) => "Move this image to the Recycle Bin?",
         (Language::English, Error) => "Error",
+        (Language::English, ToolbarOpen) => "Open",
+        (Language::English, ToolbarSaveAs) => "Save as",
+        (Language::English, ToolbarPrevious) => "Previous",
+        (Language::English, ToolbarNext) => "Next",
+        (Language::English, ToolbarInformation) => "Information",
+        (Language::English, ToolbarCopy) => "Copy image",
+        (Language::English, ToolbarOpenRemote) => "Open remote link",
+        (Language::English, ToolbarRotateLeft) => "Rotate left",
+        (Language::English, ToolbarRotateRight) => "Rotate right",
+        (Language::English, ToolbarFullscreen) => "Fullscreen",
+        (Language::English, RemoteWait) => "Wait for the current image request to finish.",
+        (Language::English, RemoteNeedUrl) => {
+            "Copy an HTTPS image or catalog link and choose Open link again. You can also configure an API link in Image information."
+        }
+        (Language::English, RemoteReading) => "Reading remote catalog…",
+        (Language::English, RemoteDownloading) => "Downloading remote image…",
+        (Language::English, RemoteDownloadingPreview) => "Downloading remote preview…",
+        (Language::English, RemotePreviewBeforeEdit) => {
+            "Loading the original image before editing…"
+        }
+        (Language::English, RemoteCatalogEmpty) => {
+            "The remote catalog contains no supported images."
+        }
+        (Language::English, RemoteManifestFailed) => {
+            "Could not load more images from the remote catalog."
+        }
+        (Language::English, RemotePreviewUnavailable) => "The preview is unavailable.",
+        (Language::English, RemoteStartFailed) => "Could not start the remote request",
+        (Language::English, RemoteDownloadStartFailed) => "Could not start the download",
+        (Language::English, ConvertingCopy) => "Converting a copy in the background…",
     }
 }

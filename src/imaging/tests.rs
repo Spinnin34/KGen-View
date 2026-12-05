@@ -390,6 +390,7 @@ fn wic_round_trip_png() {
         is_preview: false,
         rendered_region: (0, 0, 2, 1),
         source_frame_count: 1,
+        gif_repeat: None,
         source_lease: None,
         source: None,
         edits: EditHistory::default(),

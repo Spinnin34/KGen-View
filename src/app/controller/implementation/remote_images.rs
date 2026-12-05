@@ -3,7 +3,7 @@ use super::*;
 impl AppState {
     pub(super) fn open_remote_link(&mut self) {
         if self.remote_opening || self.remote_download_busy {
-            self.update_status(Some("Espera a que termine la solicitud de imágenes."));
+            self.update_status(Some(tr(self.lang(), Text::RemoteWait)));
             return;
         }
         let pasted = read_text(self.hwnd).unwrap_or_default();
@@ -14,19 +14,18 @@ impl AppState {
             self.settings.image_api_url.trim()
         };
         if url.is_empty() {
-            self.show_error(
-                "Copia un enlace HTTPS de imagen o catálogo y vuelve a pulsar Abrir enlace. También puedes configurar un enlace API desde Información de imagen.",
-            );
+            self.show_error(tr(self.lang(), Text::RemoteNeedUrl));
             return;
         }
         if let Err(error) = remote::validate_https_url(url) {
-            self.show_error(&error);
+            self.show_error(&remote::localize_error(self.lang(), &error));
             return;
         }
         self.request_leave(PendingAction::Remote(url.to_owned()));
     }
 
     pub(super) fn begin_remote_open(&mut self, url: String) {
+        self.cancel_remote_open_request();
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_REMOTE_ORIGINAL);
         }
@@ -44,7 +43,9 @@ impl AppState {
         self.deferred_load_error = None;
         self.remote_opening = true;
         self.remote_download_busy = false;
-        self.update_status(Some("Leyendo el catálogo remoto…"));
+        self.update_status(Some(tr(self.lang(), Text::RemoteReading)));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.remote_open_cancel = Some(cancelled.clone());
 
         let credential_url = self.settings.image_api_url.clone();
         let api_key = self.settings.image_api_key.clone();
@@ -54,10 +55,17 @@ impl AppState {
         let target = self.hwnd.0 as usize;
         let alive = self.alive.clone();
         let result_mailbox = self.remote_result.clone();
+        let worker_cancelled = cancelled.clone();
         let spawn = thread::Builder::new()
             .name("kgen-remote-catalog".into())
             .spawn(move || {
-                let result = remote::resolve(&url, &credential_url, &api_key, &cache_dir);
+                let result = remote::resolve(
+                    &url,
+                    &credential_url,
+                    &api_key,
+                    &cache_dir,
+                    &worker_cancelled,
+                );
                 if !alive.load(Ordering::Acquire) {
                     return;
                 }
@@ -76,10 +84,20 @@ impl AppState {
                 }
             });
         if let Err(error) = spawn {
+            self.remote_open_cancel = None;
             self.remote_opening = false;
             self.update_status(None);
             self.present_startup_window();
-            self.show_error(&format!("No se pudo iniciar la lectura remota: {error}"));
+            self.show_error(&format!(
+                "{}: {error}",
+                tr(self.lang(), Text::RemoteStartFailed)
+            ));
+        }
+    }
+
+    pub(super) fn cancel_remote_open_request(&mut self) {
+        if let Some(cancelled) = self.remote_open_cancel.take() {
+            cancelled.store(true, Ordering::Release);
         }
     }
 
@@ -109,8 +127,9 @@ impl AppState {
         let result_mailbox = self.remote_result.clone();
         let alive = self.alive.clone();
         let target = self.hwnd.0 as usize;
+        let preview_unavailable = tr(self.lang(), Text::RemotePreviewUnavailable).to_owned();
         self.remote_download_busy = true;
-        self.update_status(Some("Descargando imagen remota…"));
+        self.update_status(Some(tr(self.lang(), Text::RemoteDownloading)));
         let spawn = thread::Builder::new()
             .name("kgen-remote-image".into())
             .spawn(move || {
@@ -118,7 +137,7 @@ impl AppState {
                     catalog.load_preview(index).and_then(|loaded| {
                         loaded
                             .then_some(())
-                            .ok_or_else(|| "La previsualización no está disponible.".to_string())
+                            .ok_or_else(|| preview_unavailable.clone())
                     })
                 } else {
                     catalog.load_image(index)
@@ -153,7 +172,10 @@ impl AppState {
                 self.pending_remote_command = None;
             }
             self.update_status(None);
-            self.show_error(&format!("No se pudo iniciar la descarga: {error}"));
+            self.show_error(&format!(
+                "{}: {error}",
+                tr(self.lang(), Text::RemoteDownloadStartFailed)
+            ));
         }
     }
 
@@ -204,15 +226,70 @@ impl AppState {
         {
             return;
         }
+        let replaces_document = match &payload.event {
+            remote::RemoteEvent::Catalog(Ok(catalog)) => !catalog.entries.is_empty(),
+            remote::RemoteEvent::ImageReady { result: Ok(()), .. } => true,
+            _ => false,
+        };
+        if replaces_document
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.dirty || document.metadata_dirty)
+        {
+            self.pending_remote_result = Some(payload);
+            self.request_leave(PendingAction::AcceptRemoteResult);
+            return;
+        }
+        self.apply_remote(payload);
+    }
+
+    pub(super) fn apply_pending_remote_result(&mut self) {
+        let Some(payload) = self.pending_remote_result.take() else {
+            return;
+        };
+        let is_manifest_extension =
+            matches!(&payload.event, remote::RemoteEvent::CatalogExtended(_));
+        if (is_manifest_extension && payload.generation != self.remote_catalog_generation)
+            || (!is_manifest_extension && payload.generation != self.generation)
+        {
+            self.discard_remote_event(payload.event);
+            return;
+        }
+        self.apply_remote(payload);
+    }
+
+    pub(super) fn discard_pending_remote_result(&mut self) {
+        if let Some(payload) = self.pending_remote_result.take() {
+            self.discard_remote_event(payload.event);
+        }
+        self.remote_opening = false;
+        self.remote_download_busy = false;
+        self.update_status(None);
+    }
+
+    fn discard_remote_event(&mut self, event: remote::RemoteEvent) {
+        match event {
+            remote::RemoteEvent::Catalog(Ok(catalog)) => catalog.cancel(),
+            remote::RemoteEvent::Catalog(_) => {}
+            remote::RemoteEvent::ImageReady { .. } => {}
+            remote::RemoteEvent::CatalogExtended(_) => {}
+        }
+        self.remote_opening = false;
+        self.remote_download_busy = false;
+    }
+
+    fn apply_remote(&mut self, payload: RemotePayload) {
         match payload.event {
             remote::RemoteEvent::Catalog(result) => {
+                self.remote_open_cancel = None;
                 self.remote_opening = false;
                 match result {
                     Ok(mut catalog) => {
                         if catalog.entries.is_empty() {
                             self.update_status(None);
                             self.present_startup_window();
-                            self.show_error("El catálogo remoto no contiene imágenes compatibles.");
+                            self.show_error(tr(self.lang(), Text::RemoteCatalogEmpty));
                             return;
                         }
                         catalog.active_index = 0;
@@ -234,7 +311,7 @@ impl AppState {
                     Err(error) => {
                         self.update_status(None);
                         self.present_startup_window();
-                        self.show_error(&error);
+                        self.show_error(&remote::localize_error(self.lang(), &error));
                     }
                 }
             }
@@ -265,9 +342,7 @@ impl AppState {
                         catalog.total_count = catalog.entries.len();
                     }
                     self.update_title();
-                    self.update_status(Some(
-                        "No se pudieron cargar más imágenes del catálogo remoto.",
-                    ));
+                    self.update_status(Some(tr(self.lang(), Text::RemoteManifestFailed)));
                 }
             },
             remote::RemoteEvent::ImageReady {
@@ -307,7 +382,7 @@ impl AppState {
                         self.failed_paths.insert(path);
                         self.update_status(None);
                         self.present_startup_window();
-                        self.show_error(&error);
+                        self.show_error(&remote::localize_error(self.lang(), &error));
                     }
                 }
             }

@@ -133,7 +133,10 @@ impl AppState {
             return Err("Another file operation is already in progress.".into());
         }
         self.file_busy = true;
-        self.update_status(Some("Convirtiendo una copia en segundo plano…"));
+        self.update_status(Some(crate::i18n::tr(
+            self.lang(),
+            crate::i18n::Text::ConvertingCopy,
+        )));
         Ok(())
     }
 
@@ -173,7 +176,7 @@ impl AppState {
                 if !path.is_file() {
                     return Err("Image file does not exist or is not a regular file.".into());
                 }
-                self.start_load(path);
+                self.request_leave(PendingAction::Load(path));
                 return Ok(json!({"accepted":true,"message":"Image load started."}));
             }
             "next_image" => cmd::NEXT,
@@ -210,7 +213,7 @@ impl AppState {
             "frame": document.map(|_| self.requested_page + 1),
             "frame_count": document.map(|doc| doc.frame_count()),
             "zoom": self.zoom,
-            "dirty": document.is_some_and(|doc| doc.dirty),
+            "dirty": document.is_some_and(|doc| doc.dirty || doc.metadata_dirty),
             "loading": self.load_started.is_some(),
             "fullscreen": self.fullscreen,
             "slideshow": self.slideshow,

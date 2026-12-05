@@ -1,6 +1,6 @@
 //! Sequential GIF composition. Memory depends on canvas size, not frame count.
 use super::*;
-use gif::{ColorOutput, DecodeOptions, DisposalMethod};
+use gif::{ColorOutput, DecodeOptions, DisposalMethod, Repeat};
 use std::{cell::RefCell, collections::VecDeque, time::SystemTime};
 
 thread_local! { static SESSION: RefCell<Option<GifSession>> = const { RefCell::new(None) }; }
@@ -22,6 +22,7 @@ struct GifSession {
     previous_rect: (u32, u32, u32, u32),
     next: usize,
     count: usize,
+    repeat: Option<u16>,
     width: u32,
     height: u32,
     _scratch: crate::resources::Reservation,
@@ -57,6 +58,11 @@ impl GifSession {
         let decoder = options
             .read_info(fs::File::open(path)?)
             .map_err(|e| ImageError(e.to_string()))?;
+        let repeat = match decoder.repeat() {
+            Repeat::Infinite => Some(0),
+            Repeat::Finite(0) => None,
+            Repeat::Finite(count) => Some(count),
+        };
         let (width, height) = (u32::from(decoder.width()), u32::from(decoder.height()));
         validate_dimensions(width, height)?;
         let canvas = PixelBuffer::zeroed(width as usize * height as usize * 4)?;
@@ -73,6 +79,7 @@ impl GifSession {
             previous_rect: (0, 0, 0, 0),
             next: 0,
             count,
+            repeat,
             width,
             height,
             _scratch: scratch,
@@ -184,16 +191,12 @@ pub(super) fn decode_gif(
                 .find(|(page, _)| *page == request.page.min(session.count - 1))
         {
             let original = (session.width, session.height);
+            let repeat = session.repeat;
             let frame = render_raster_view(frame, original, request, cancel)?;
-            return Ok(raster_document(
-                path,
-                frame,
-                original,
-                session.count,
-                *page,
-                "GIF",
-                request,
-            ));
+            let mut document =
+                raster_document(path, frame, original, session.count, *page, "GIF", request);
+            document.gif_repeat = repeat;
+            return Ok(document);
         }
         let reset = slot.as_ref().is_none_or(|session| {
             session.path != path
@@ -208,6 +211,7 @@ pub(super) fn decode_gif(
         let session = slot.as_mut().expect("GIF session");
         let page = request.page.min(session.count - 1);
         let count = session.count;
+        let repeat = session.repeat;
         let original = (session.width, session.height);
         let frame = match session.read(page, cancel) {
             Ok(frame) => frame,
@@ -217,8 +221,8 @@ pub(super) fn decode_gif(
             }
         };
         let frame = render_raster_view(&frame, original, request, cancel)?;
-        Ok(raster_document(
-            path, frame, original, count, page, "GIF", request,
-        ))
+        let mut document = raster_document(path, frame, original, count, page, "GIF", request);
+        document.gif_repeat = repeat;
+        Ok(document)
     })
 }

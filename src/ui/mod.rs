@@ -179,13 +179,10 @@ impl Chrome {
 
     pub fn label_for_hover(&self, language: crate::i18n::Language) -> Option<&'static str> {
         let command = self.toolbar.hovered?;
-        if command == crate::commands::UPDATE {
-            return Some(crate::i18n::tr(language, crate::i18n::Text::DownloadUpdate));
-        }
         toolbar_items()
             .iter()
             .find(|item| item.command == command)
-            .map(|item| item.label)
+            .map(|item| crate::i18n::tr(language, item.text))
     }
 
     pub fn accent_brush(&self) -> Option<&ID2D1SolidColorBrush> {

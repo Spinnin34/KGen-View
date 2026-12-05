@@ -29,8 +29,11 @@ use windows::{
     core::PCWSTR,
 };
 
-use crate::imaging::{DecodeRequest, ImageDocument};
 use crate::platform::text::wide;
+use crate::{
+    i18n::Language,
+    imaging::{DecodeRequest, ImageDocument},
+};
 
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
@@ -47,6 +50,102 @@ const PREFETCH_CONCURRENCY: usize = 4;
 const PREFETCH_AHEAD: usize = MAX_CACHED_REMOTE_IMAGES - 2;
 const WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: u32 = 133;
 const WINHTTP_PROTOCOL_FLAG_HTTP2: u32 = 0x1;
+
+pub fn localize_error(language: Language, message: &str) -> String {
+    if language == Language::Spanish {
+        return message.to_owned();
+    }
+    for (spanish, english) in [
+        (
+            "La imagen ya no está en el catálogo remoto.",
+            "The image is no longer in the remote catalog.",
+        ),
+        (
+            "La previsualización no está disponible.",
+            "The preview is unavailable.",
+        ),
+        (
+            "La descarga remota se canceló.",
+            "The remote download was canceled.",
+        ),
+        (
+            "El servidor no devolvió una imagen válida.",
+            "The server did not return a valid image.",
+        ),
+        (
+            "La respuesta de la API no contiene imágenes válidas.",
+            "The API response contains no valid images.",
+        ),
+        (
+            "La respuesta de la API no es un catálogo válido.",
+            "The API response is not a valid catalog.",
+        ),
+        (
+            "El enlace no devolvió una imagen ni un catálogo JSON válido.",
+            "The link did not return an image or a valid JSON catalog.",
+        ),
+        (
+            "La lectura del catálogo remoto se canceló.",
+            "Reading the remote catalog was canceled.",
+        ),
+        (
+            "La lectura del catálogo superó el límite de dos minutos.",
+            "Reading the catalog exceeded the two-minute limit.",
+        ),
+        (
+            "No se pudo iniciar una conexión segura con el servidor.",
+            "Could not start a secure connection to the server.",
+        ),
+        (
+            "No se pudo conectar con el servidor de imágenes.",
+            "Could not connect to the image server.",
+        ),
+        (
+            "La solicitud superó el tiempo máximo permitido.",
+            "The request exceeded its time limit.",
+        ),
+        (
+            "El servidor no completó la respuesta:",
+            "The server did not complete the response:",
+        ),
+        (
+            "No se pudo enviar la solicitud al servidor:",
+            "Could not send the request to the server:",
+        ),
+        (
+            "No se pudo leer la respuesta del servidor:",
+            "Could not read the server response:",
+        ),
+        (
+            "La descarga desde el servidor falló:",
+            "The download from the server failed:",
+        ),
+        (
+            "El servidor respondió con HTTP ",
+            "The server returned HTTP ",
+        ),
+        (
+            "El servidor remoto no es válido.",
+            "The remote server is invalid.",
+        ),
+        (
+            "El enlace remoto contiene caracteres no válidos.",
+            "The remote link contains invalid characters.",
+        ),
+        (
+            "El enlace remoto no contiene un servidor válido.",
+            "The remote link does not contain a valid server.",
+        ),
+    ] {
+        if message == spanish {
+            return english.to_owned();
+        }
+        if let Some(detail) = message.strip_prefix(spanish) {
+            return format!("{english}{detail}");
+        }
+    }
+    message.to_owned()
+}
 
 #[derive(Clone)]
 pub struct RemoteEntry {
@@ -523,7 +622,11 @@ impl RemoteCatalog {
                 MAX_IMAGE_BYTES
             },
             Instant::now() + REQUEST_TIMEOUT,
+            &self.runtime.cancelled,
         )?;
+        if self.runtime.cancelled.load(Ordering::Acquire) {
+            return Err("La descarga remota se canceló.".into());
+        }
         crate::diagnostics::elapsed(
             if preview {
                 "remote_preview_download"
@@ -534,6 +637,9 @@ impl RemoteCatalog {
         );
         if !is_image_type(&response.content_type) && image::guess_format(&response.body).is_err() {
             return Err("El servidor no devolvió una imagen válida.".into());
+        }
+        if self.runtime.cancelled.load(Ordering::Acquire) {
+            return Err("La descarga remota se canceló.".into());
         }
         self.runtime
             .cache
@@ -763,7 +869,11 @@ pub fn resolve(
     credential_url: &str,
     api_key: &str,
     cache_dir: &Path,
+    cancelled: &AtomicBool,
 ) -> Result<RemoteCatalog, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("La lectura del catálogo remoto se canceló.".into());
+    }
     validate_https_url(url)?;
     fs::create_dir_all(cache_dir)
         .map_err(|error| format!("No se pudo preparar la caché remota: {error}"))?;
@@ -781,9 +891,16 @@ pub fn resolve(
         key_for(&first_url, &credential_url, &api_key),
         MAX_IMAGE_BYTES,
         Instant::now() + REQUEST_TIMEOUT,
+        cancelled,
     )?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err("La lectura del catálogo remoto se canceló.".into());
+    }
     crate::diagnostics::elapsed("remote_initial_response", response_started.elapsed());
     if is_image_type(&response.content_type) || image::guess_format(&response.body).is_ok() {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("La lectura del catálogo remoto se canceló.".into());
+        }
         let name = filename_from_url(url);
         let entry = RemoteEntry {
             name,
@@ -861,7 +978,11 @@ impl RemoteCatalog {
                 key_for(&request_url, &self.credential_url, &self.api_key),
                 MAX_MANIFEST_BYTES,
                 deadline,
+                &self.runtime.cancelled,
             )?;
+            if self.runtime.cancelled.load(Ordering::Acquire) {
+                return Err("La lectura del catálogo remoto se canceló.".into());
+            }
             crate::diagnostics::elapsed("remote_manifest_page", response_started.elapsed());
             let json: Value = serde_json::from_slice(&response.body)
                 .map_err(|_| "La página remota no contiene un JSON válido.".to_string())?;
@@ -1051,18 +1172,28 @@ fn get(
     api_key: Option<&str>,
     max_bytes: u64,
     deadline: Instant,
+    cancelled: &AtomicBool,
 ) -> Result<HttpResponse, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("La descarga remota se canceló.".into());
+    }
     if Instant::now() >= deadline {
         return Err("La solicitud superó el tiempo máximo permitido.".into());
     }
     let (host, port, path) = parse_https_url(url)?;
     let pool = WinHttpPool::shared()?;
-    match get_with_connection(pool, &host, port, &path, url, api_key, max_bytes, deadline) {
+    match get_with_connection(
+        pool, &host, port, &path, url, api_key, max_bytes, deadline, cancelled,
+    ) {
         Ok(response) => Ok(response),
-        Err((_error, Some(conn))) if Instant::now() < deadline => {
+        Err((_error, Some(conn)))
+            if Instant::now() < deadline && !cancelled.load(Ordering::Acquire) =>
+        {
             pool.evict(&host, port, &conn);
-            get_with_connection(pool, &host, port, &path, url, api_key, max_bytes, deadline)
-                .map_err(|(retry_error, _)| retry_error)
+            get_with_connection(
+                pool, &host, port, &path, url, api_key, max_bytes, deadline, cancelled,
+            )
+            .map_err(|(retry_error, _)| retry_error)
         }
         Err((error, None)) => Err(error),
         Err((error, _)) => Err(error),
@@ -1079,7 +1210,11 @@ fn get_with_connection(
     api_key: Option<&str>,
     max_bytes: u64,
     deadline: Instant,
+    cancelled: &AtomicBool,
 ) -> Result<HttpResponse, (String, Option<Arc<InternetHandle>>)> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(("La descarga remota se canceló.".into(), None));
+    }
     let request_deadline = (Instant::now() + REQUEST_TIMEOUT).min(deadline);
     let connection = pool.connection(host, port).map_err(|err| (err, None))?;
     let path_wide = wide(path);
@@ -1198,6 +1333,9 @@ fn get_with_connection(
     let mut body = Vec::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(("La descarga remota se canceló.".into(), None));
+        }
         if Instant::now() >= deadline {
             return Err((
                 "La solicitud superó el tiempo máximo permitido.".into(),
@@ -1219,6 +1357,9 @@ fn get_with_connection(
                 Some(connection.clone()),
             )
         })?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(("La descarga remota se canceló.".into(), None));
+        }
         if read == 0 {
             break;
         }

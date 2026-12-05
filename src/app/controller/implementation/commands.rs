@@ -47,7 +47,7 @@ impl AppState {
                     .as_ref()
                     .and_then(|catalog| catalog.original_path(index))
                 {
-                    self.update_status(Some("Cargando la imagen original antes de editar…"));
+                    self.update_status(Some(tr(self.lang(), Text::RemotePreviewBeforeEdit)));
                     self.start_remote_image_download(original, index, false);
                 }
                 return;

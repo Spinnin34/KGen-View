@@ -66,6 +66,7 @@ pub(super) struct DecodeTarget {
 
 struct PrefetchWork {
     generation: u64,
+    epoch: u64,
     targets: Vec<DecodeTarget>,
     hwnd: usize,
     language: Language,
@@ -76,6 +77,7 @@ pub(super) struct DecodeService {
     prefetch_pending: Arc<(Mutex<Option<PrefetchWork>>, Condvar)>,
     prefetch_ack: Arc<(Mutex<bool>, Condvar)>,
     current_generation: Arc<AtomicU64>,
+    prefetch_epoch: Arc<AtomicU64>,
     shutdown: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
     suspended: Arc<AtomicBool>,
@@ -99,6 +101,7 @@ impl DecodeService {
         let prefetch_pending = Arc::new((Mutex::new(None::<PrefetchWork>), Condvar::new()));
         let prefetch_ack = Arc::new((Mutex::new(false), Condvar::new()));
         let current_generation = Arc::new(AtomicU64::new(0));
+        let prefetch_epoch = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
         let worker_pending = pending.clone();
         let worker_generation = current_generation.clone();
@@ -225,6 +228,7 @@ impl DecodeService {
         let worker_prefetch_pending = prefetch_pending.clone();
         let worker_prefetch_ack = prefetch_ack.clone();
         let worker_generation = current_generation.clone();
+        let worker_prefetch_epoch = prefetch_epoch.clone();
         let worker_shutdown = shutdown.clone();
         let worker_prefetches = prefetches.clone();
         let worker_suspended = suspended.clone();
@@ -264,6 +268,7 @@ impl DecodeService {
                                 || worker_foreground.load(Ordering::Acquire)
                                 || worker_shutdown.load(Ordering::Acquire)
                                 || worker_generation.load(Ordering::Acquire) != request.generation
+                                || worker_prefetch_epoch.load(Ordering::Acquire) != request.epoch
                                 || pending_has_work(&worker_pending)
                                 || pending_has_work(&worker_prefetch_pending)
                         };
@@ -305,6 +310,7 @@ impl DecodeService {
                             request.hwnd,
                             PrefetchPayload {
                                 generation: request.generation,
+                                epoch: request.epoch,
                                 path,
                                 result: result.map(|mut document| {
                                     document.source_lease = lease
@@ -331,6 +337,7 @@ impl DecodeService {
             prefetch_pending,
             prefetch_ack,
             current_generation,
+            prefetch_epoch,
             shutdown,
             workers: vec![decode_worker, prefetch_worker],
             loads,
@@ -433,6 +440,7 @@ impl DecodeService {
         let mut slot = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         *slot = Some(PrefetchWork {
             generation,
+            epoch: self.prefetch_epoch.load(Ordering::Acquire),
             targets,
             hwnd: hwnd.0 as usize,
             language,
@@ -454,6 +462,19 @@ impl DecodeService {
         *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         wake.notify_one();
         wake_prefetch_ack(&self.prefetch_ack);
+    }
+
+    pub fn invalidate_prefetch(&self) {
+        self.prefetch_epoch.fetch_add(1, Ordering::AcqRel);
+        self.prefetches.take();
+        let (lock, wake) = &*self.prefetch_pending;
+        *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        wake.notify_one();
+        wake_prefetch_ack(&self.prefetch_ack);
+    }
+
+    pub fn prefetch_epoch(&self) -> u64 {
+        self.prefetch_epoch.load(Ordering::Acquire)
     }
 
     fn replace(&self, work: DecodeWork) {

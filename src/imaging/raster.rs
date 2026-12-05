@@ -28,6 +28,7 @@ pub(super) fn raster_document(
             || request.region.is_some(),
         rendered_region: layout.region,
         source_frame_count: count,
+        gif_repeat: None,
         source_lease: None,
         source: ImageSource::open(path).ok(),
         edits: EditHistory::from_operations(request.operations.clone()),

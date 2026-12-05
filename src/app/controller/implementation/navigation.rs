@@ -344,7 +344,10 @@ impl AppState {
         }
 
         let cached = self.cache.iter().any(|(cached, _)| cached == &path);
-        let has_unsaved_changes = self.document.as_ref().is_some_and(|doc| doc.dirty);
+        let has_unsaved_changes = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.dirty || doc.metadata_dirty);
         if cached || has_unsaved_changes {
             self.cancel_wheel_navigation();
             self.request_leave(PendingAction::Load(path));
@@ -395,6 +398,7 @@ impl AppState {
         match action {
             PendingAction::Load(path) => self.start_load(path),
             PendingAction::Remote(url) => self.begin_remote_open(url),
+            PendingAction::AcceptRemoteResult => self.apply_pending_remote_result(),
             PendingAction::Install(installer) => self.install_after_close(installer),
             PendingAction::Close => {
                 if !self.close_video() {
@@ -418,11 +422,16 @@ impl AppState {
     }
     pub(super) fn request_leave(&mut self, action: PendingAction) {
         self.cancel_wheel_navigation();
+        let is_remote_result = matches!(&action, PendingAction::AcceptRemoteResult);
         if self.file_busy {
             self.pending_action = Some(action);
             return;
         }
-        if !self.document.as_ref().is_some_and(|doc| doc.dirty) {
+        if !self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.dirty || doc.metadata_dirty)
+        {
             self.perform_action(action);
             return;
         }
@@ -440,9 +449,12 @@ impl AppState {
             6 => {
                 if self.save_as_dialog() {
                     self.pending_action = Some(action);
+                } else if is_remote_result {
+                    self.discard_pending_remote_result();
                 }
             }
             7 => self.perform_action(action),
+            _ if is_remote_result => self.discard_pending_remote_result(),
             _ => {}
         }
     }

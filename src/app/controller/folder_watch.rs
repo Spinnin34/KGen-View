@@ -238,12 +238,22 @@ impl FolderWatcher {
                 .expect("start directory watch worker"),
         );
     }
-    pub fn watch(&mut self, folder: Option<PathBuf>) {
+    pub fn watch(&mut self, folder: Option<PathBuf>) -> bool {
         if folder == self.folder {
-            return;
+            return false;
         }
         self.folder = folder.clone();
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(folder);
+        unsafe {
+            let _ = SetEvent(HANDLE(self.changed as *mut _));
+        }
+        true
+    }
+    pub fn retry(&mut self) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(folder));
         unsafe {
             let _ = SetEvent(HANDLE(self.changed as *mut _));
         }

@@ -50,6 +50,7 @@ impl AppState {
             self.pending_remote_command = None;
         }
         if !is_remote_entry {
+            self.cancel_remote_open_request();
             if let Some(catalog) = self.remote_catalog.take() {
                 catalog.cancel();
             }
@@ -176,17 +177,17 @@ impl AppState {
                 return;
             };
             if is_preview {
-                self.update_status(Some("Descargando previsualización remota…"));
+                self.update_status(Some(tr(self.lang(), Text::RemoteDownloadingPreview)));
                 self.start_remote_image_download(path, index, true);
             } else if let Some(preview_path) = preview_path {
                 if preview_path.is_file() {
                     self.start_load(preview_path);
                 } else {
-                    self.update_status(Some("Descargando previsualización remota…"));
+                    self.update_status(Some(tr(self.lang(), Text::RemoteDownloadingPreview)));
                     self.start_remote_image_download(preview_path, index, true);
                 }
             } else {
-                self.update_status(Some("Descargando imagen remota…"));
+                self.update_status(Some(tr(self.lang(), Text::RemoteDownloading)));
                 self.start_remote_image_download(path, index, false);
             }
             return;
@@ -319,12 +320,23 @@ impl AppState {
                 self.document = Some(document);
                 self.retain_active_archive_session();
                 self.refresh_restart_registration();
-                self.folder_watcher
-                    .watch(if self.active_archive.is_some() || is_remote_entry {
-                        None
-                    } else {
-                        path.parent().map(Path::to_path_buf)
+                let watched_folder = if self.active_archive.is_some() || is_remote_entry {
+                    None
+                } else {
+                    path.parent().map(Path::to_path_buf)
+                };
+                if self.folder_watcher.watch(watched_folder.clone()) {
+                    self.folder_watch_supported = watched_folder.is_none();
+                    self.folder_watch_retry_delay_ms = FOLDER_REFRESH_INTERVAL_MS;
+                    self.folder_watch_retry_at = watched_folder.as_ref().map(|_| {
+                        Instant::now() + Duration::from_millis(FOLDER_REFRESH_INTERVAL_MS as u64)
                     });
+                    if watched_folder.is_none() {
+                        unsafe {
+                            let _ = KillTimer(Some(self.hwnd), TIMER_FOLDER_REFRESH);
+                        }
+                    }
+                }
                 if self.folder_dirty && !is_archive_member && !is_remote_entry {
                     self.folder_dirty = false;
                     self.catalog_loader
@@ -508,6 +520,7 @@ impl AppState {
 
     pub(super) fn accept_prefetch(&mut self, payload: PrefetchPayload) {
         if payload.generation != self.generation
+            || payload.epoch != self.loader.prefetch_epoch()
             || self.cache.iter().any(|(path, _)| *path == payload.path)
         {
             return;

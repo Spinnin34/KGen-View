@@ -257,7 +257,12 @@ impl AppState {
                 self.request_leave(action);
             }
         } else {
-            self.pending_action = None;
+            if matches!(
+                self.pending_action.take(),
+                Some(PendingAction::AcceptRemoteResult)
+            ) {
+                self.discard_pending_remote_result();
+            }
         }
     }
 

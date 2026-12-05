@@ -1,6 +1,6 @@
 use windows::Win32::Foundation::POINT;
 
-use crate::commands;
+use crate::{commands, i18n::Text};
 
 use super::{icons::Icon, layout::ChromeLayout};
 
@@ -9,7 +9,7 @@ pub struct ToolbarItem {
     pub command: usize,
     pub group: u8,
     pub icon: Icon,
-    pub label: &'static str,
+    pub text: Text,
 }
 
 const ITEMS: [ToolbarItem; 11] = [
@@ -17,67 +17,67 @@ const ITEMS: [ToolbarItem; 11] = [
         command: commands::OPEN,
         group: 0,
         icon: Icon::Open,
-        label: "Abrir",
+        text: Text::ToolbarOpen,
     },
     ToolbarItem {
         command: commands::SAVE_AS,
         group: 0,
         icon: Icon::Save,
-        label: "Guardar como",
+        text: Text::ToolbarSaveAs,
     },
     ToolbarItem {
         command: commands::PREVIOUS,
         group: 1,
         icon: Icon::Previous,
-        label: "Anterior",
+        text: Text::ToolbarPrevious,
     },
     ToolbarItem {
         command: commands::NEXT,
         group: 1,
         icon: Icon::Next,
-        label: "Siguiente",
+        text: Text::ToolbarNext,
     },
     ToolbarItem {
         command: commands::INFO,
         group: 2,
         icon: Icon::Info,
-        label: "Información",
+        text: Text::ToolbarInformation,
     },
     ToolbarItem {
         command: commands::COPY,
         group: 2,
         icon: Icon::Copy,
-        label: "Copiar imagen",
+        text: Text::ToolbarCopy,
     },
     ToolbarItem {
         command: commands::COPY_URL,
         group: 2,
         icon: Icon::CopyUrl,
-        label: "Abrir enlace remoto",
+        text: Text::ToolbarOpenRemote,
     },
     ToolbarItem {
         command: commands::ROTATE_LEFT,
         group: 3,
         icon: Icon::RotateLeft,
-        label: "Girar a la izquierda",
+        text: Text::ToolbarRotateLeft,
     },
     ToolbarItem {
         command: commands::ROTATE_RIGHT,
         group: 3,
         icon: Icon::RotateRight,
-        label: "Girar a la derecha",
+        text: Text::ToolbarRotateRight,
     },
     ToolbarItem {
         command: commands::FULLSCREEN,
         group: 3,
         icon: Icon::Fullscreen,
-        label: "Pantalla completa",
+        text: Text::ToolbarFullscreen,
     },
     ToolbarItem {
         command: commands::UPDATE,
         group: 4,
         icon: Icon::Download,
-        label: "Descargar actualización",
+        text: Text::DownloadUpdate,
     },
 ];
 

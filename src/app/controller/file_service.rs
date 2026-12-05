@@ -151,7 +151,7 @@ impl FileService {
                             } => {
                                 let result = if initialized {
                                     document
-                                        .export_copy_as(&path, &format)
+                                        .export_copy_as_new(&path, &format)
                                         .map_err(|error| error.to_string())
                                 } else {
                                     Err("No se pudo inicializar Windows Imaging Component.".into())

@@ -471,8 +471,9 @@ pub(super) unsafe extern "system" fn window_proc(
                     .map(Path::to_path_buf)
             {
                 unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_FOLDER_REFRESH);
-                    if !event.supported {
+                    if event.supported {
+                        let _ = KillTimer(Some(hwnd), TIMER_FOLDER_REFRESH);
+                    } else {
                         let _ = SetTimer(
                             Some(hwnd),
                             TIMER_FOLDER_REFRESH,
@@ -481,6 +482,17 @@ pub(super) unsafe extern "system" fn window_proc(
                         );
                     }
                 }
+                state.folder_watch_supported = event.supported;
+                if event.supported {
+                    state.folder_watch_retry_delay_ms = FOLDER_REFRESH_INTERVAL_MS;
+                    state.folder_watch_retry_at = None;
+                } else if state.folder_watch_retry_at.is_none() {
+                    state.folder_watch_retry_delay_ms = FOLDER_REFRESH_INTERVAL_MS;
+                    state.folder_watch_retry_at = Some(
+                        Instant::now() + Duration::from_millis(FOLDER_REFRESH_INTERVAL_MS as u64),
+                    );
+                }
+                state.loader.invalidate_prefetch();
                 state.cache.clear();
                 state.cache_bytes = 0;
                 if state.load_started.is_some() {
@@ -583,7 +595,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     && (state
                         .document
                         .as_ref()
-                        .is_some_and(|document| !document.dirty)
+                        .is_some_and(|document| !document.dirty && !document.metadata_dirty)
                         || state.video().is_some())))
                 && !state.video_in_progress()
             {
@@ -599,6 +611,20 @@ pub(super) unsafe extern "system" fn window_proc(
                         .catalog_loader
                         .submit(state.generation, path.to_path_buf(), state.hwnd);
                 }
+                if !state.folder_watch_supported
+                    && state
+                        .folder_watch_retry_at
+                        .is_some_and(|retry_at| Instant::now() >= retry_at)
+                {
+                    state.folder_watcher.start(state.hwnd);
+                    state.folder_watcher.retry();
+                    let delay = state.folder_watch_retry_delay_ms;
+                    state.folder_watch_retry_delay_ms = delay.saturating_mul(2).min(60_000);
+                    state.folder_watch_retry_at = Some(
+                        Instant::now()
+                            + Duration::from_millis(state.folder_watch_retry_delay_ms as u64),
+                    );
+                }
             } else if wparam.0 == TIMER_STARTUP_WINDOW {
                 state.present_startup_window();
             } else if wparam.0 == TIMER_UPDATE_CHECK {
@@ -608,8 +634,11 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_QUERYENDSESSION if lparam.0 & ENDSESSION_CLOSEAPP as isize != 0 => {
-            let can_close =
-                !state.file_busy && state.document.as_ref().is_none_or(|doc| !doc.dirty);
+            let can_close = !state.file_busy
+                && state
+                    .document
+                    .as_ref()
+                    .is_none_or(|doc| !doc.dirty && !doc.metadata_dirty);
             LRESULT(isize::from(can_close))
         }
         WM_ENDSESSION if lparam.0 & ENDSESSION_CLOSEAPP as isize != 0 => {
@@ -625,6 +654,7 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_DESTROY => {
             set_video_cursor_hidden(false);
             state.alive.store(false, Ordering::Release);
+            state.cancel_remote_open_request();
             state.remote_result.close();
             state.remote_manifest_result.close();
             if let Some(catalog) = &state.remote_catalog {

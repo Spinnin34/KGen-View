@@ -216,6 +216,7 @@ pub struct ImageDocument {
     pub is_preview: bool,
     pub rendered_region: (u32, u32, u32, u32),
     pub source_frame_count: usize,
+    pub gif_repeat: Option<u16>,
     pub source_lease: Option<Arc<dyn SourceLease>>,
     pub source: Option<ImageSource>,
     edits: EditHistory,
@@ -375,11 +376,22 @@ impl ImageDocument {
         backend: ExportBackend,
         extension: &str,
     ) -> ImageResult<()> {
-        self.write_container(path, backend, extension, self.metadata_dirty)?;
+        self.write_container(path, backend, extension, self.metadata_dirty, true)?;
         self.path = path.to_path_buf();
         self.original_size = self.view_dimensions();
-        self.source_frame_count = 1;
-        self.frame_index = 0;
+        let output_page_count = self.source_frame_count;
+        let preserves_pages = matches!(extension, "gif" | "tif" | "tiff");
+        self.source_frame_count = if preserves_pages {
+            output_page_count
+        } else {
+            1
+        };
+        if extension != "gif" {
+            self.gif_repeat = None;
+        }
+        if !preserves_pages {
+            self.frame_index = 0;
+        }
         self.source_lease = None;
         self.source = Some(ImageSource::open(path)?);
         self.resolution_dpi = self.view_resolution();
@@ -402,7 +414,16 @@ impl ImageDocument {
             .and_then(|value| value.to_str())
             .unwrap_or(format.extension())
             .to_ascii_lowercase();
-        self.write_container(path, format.backend, &extension, false)
+        self.write_container(path, format.backend, &extension, false, true)
+    }
+
+    pub fn export_copy_as_new(&self, path: &Path, format: &ExportFormat) -> ImageResult<()> {
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or(format.extension())
+            .to_ascii_lowercase();
+        self.write_container(path, format.backend, &extension, false, false)
     }
 
     pub fn relocate_source(&mut self, path: PathBuf) {

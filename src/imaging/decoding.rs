@@ -438,6 +438,7 @@ impl ImageDocument {
                 || request.region.is_some(),
             rendered_region,
             source_frame_count: frame_count as usize,
+            gif_repeat: None,
             source_lease: None,
             source: Some(image_source),
             edits: EditHistory::from_operations(request.operations.clone()),

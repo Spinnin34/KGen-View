@@ -7,6 +7,7 @@ impl ImageDocument {
         backend: ExportBackend,
         extension: &str,
         metadata_dirty: bool,
+        replace_existing: bool,
     ) -> ImageResult<()> {
         let _span = crate::diagnostics::Span::new("export");
         static EXPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -24,6 +25,9 @@ impl ImageDocument {
         let result = (|| -> ImageResult<()> {
             match backend {
                 ExportBackend::Builtin(format) => {
+                    if format == image::ImageFormat::Gif {
+                        return self.encode_gif_pages_to_path(factory.as_ref(), &temp_path);
+                    }
                     let rendered = if self.is_preview || !self.edits.operations.is_empty() {
                         self.render_view(
                             DecodeRequest::original(self.frame_index),
@@ -36,11 +40,25 @@ impl ImageDocument {
                     super::builtin_codec::write(&rendered, &temp_path, format, extension)
                 }
                 ExportBackend::Wic(container)
+                    if container == windows::Win32::Graphics::Imaging::GUID_ContainerFormatGif =>
+                {
+                    self.encode_gif_pages_to_path(factory.as_ref(), &temp_path)
+                }
+                ExportBackend::Wic(container)
+                    if container == windows::Win32::Graphics::Imaging::GUID_ContainerFormatTiff
+                        && self.source_frame_count > 1 =>
+                {
+                    self.encode_tiff_pages_to_path(
+                        factory.as_ref().expect("WIC backend has a factory"),
+                        &temp_path,
+                        extension,
+                        metadata_dirty,
+                    )
+                }
+                ExportBackend::Wic(container)
                     if self.source.is_some()
                         && export::is_wic_source(&self.path)
-                        && !self.edits.operations.iter().any(EditOperation::is_raster)
-                        && container
-                            != windows::Win32::Graphics::Imaging::GUID_ContainerFormatGif =>
+                        && !self.edits.operations.iter().any(EditOperation::is_raster) =>
                 {
                     self.encode_native_wic(
                         factory.as_ref().expect("WIC backend has a factory"),
@@ -77,11 +95,16 @@ impl ImageDocument {
         }
         let temp_wide = wide_path(&temp_path);
         let target_wide = wide_path(path);
+        let move_flags = if replace_existing {
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+        } else {
+            MOVEFILE_WRITE_THROUGH
+        };
         if let Err(error) = unsafe {
             MoveFileExW(
                 PCWSTR(temp_wide.as_ptr()),
                 PCWSTR(target_wide.as_ptr()),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                move_flags,
             )
         } {
             let _ = fs::remove_file(&temp_path);
@@ -99,7 +122,7 @@ impl ImageDocument {
         metadata_dirty: bool,
     ) -> ImageResult<()> {
         if container == windows::Win32::Graphics::Imaging::GUID_ContainerFormatGif {
-            return self.encode_gif_to_path(path);
+            return self.encode_gif_pages_to_path(Some(factory), path);
         }
         let stream = unsafe { factory.CreateStream()? };
         let wide = wide_path(path);
@@ -124,7 +147,16 @@ impl ImageDocument {
                     .width
                     .checked_mul(3)
                     .ok_or_else(|| ImageError("Dimensiones no válidas para JPEG.".into()))?;
-                let mut pixels = Vec::with_capacity(stride as usize * frame.height as usize);
+                let byte_len = (stride as usize)
+                    .checked_mul(frame.height as usize)
+                    .ok_or_else(|| ImageError("La imagen supera el limite de memoria.".into()))?;
+                let _memory = crate::resources::cpu_budget()
+                    .reserve(byte_len)
+                    .map_err(|error| ImageError(error.into()))?;
+                let mut pixels = Vec::new();
+                pixels
+                    .try_reserve_exact(byte_len)
+                    .map_err(|_| ImageError("No se pudo reservar memoria para exportar.".into()))?;
                 for bgra in frame.pixels.as_chunks::<4>().0 {
                     let alpha = u16::from(bgra[3]);
                     let background = 255u16 - alpha;
@@ -177,37 +209,149 @@ impl ImageDocument {
         Ok(())
     }
 
-    pub(super) fn encode_gif_to_path(&self, path: &Path) -> ImageResult<()> {
-        let frame = self.current_frame();
-        let width = u16::try_from(frame.width)
-            .map_err(|_| ImageError("El ancho supera el límite del formato GIF.".into()))?;
-        let height = u16::try_from(frame.height)
-            .map_err(|_| ImageError("El alto supera el límite del formato GIF.".into()))?;
-        let mut rgba = Vec::with_capacity(frame.pixels.len());
-        for bgra in frame.pixels.as_chunks::<4>().0 {
-            let alpha = u16::from(bgra[3]);
-            let unpremultiply = |channel: u8| {
-                (u16::from(channel) * 255 + alpha / 2)
-                    .checked_div(alpha)
-                    .unwrap_or(0)
-                    .min(255) as u8
-            };
-            rgba.extend_from_slice(&[
-                unpremultiply(bgra[2]),
-                unpremultiply(bgra[1]),
-                unpremultiply(bgra[0]),
-                if alpha < 128 { 0 } else { 255 },
-            ]);
+    fn render_export_page(
+        &self,
+        page: usize,
+        factory: Option<&IWICImagingFactory>,
+    ) -> ImageResult<Self> {
+        if self.source.is_none() && page == self.frame_index {
+            return Ok(self.clone());
         }
+        self.render_view(DecodeRequest::original(page), &|| false, factory)
+    }
+
+    fn encode_tiff_pages_to_path(
+        &self,
+        factory: &IWICImagingFactory,
+        path: &Path,
+        extension: &str,
+        metadata_dirty: bool,
+    ) -> ImageResult<()> {
+        let container = windows::Win32::Graphics::Imaging::GUID_ContainerFormatTiff;
+        let stream = unsafe { factory.CreateStream()? };
+        let wide = wide_path(path);
+        unsafe { stream.InitializeFromFilename(PCWSTR(wide.as_ptr()), GENERIC_WRITE.0)? };
+        let encoder = unsafe { factory.CreateEncoder(&container, std::ptr::null())? };
+        unsafe { encoder.Initialize(&stream, WICBitmapEncoderNoCache)? };
+
+        for page in 0..self.frame_count().max(1) {
+            let document = self.render_export_page(page, Some(factory))?;
+            let frame = document.current_frame();
+            let mut encoded = None;
+            let mut options = None;
+            unsafe {
+                encoder.CreateNewFrame(&mut encoded, &mut options)?;
+                let encoded =
+                    encoded.ok_or_else(|| ImageError("No se pudo crear el codificador.".into()))?;
+                encoded.Initialize(options.as_ref())?;
+                encoded.SetSize(frame.width, frame.height)?;
+                let (dpi_x, dpi_y) = valid_resolution(document.view_resolution());
+                encoded.SetResolution(dpi_x, dpi_y)?;
+                let mut pixel_format = GUID_WICPixelFormat32bppPBGRA;
+                encoded.SetPixelFormat(&mut pixel_format)?;
+                let bitmap = factory.CreateBitmapFromMemory(
+                    frame.width,
+                    frame.height,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    frame.width * 4,
+                    &frame.pixels,
+                )?;
+                let source: IWICBitmapSource = bitmap.cast()?;
+                let source = convert_encoder_source(
+                    factory,
+                    &source,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    &pixel_format,
+                )?;
+                encoded.WriteSource(&source, std::ptr::null())?;
+                write_editable_metadata(
+                    &encoded.GetMetadataQueryWriter(),
+                    extension,
+                    &document.metadata,
+                    metadata_dirty,
+                )?;
+                encoded.Commit()?;
+            }
+        }
+        unsafe { encoder.Commit()? };
+        Ok(())
+    }
+
+    fn encode_gif_pages_to_path(
+        &self,
+        factory: Option<&IWICImagingFactory>,
+        path: &Path,
+    ) -> ImageResult<()> {
+        let first = self.render_export_page(0, factory)?;
+        let width = u16::try_from(first.current_frame().width)
+            .map_err(|_| ImageError("El ancho supera el limite del formato GIF.".into()))?;
+        let height = u16::try_from(first.current_frame().height)
+            .map_err(|_| ImageError("El alto supera el limite del formato GIF.".into()))?;
         let output = fs::File::create(path)?;
         let mut encoder = gif::Encoder::new(output, width, height, &[])
             .map_err(|error| ImageError(format!("No se pudo crear el archivo GIF: {error}")))?;
-        let encoded = gif::Frame::from_rgba_speed(width, height, &mut rgba, 10);
-        encoder
-            .write_frame(&encoded)
-            .map_err(|error| ImageError(format!("No se pudo codificar el fotograma GIF: {error}")))
+        if let Some(repeat) = first.gif_repeat {
+            let repeat = if repeat == 0 {
+                gif::Repeat::Infinite
+            } else {
+                gif::Repeat::Finite(repeat)
+            };
+            encoder.set_repeat(repeat).map_err(|error| {
+                ImageError(format!("No se pudo configurar la repeticion GIF: {error}"))
+            })?;
+        }
+
+        for page in 0..self.frame_count().max(1) {
+            let document = if page == 0 {
+                first.clone()
+            } else {
+                self.render_export_page(page, factory)?
+            };
+            let frame = document.current_frame();
+            if frame.width != u32::from(width) || frame.height != u32::from(height) {
+                return Err(ImageError(
+                    "Los fotogramas tienen dimensiones distintas y no se pueden guardar en un GIF."
+                        .into(),
+                ));
+            }
+            let _memory = crate::resources::cpu_budget()
+                .reserve(frame.pixels.len())
+                .map_err(|error| ImageError(error.into()))?;
+            let mut rgba = Vec::new();
+            rgba.try_reserve_exact(frame.pixels.len())
+                .map_err(|_| ImageError("No se pudo reservar memoria para exportar.".into()))?;
+            for bgra in frame.pixels.as_chunks::<4>().0 {
+                let alpha = u16::from(bgra[3]);
+                let unpremultiply = |channel: u8| {
+                    (u16::from(channel) * 255 + alpha / 2)
+                        .checked_div(alpha)
+                        .unwrap_or(0)
+                        .min(255) as u8
+                };
+                rgba.extend_from_slice(&[
+                    unpremultiply(bgra[2]),
+                    unpremultiply(bgra[1]),
+                    unpremultiply(bgra[0]),
+                    if alpha < 128 { 0 } else { 255 },
+                ]);
+            }
+            let mut encoded = gif::Frame::from_rgba_speed(width, height, &mut rgba, 10);
+            encoded.delay = (frame.delay_ms / 10).clamp(2, u32::from(u16::MAX)) as u16;
+            encoded.dispose = gif::DisposalMethod::Background;
+            encoder.write_frame(&encoded).map_err(|error| {
+                ImageError(format!("No se pudo codificar el fotograma GIF: {error}"))
+            })?;
+        }
+        Ok(())
     }
 }
+
+impl ImageDocument {
+    pub(super) fn encode_gif_to_path(&self, path: &Path) -> ImageResult<()> {
+        self.encode_gif_pages_to_path(None, path)
+    }
+}
+
 pub(super) fn convert_encoder_source(
     factory: &IWICImagingFactory,
     source: &IWICBitmapSource,

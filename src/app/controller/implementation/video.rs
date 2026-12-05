@@ -417,8 +417,13 @@ impl AppState {
         self.crop_selection = None;
         self.set_animation_timer();
         self.refresh_restart_registration();
-        self.folder_watcher
-            .watch(path.parent().map(Path::to_path_buf));
+        let watched_folder = path.parent().map(Path::to_path_buf);
+        if self.folder_watcher.watch(watched_folder.clone()) {
+            self.folder_watch_supported = watched_folder.is_none();
+            self.folder_watch_retry_delay_ms = FOLDER_REFRESH_INTERVAL_MS;
+            self.folder_watch_retry_at = watched_folder
+                .map(|_| Instant::now() + Duration::from_millis(FOLDER_REFRESH_INTERVAL_MS as u64));
+        }
         self.folder_dirty = false;
         self.update_title();
 

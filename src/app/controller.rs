@@ -149,6 +149,7 @@ struct LoadPayload {
 
 struct PrefetchPayload {
     generation: u64,
+    epoch: u64,
     path: PathBuf,
     result: Result<ImageDocument, ImageError>,
 }
@@ -186,6 +187,7 @@ struct BitmapTile {
 enum PendingAction {
     Load(PathBuf),
     Remote(String),
+    AcceptRemoteResult,
     Install(updater::VerifiedInstaller),
     Close,
     Exit,
@@ -230,10 +232,14 @@ struct AppState {
     canvas_last_revision: Option<u64>,
     canvas_picking: bool,
     pending_action: Option<PendingAction>,
+    pending_remote_result: Option<RemotePayload>,
     pending_properties: Option<PropertiesEdit>,
     catalog_loader: CatalogService,
     folder_watcher: FolderWatcher,
     folder_dirty: bool,
+    folder_watch_supported: bool,
+    folder_watch_retry_delay_ms: u32,
+    folder_watch_retry_at: Option<Instant>,
     d2d_factory: ID2D1Factory,
     target: Option<ID2D1HwndRenderTarget>,
     bitmaps: Vec<BitmapTile>,
@@ -251,6 +257,7 @@ struct AppState {
     remote_catalog: Option<RemoteCatalog>,
     remote_catalog_generation: u64,
     remote_opening: bool,
+    remote_open_cancel: Option<Arc<AtomicBool>>,
     remote_download_busy: bool,
     remote_preview_only: bool,
     pending_remote_command: Option<(usize, usize)>,
