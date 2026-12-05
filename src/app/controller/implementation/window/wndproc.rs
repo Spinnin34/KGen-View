@@ -761,9 +761,10 @@ fn handle_key(state: &mut AppState, key: u32) {
         if state.video_menu_key(key, shift) {
             return;
         }
+        let short_seek_ms = if shift { 1_000 } else { 5_000 };
         match key {
-            k if k == VK_PRIOR.0 as u32 => return state.video_seek_relative(-5_000),
-            k if k == VK_NEXT.0 as u32 => return state.video_seek_relative(5_000),
+            k if k == VK_PRIOR.0 as u32 => return state.video_seek_relative(-short_seek_ms),
+            k if k == VK_NEXT.0 as u32 => return state.video_seek_relative(short_seek_ms),
             k if k == VK_UP.0 as u32 => return state.video_audio(5, false),
             k if k == VK_DOWN.0 as u32 => return state.video_audio(-5, false),
             k if k == VK_TAB.0 as u32 => return state.video_focus(shift),

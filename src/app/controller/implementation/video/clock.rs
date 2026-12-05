@@ -1,16 +1,17 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::platform::playback::{Phase, PlaybackStatus};
 
 const PROJECTION_MS: f64 = 550.0;
-const SEEK_PREVIEW_MS: u128 = 400;
 const SYNC_TOLERANCE_MS: u64 = 260;
+const SEEK_NOTICE_DELAY: Duration = Duration::from_millis(150);
 
 /// Display time between decoder samples. The worker still owns playback and seeking.
 pub(super) struct Playhead {
     anchor: Instant,
     correction_ms: f64,
-    seek_preview: Option<(Instant, i64)>,
+    seek_id: u64,
+    seek_preview: Option<(u64, Instant, i64)>,
 }
 
 impl Playhead {
@@ -18,6 +19,7 @@ impl Playhead {
         Self {
             anchor: now,
             correction_ms: 0.0,
+            seek_id: 0,
             seek_preview: None,
         }
     }
@@ -29,25 +31,28 @@ impl Playhead {
         rate: f32,
         now: Instant,
     ) {
-        if previous.phase == next.phase && previous.elapsed_ms == next.elapsed_ms {
+        if let Some((id, _, _)) = self.seek_preview {
+            if next.completed_seek == id
+                || matches!(next.phase, Phase::MissingEngine | Phase::Failed)
+            {
+                self.anchor = now;
+                self.correction_ms = 0.0;
+                self.seek_preview = None;
+            }
             return;
         }
-        let seeking = self.seek_preview.is_some();
-        if let Some((start, target)) = self.seek_preview
-            && matches!(next.phase, Phase::Opening | Phase::Playing | Phase::Paused)
-            && now.duration_since(start).as_millis() < SEEK_PREVIEW_MS
-            && next.elapsed_ms.abs_diff(target) > SYNC_TOLERANCE_MS
+        if previous.phase == next.phase
+            && previous.elapsed_ms == next.elapsed_ms
+            && previous.buffering == next.buffering
         {
-            self.anchor = now;
-            self.correction_ms = 0.0;
             return;
         }
         let shown = self.position(previous, rate, now);
         self.anchor = now;
-        self.seek_preview = None;
-        self.correction_ms = if !seeking
-            && previous.phase == Phase::Playing
+        self.correction_ms = if previous.phase == Phase::Playing
             && next.phase == Phase::Playing
+            && !previous.buffering
+            && !next.buffering
             && next.elapsed_ms >= previous.elapsed_ms
             && shown.abs_diff(next.elapsed_ms) <= SYNC_TOLERANCE_MS
         {
@@ -58,26 +63,33 @@ impl Playhead {
         };
     }
 
-    pub fn seek(&mut self, elapsed_ms: i64, now: Instant) {
-        self.seek_preview = Some((now, elapsed_ms));
+    pub fn seek(&mut self, elapsed_ms: i64, now: Instant) -> u64 {
+        self.seek_id = self.seek_id.wrapping_add(1);
+        let started = self.seek_preview.map_or(now, |(_, started, _)| started);
+        self.seek_preview = Some((self.seek_id, started, elapsed_ms));
+        self.seek_id
+    }
+
+    pub fn seeking(&self) -> bool {
+        self.seek_preview.is_some()
+    }
+
+    pub fn show_seeking(&self, now: Instant) -> bool {
+        self.seek_preview
+            .is_some_and(|(_, started, _)| now.duration_since(started) >= SEEK_NOTICE_DELAY)
     }
 
     pub fn change_rate(&mut self, status: PlaybackStatus, old_rate: f32, now: Instant) {
-        if self
-            .seek_preview
-            .is_none_or(|(start, _)| now.duration_since(start).as_millis() >= SEEK_PREVIEW_MS)
-        {
+        if self.seek_preview.is_none() {
             self.correction_ms = (self.position(status, old_rate, now) - status.elapsed_ms) as f64;
             self.anchor = now;
         }
     }
 
     pub fn position(&self, status: PlaybackStatus, rate: f32, now: Instant) -> i64 {
-        let elapsed = if let Some((start, target)) = self.seek_preview
-            && now.duration_since(start).as_millis() < SEEK_PREVIEW_MS
-        {
+        let elapsed = if let Some((_, _, target)) = self.seek_preview {
             target
-        } else if status.phase == Phase::Playing {
+        } else if status.phase == Phase::Playing && !status.buffering {
             let age = (now.duration_since(self.anchor).as_secs_f64() * 1000.0).min(PROJECTION_MS);
             let offset = age * f64::from(rate) + self.correction_ms * (1.0 - age / PROJECTION_MS);
             status
@@ -161,22 +173,40 @@ mod tests {
         assert_eq!(clock.position(sample, 1.0, sample_time), 1_250);
         assert!(clock.position(sample, 1.0, sample_time + Duration::from_millis(16)) > 1_250);
 
-        clock.seek(500, sample_time);
+        let first = clock.seek(800, sample_time);
+        let latest = clock.seek(500, sample_time);
         let stale = PlaybackStatus {
-            elapsed_ms: 1_220,
+            elapsed_ms: 510,
+            completed_seek: first,
             ..sample
         };
         clock.sample(sample, stale, 1.0, sample_time + Duration::from_millis(20));
         assert_eq!(
-            clock.position(stale, 1.0, sample_time + Duration::from_millis(20)),
+            clock.position(stale, 1.0, sample_time + Duration::from_secs(1)),
             500
         );
         let confirmed = PlaybackStatus {
             elapsed_ms: 510,
+            completed_seek: latest,
             ..sample
         };
         let confirmed_at = sample_time + Duration::from_millis(50);
         clock.sample(stale, confirmed, 1.0, confirmed_at);
         assert_eq!(clock.position(confirmed, 1.0, confirmed_at), 510);
+    }
+
+    #[test]
+    fn freezes_the_playhead_during_rebuffering() {
+        let now = Instant::now();
+        let clock = Playhead::new(now);
+        let status = PlaybackStatus {
+            elapsed_ms: 1_000,
+            buffering: true,
+            ..PlaybackStatus::new(Phase::Playing)
+        };
+        assert_eq!(
+            clock.position(status, 1.0, now + Duration::from_secs(1)),
+            1_000
+        );
     }
 }

@@ -3,7 +3,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     os::windows::ffi::OsStrExt,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
     },
@@ -24,6 +24,9 @@ use windows::{
 };
 
 use crate::mailbox::Mailbox;
+
+mod seek;
+use seek::{Output, Seek, Seeks};
 
 pub const WM_PLAYBACK: u32 = WM_APP + 11;
 pub const WM_PLAYBACK_CLOSED: u32 = WM_APP + 12;
@@ -50,6 +53,8 @@ pub struct PlaybackStatus {
     pub duration_ms: i64,
     pub seekable: bool,
     pub video_ready: bool,
+    pub buffering: bool,
+    pub completed_seek: u64,
     pub dimensions: Option<(u32, u32)>,
     pub audio_track: i32,
     pub subtitle_track: i32,
@@ -63,6 +68,8 @@ impl PlaybackStatus {
             duration_ms: 0,
             seekable: false,
             video_ready: false,
+            buffering: false,
+            completed_seek: 0,
             dimensions: None,
             audio_track: -1,
             subtitle_track: -1,
@@ -93,8 +100,6 @@ type PlaybackUpdate = (u64, PlaybackStatus, Option<Arc<MediaDetails>>);
 
 pub enum Control {
     TogglePause,
-    Seek(i64),
-    SeekBy(i64),
     NextFrame,
     AudioTrack(i32),
     SubtitleTrack(i32),
@@ -132,6 +137,7 @@ enum Request {
         preferences: Preferences,
     },
     Input(u64, Control),
+    Seek,
     Stop(u64),
     Close,
 }
@@ -140,6 +146,7 @@ pub struct Playback {
     commands: Sender<Request>,
     latest_generation: Arc<AtomicU64>,
     status: Arc<Mailbox<PlaybackUpdate>>,
+    seek_request: Arc<Mutex<Option<(u64, Seek)>>>,
 }
 
 impl Playback {
@@ -149,6 +156,8 @@ impl Playback {
         let latest_generation = Arc::new(AtomicU64::new(0));
         let inbox = status.clone();
         let latest = latest_generation.clone();
+        let seek_request = Arc::new(Mutex::new(None::<(u64, Seek)>));
+        let seeks = seek_request.clone();
         let owner = owner.0 as usize;
         let surface = surface.0 as usize;
         thread::Builder::new()
@@ -163,13 +172,14 @@ impl Playback {
                 let mut details = None;
                 let mut opening_until = None;
                 loop {
-                    let request = if player.is_some() {
-                        let interval =
-                            if opening_until.is_some_and(|deadline| Instant::now() < deadline) {
-                                OPEN_REFRESH_INTERVAL
-                            } else {
-                                REFRESH_INTERVAL
-                            };
+                    let request = if let Some(current) = &player {
+                        let interval = if current.seeks.busy()
+                            || opening_until.is_some_and(|deadline| Instant::now() < deadline)
+                        {
+                            OPEN_REFRESH_INTERVAL
+                        } else {
+                            REFRESH_INTERVAL
+                        };
                         match receiver.recv_timeout(interval) {
                             Ok(request) => Some(request),
                             Err(RecvTimeoutError::Timeout) => None,
@@ -207,6 +217,16 @@ impl Playback {
                                 audio_pending |= player.control(action);
                             }
                         }
+                        Some(Request::Seek) => {
+                            let request = seeks.lock().unwrap_or_else(|e| e.into_inner()).take();
+                            if let Some((requested, seek)) = request
+                                && requested == generation
+                                && requested == latest.load(Ordering::Acquire)
+                                && let Some(current) = &mut player
+                            {
+                                current.seeks.queue(seek);
+                            }
+                        }
                         Some(Request::Stop(requested))
                             if requested == latest.load(Ordering::Acquire) =>
                         {
@@ -220,9 +240,7 @@ impl Playback {
                     let mut details_changed = false;
                     if let Some(current) = &mut player {
                         let mut status = current.status();
-                        if current.apply_pending_seek() {
-                            status = current.status();
-                        }
+                        audio_pending |= current.update_seek(&mut status);
                         if details.is_none()
                             && status.video_ready
                             && matches!(status.phase, Phase::Playing | Phase::Paused)
@@ -251,6 +269,7 @@ impl Playback {
                                 status.phase = Phase::Opening;
                                 status.elapsed_ms = 0;
                                 status.seekable = false;
+                                status.buffering = false;
                             } else {
                                 status.phase = Phase::Failed;
                             }
@@ -285,6 +304,7 @@ impl Playback {
             commands,
             latest_generation,
             status,
+            seek_request,
         })
     }
 
@@ -299,6 +319,24 @@ impl Playback {
 
     pub fn control(&self, generation: u64, control: Control) {
         let _ = self.commands.send(Request::Input(generation, control));
+    }
+
+    pub fn seek(&self, generation: u64, id: u64, position_ms: i64, requested_at: Instant) {
+        let replaced = self
+            .seek_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace((
+                generation,
+                Seek {
+                    id,
+                    position_ms,
+                    requested_at,
+                },
+            ));
+        if replaced.is_none() {
+            let _ = self.commands.send(Request::Seek);
+        }
     }
 
     pub fn stop(&self, generation: u64) {
@@ -367,18 +405,21 @@ macro_rules! libvlc_api {
 }
 
 type Handle = *mut c_void;
+type EventCallback = unsafe extern "C" fn(*const BufferEvent, Handle);
 
 libvlc_api! {
     libvlc_new: fn(c_int, *const *const c_char) -> Handle,
     libvlc_release: fn(Handle),
     libvlc_media_new_path: fn(Handle, *const c_char) -> Handle,
     libvlc_media_release: fn(Handle),
+    libvlc_media_get_stats: fn(Handle, *mut MediaStats) -> c_int,
     libvlc_media_tracks_get: fn(Handle, *mut *mut *const MediaTrack) -> u32,
     libvlc_media_tracks_release: fn(*mut *const MediaTrack, u32),
     libvlc_media_player_new: fn(Handle) -> Handle,
     libvlc_media_player_release: fn(Handle),
     libvlc_media_player_set_media: fn(Handle, Handle),
-    libvlc_media_player_get_media: fn(Handle) -> Handle,
+    libvlc_media_player_event_manager: fn(Handle) -> Handle,
+    libvlc_event_attach: fn(Handle, c_int, EventCallback, Handle) -> c_int,
     libvlc_media_player_set_hwnd: fn(Handle, Handle),
     libvlc_video_set_mouse_input: fn(Handle, u32),
     libvlc_video_set_key_input: fn(Handle, u32),
@@ -405,6 +446,50 @@ libvlc_api! {
     libvlc_track_description_list_release: fn(*mut TrackDescription),
     libvlc_media_player_get_full_chapter_descriptions: fn(Handle, c_int, *mut *mut *mut ChapterDescription) -> c_int,
     libvlc_chapter_descriptions_release: fn(*mut *mut ChapterDescription, u32),
+}
+
+const BUFFERING_EVENT: c_int = 0x103;
+
+// Prefix of libvlc_event_t through the buffering payload of its union.
+#[repr(C)]
+struct BufferEvent {
+    _kind: c_int,
+    _object: Handle,
+    percent: f32,
+}
+
+unsafe extern "C" fn buffer_changed(event: *const BufferEvent, data: Handle) {
+    let percent = unsafe { (*event).percent };
+    let state = unsafe { &*data.cast::<AtomicU64>() };
+    // The low bit records buffering; the other bits count decoder resets.
+    // LibVLC serializes callbacks from this event manager.
+    let epoch = state.load(Ordering::Relaxed) & !1;
+    let epoch = if percent == 0.0 {
+        epoch.wrapping_add(2)
+    } else {
+        epoch
+    };
+    state.store(epoch | u64::from(percent < 100.0), Ordering::Release);
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct MediaStats {
+    _read_bytes: c_int,
+    _input_bitrate: f32,
+    _demux_read_bytes: c_int,
+    _demux_bitrate: f32,
+    _demux_corrupted: c_int,
+    _demux_discontinuity: c_int,
+    _decoded_video: c_int,
+    _decoded_audio: c_int,
+    displayed_pictures: c_int,
+    _lost_pictures: c_int,
+    _played_abuffers: c_int,
+    _lost_abuffers: c_int,
+    _sent_packets: c_int,
+    _sent_bytes: c_int,
+    _send_bitrate: f32,
 }
 
 #[repr(C)]
@@ -484,11 +569,14 @@ struct Player {
     api: Api,
     instance: Handle,
     player: Handle,
+    media: Handle,
     preferences: Preferences,
     end_ms: i64,
     had_output: bool,
+    was_seekable: bool,
     dimensions: Option<(u32, u32)>,
-    pending_seek_ms: Option<i64>,
+    buffer: Option<Box<AtomicU64>>,
+    seeks: Seeks,
 }
 
 impl Player {
@@ -518,15 +606,26 @@ impl Player {
             (api.libvlc_media_player_set_hwnd)(player, surface.0);
             (api.libvlc_video_set_mouse_input)(player, 0);
             (api.libvlc_video_set_key_input)(player, 0);
+            let mut buffer = Box::new(AtomicU64::new(0));
+            let buffer = ((api.libvlc_event_attach)(
+                (api.libvlc_media_player_event_manager)(player),
+                BUFFERING_EVENT,
+                buffer_changed,
+                std::ptr::from_mut(buffer.as_mut()).cast(),
+            ) == 0)
+                .then_some(buffer);
             Ok(Self {
                 api,
                 instance,
                 player,
+                media: std::ptr::null_mut(),
                 preferences: Preferences::default(),
                 end_ms: 0,
                 had_output: false,
+                was_seekable: false,
                 dimensions: None,
-                pending_seek_ms: None,
+                buffer,
+                seeks: Seeks::default(),
             })
         }
     }
@@ -549,6 +648,12 @@ impl Player {
             volume: preferences.volume.clamp(0, MAX_VOLUME),
             ..preferences
         };
+        current.end_ms = 0;
+        current.had_output = false;
+        current.was_seekable = false;
+        current.dimensions = None;
+        current.seeks = Seeks::default();
+        current.reset_buffer();
         let api = &current.api;
         unsafe {
             let media = (api.libvlc_media_new_path)(current.instance, path.as_ptr());
@@ -557,17 +662,16 @@ impl Player {
                 return Err(Phase::Failed);
             }
             (api.libvlc_media_player_set_media)(current.player, media);
-            (api.libvlc_media_release)(media);
+            let old_media = std::mem::replace(&mut current.media, media);
+            if !old_media.is_null() {
+                (api.libvlc_media_release)(old_media);
+            }
             (api.libvlc_media_player_set_rate)(current.player, preferences.rate);
             if (api.libvlc_media_player_play)(current.player) != 0 {
                 report_failure("start LibVLC playback", 0);
                 return Err(Phase::Failed);
             }
         }
-        current.end_ms = 0;
-        current.had_output = false;
-        current.dimensions = None;
-        current.pending_seek_ms = None;
         current.apply_audio();
         Ok(current)
     }
@@ -597,6 +701,8 @@ impl Player {
             if phase == Phase::Failed {
                 report_failure("decode video", 0);
             }
+            let seekable = (api.libvlc_media_player_is_seekable)(player) != 0 && self.end_ms > 0;
+            self.was_seekable |= seekable;
             PlaybackStatus {
                 phase,
                 elapsed_ms: if phase == Phase::Ended {
@@ -605,8 +711,14 @@ impl Player {
                     elapsed
                 },
                 duration_ms: self.end_ms,
-                seekable: (api.libvlc_media_player_is_seekable)(player) != 0 && self.end_ms > 0,
+                seekable: seekable
+                    || (self.was_seekable
+                        && (phase == Phase::Ended
+                            || (phase == Phase::Opening && self.seeks.has_pending()))),
                 video_ready,
+                buffering: matches!(phase, Phase::Playing | Phase::Paused)
+                    && self.buffer_state().is_some_and(|state| state & 1 != 0),
+                completed_seek: self.seeks.completed,
                 dimensions: self.dimensions,
                 audio_track: (api.libvlc_audio_get_track)(player),
                 subtitle_track: (api.libvlc_video_get_spu)(player),
@@ -618,13 +730,8 @@ impl Player {
         const VIDEO_TRACK: c_int = 1;
         let api = &self.api;
         unsafe {
-            let media = (api.libvlc_media_player_get_media)(self.player);
-            if media.is_null() {
-                return None;
-            }
             let mut tracks = std::ptr::null_mut();
-            let count = (api.libvlc_media_tracks_get)(media, &mut tracks);
-            (api.libvlc_media_release)(media);
+            let count = (api.libvlc_media_tracks_get)(self.media, &mut tracks);
             if tracks.is_null() {
                 return None;
             }
@@ -699,29 +806,85 @@ impl Player {
 
     fn apply_audio(&self) -> bool {
         unsafe {
-            (self.api.libvlc_audio_set_mute)(self.player, i32::from(self.preferences.muted));
+            let muted = self.preferences.muted || self.seeks.holds_audio();
+            (self.api.libvlc_audio_set_mute)(self.player, i32::from(muted));
             (self.api.libvlc_audio_set_volume)(self.player, self.preferences.volume) == 0
         }
     }
 
-    fn apply_pending_seek(&mut self) -> bool {
-        let Some(position) = self.pending_seek_ms else {
-            return false;
-        };
-        if !matches!(
-            unsafe { (self.api.libvlc_media_player_get_state)(self.player) },
-            3 | 4
-        ) {
+    fn buffer_state(&self) -> Option<u64> {
+        self.buffer
+            .as_ref()
+            .map(|state| state.load(Ordering::Acquire))
+    }
+
+    fn reset_buffer(&self) {
+        if let Some(state) = &self.buffer {
+            state.store(0, Ordering::Release);
+        }
+    }
+
+    fn update_seek(&mut self, status: &mut PlaybackStatus) -> bool {
+        if !self.seeks.busy() {
             return false;
         }
-        unsafe { (self.api.libvlc_media_player_set_time)(self.player, position) };
-        self.pending_seek_ms = None;
-        true
+        let now = Instant::now();
+        let held_audio = self.seeks.holds_audio();
+        self.seeks.expire_pending(now);
+        let mut restarted = false;
+        match status.phase {
+            Phase::Playing | Phase::Paused if status.seekable => {
+                let buffer = self.buffer_state();
+                let mut stats = MediaStats::default();
+                let displayed = (status.video_ready
+                    && unsafe { (self.api.libvlc_media_get_stats)(self.media, &mut stats) } != 0)
+                    .then_some(stats.displayed_pictures);
+                let output = Output {
+                    buffering: buffer.is_some_and(|state| state & 1 != 0),
+                    buffer_epoch: buffer.map(|state| state >> 1),
+                    displayed,
+                };
+                self.seeks.observe(
+                    now,
+                    output,
+                    status.elapsed_ms,
+                    status.phase == Phase::Paused,
+                );
+                if let Some(seek) = self.seeks.dispatch(now, output) {
+                    if self.seeks.holds_audio() {
+                        unsafe { (self.api.libvlc_audio_set_mute)(self.player, 1) };
+                    }
+                    crate::diagnostics::elapsed(
+                        "video_seek_dispatch",
+                        now.duration_since(seek.requested_at),
+                    );
+                    unsafe {
+                        (self.api.libvlc_media_player_set_time)(self.player, seek.position_ms)
+                    };
+                }
+            }
+            Phase::Ended => {
+                // A seek at the final timestamp can itself end playback.
+                self.seeks.finish_active();
+                if self.seeks.has_pending() && status.seekable && self.restart() {
+                    status.phase = Phase::Opening;
+                    status.buffering = false;
+                    restarted = true;
+                } else {
+                    self.seeks.finish();
+                }
+            }
+            Phase::Failed | Phase::MissingEngine => self.seeks.finish(),
+            _ => {}
+        }
+        status.completed_seek = self.seeks.completed;
+        restarted || held_audio != self.seeks.holds_audio()
     }
 
     fn restart(&self) -> bool {
         unsafe {
             (self.api.libvlc_media_player_stop)(self.player);
+            self.reset_buffer();
             (self.api.libvlc_media_player_set_rate)(self.player, self.preferences.rate);
             if (self.api.libvlc_media_player_play)(self.player) != 0 {
                 return false;
@@ -745,30 +908,10 @@ impl Player {
                     3 | 4 => (api.libvlc_media_player_pause)(player),
                     _ => {}
                 },
-                Control::Seek(ms) | Control::SeekBy(ms) => {
-                    let state = (api.libvlc_media_player_get_state)(player);
-                    let seekable = (api.libvlc_media_player_is_seekable)(player) != 0;
-                    if seekable {
-                        let previous = (api.libvlc_media_player_get_time)(player).max(0);
-                        let ended = matches!(state, 5 | 6);
-                        if ended && !self.restart() {
-                            return false;
-                        }
-                        let target = if matches!(action, Control::SeekBy(_)) {
-                            (if ended { self.end_ms } else { previous }).saturating_add(ms)
-                        } else {
-                            ms
-                        };
-                        let target = target.clamp(0, self.end_ms);
-                        if ended {
-                            self.pending_seek_ms = Some(target);
-                        } else {
-                            (api.libvlc_media_player_set_time)(player, target);
-                        }
-                    }
-                }
                 Control::NextFrame => {
-                    (api.libvlc_media_player_next_frame)(player);
+                    if !self.seeks.busy() {
+                        (api.libvlc_media_player_next_frame)(player);
+                    }
                 }
                 Control::AudioTrack(id) => {
                     return (api.libvlc_audio_set_track)(player, id) == 0 && id >= 0;
@@ -800,6 +943,9 @@ impl Drop for Player {
         unsafe {
             (self.api.libvlc_media_player_stop)(self.player);
             (self.api.libvlc_media_player_release)(self.player);
+            if !self.media.is_null() {
+                (self.api.libvlc_media_release)(self.media);
+            }
             (self.api.libvlc_release)(self.instance);
         }
     }

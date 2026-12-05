@@ -117,7 +117,7 @@ impl AppState {
                     MenuRow::new(tr("Repetir vídeo", "Loop video"), "", MenuCommand::Loop)
                         .selected(prefs.looping),
                 ];
-                if status.video_ready && matches!(status.phase, Phase::Playing | Phase::Paused) {
+                if view.can_step_frame() {
                     rows.push(MenuRow::new(
                         tr("Siguiente fotograma", "Next frame"),
                         "E",

@@ -287,6 +287,12 @@ impl PanelLayout {
 
 pub const RATES: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Seeking,
+    Buffering,
+}
+
 pub struct Model<'a> {
     pub status: PlaybackStatus,
     pub preferences: Preferences,
@@ -299,6 +305,7 @@ pub struct Model<'a> {
     pub seek_hover: Option<f32>,
     pub focus: Option<Action>,
     pub drag: Option<f32>,
+    pub activity: Option<Activity>,
     pub notice: Option<&'a str>,
     pub media: Option<&'a MediaDetails>,
 }
@@ -532,15 +539,38 @@ impl Painter {
                     );
                 }
             }
-            let caption = match model.hover {
+            let activity = model.activity.map(|activity| {
+                model.translate(match activity {
+                    Activity::Seeking => ("Buscando…", "Seeking…"),
+                    Activity::Buffering => ("Cargando…", "Buffering…"),
+                })
+            });
+            let caption = activity.or_else(|| match model.hover {
                 Some(Hit::Button(button)) => Some(model.label(button)),
                 _ => model.focus.map(|button| model.label(button)),
-            };
-            if let Some(caption) = caption.filter(|text| {
+            });
+            let fits_caption = |text: &str| {
                 layout.caption.right - layout.caption.left
                     >= (text.chars().count() as f32 * 5.4 + 6.0) * scale
-            }) {
+            };
+            if let Some(caption) = caption.filter(|text| fits_caption(text)) {
                 label(caption, layout.caption, &self.label, &MUTED);
+            } else if let Some(activity) = activity
+                && preview.is_none()
+            {
+                let center = layout.body.right * 0.5;
+                let half_width = (activity.chars().count() as f32 * 3.2 + 8.0) * scale;
+                let badge = PxRect::new(
+                    center - half_width,
+                    scale,
+                    center + half_width,
+                    layout.seek.top + scale,
+                );
+                unsafe {
+                    brush.SetColor(&PANEL);
+                    target.FillRoundedRectangle(&badge.as_rounded(5.0 * scale), brush);
+                }
+                label(activity, badge, &self.label, &INK);
             }
             let seek = layout.seek;
             let y = (seek.top + seek.bottom) * 0.5;
@@ -554,7 +584,11 @@ impl Painter {
                 target.FillRoundedRectangle(&rail.as_rounded(half), brush);
                 if x > rail.left {
                     let played = PxRect { right: x, ..rail };
-                    brush.SetColor(&ACCENT);
+                    brush.SetColor(if activity.is_some() {
+                        &HOT_ACCENT
+                    } else {
+                        &ACCENT
+                    });
                     target.FillRoundedRectangle(
                         &played.as_rounded(half.min((x - rail.left) * 0.5)),
                         brush,

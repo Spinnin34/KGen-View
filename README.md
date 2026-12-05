@@ -82,6 +82,8 @@ TGA, PBM/PAM/PGM/PPM/PNM, QOI, Radiance HDR, OpenEXR, Farbfeld y WebP tienen lec
 
 El instalador y el ZIP portátil incluyen LibVLC 3 para reproducir archivos locales como MP4, MKV, WebM, MOV, AVI, WMV, MPEG, M2TS, FLV, OGV y 3GP. La compatibilidad depende del códec de las pistas y del contenedor. LibVLC usa decodificación por hardware cuando el códec, la GPU y el controlador son compatibles, y puede decodificar por software en los demás casos. La carpeta `vlc` incluye los avisos de licencia y enlaces al código fuente de VideoLAN.
 
+Al encadenar saltos, la barra conserva el último destino y muestra «Buscando…» si tarda en llegar la imagen.
+
 Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo o dejarlo quieto queda una línea naranja con la posición del vídeo. La línea de tiempo muestra la posición con milisegundos junto al puntero. Haz clic o arrastra para buscar, o selecciona una marca para saltar a un capítulo. El lateral derecho muestra el volumen vertical de 0 a 200 %, con una marca en el 100 %. Usa la rueda en ese lateral para ajustar el volumen. Los botones **Más opciones**, **Velocidad** y **Pistas y capítulos** abren un panel del reproductor. Desde ahí puedes ajustar la velocidad, elegir el audio o los subtítulos, ir a un capítulo, avanzar un fotograma o volver al punto anterior tras un salto. Usa la rueda o las flechas para recorrer la lista y Escape para cerrarla. El ajuste automático adapta la ventana al tamaño y orientación del vídeo dentro del monitor. Las flechas, la rueda sobre el vídeo, Inicio y Fin recorren el tipo de archivo abierto.
 
 ### Exportación
@@ -113,6 +115,7 @@ KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**.
 | Fotograma o página anterior / siguiente | `RePág` / `AvPág` |
 | Pausar o reanudar vídeo o animación | `Espacio` |
 | Retroceder o avanzar 5 segundos en un vídeo | `RePág` / `AvPág` |
+| Retroceder o avanzar 1 segundo en un vídeo | `Mayús + RePág` / `Mayús + AvPág` |
 | Retroceder o avanzar 10 segundos en un vídeo | `J` / `L` |
 | Avanzar un fotograma en vídeo | `E` |
 | Saltar al inicio o al 10–90 % del vídeo | `0`–`9` |

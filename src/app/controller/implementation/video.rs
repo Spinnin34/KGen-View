@@ -5,8 +5,8 @@ use crate::{
         report_failure,
     },
     ui::video::{
-        Action, EdgeLayout, EdgeZone, Hit, Layer, LayerKind, MenuCommand, MenuHit, MenuPage,
-        MenuRow, Model, Painter, PanelLayout, ProgressLine, RATES, VideoMenu, VolumeHit,
+        Action, Activity, EdgeLayout, EdgeZone, Hit, Layer, LayerKind, MenuCommand, MenuHit,
+        MenuPage, MenuRow, Model, Painter, PanelLayout, ProgressLine, RATES, VideoMenu, VolumeHit,
         VolumeLayout, VolumePainter, rate_label, time_label,
     },
 };
@@ -28,6 +28,7 @@ pub(super) const TIMER_VIDEO_PANEL: usize = 9;
 const ACTIVE_INTERVAL_MS: u32 = 15;
 const PROGRESS_INTERVAL_MS: u32 = 33;
 const IDLE_INTERVAL_MS: u32 = 70;
+const BUFFER_NOTICE_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 const HIDE_AFTER: std::time::Duration = std::time::Duration::from_millis(2400);
 
 fn register_video_surface_class() -> Result<(), WinError> {
@@ -78,6 +79,7 @@ pub(in crate::app::controller) struct VideoView {
     media: Option<Arc<MediaDetails>>,
     previous_position: Option<i64>,
     playhead: Playhead,
+    buffering_since: Option<Instant>,
     started: Option<Instant>,
     resize_pending: bool,
     preferences: Preferences,
@@ -103,6 +105,8 @@ struct VideoPanel {
     menu: Option<VideoMenu>,
     timer_interval: u32,
     timeline_key: Option<(i32, i64)>,
+    last_panel_paint: Option<Instant>,
+    painted_activity: Option<Activity>,
     cursor_activity: Instant,
 }
 
@@ -126,6 +130,8 @@ impl VideoPanel {
             menu: None,
             timer_interval: 0,
             timeline_key: None,
+            last_panel_paint: None,
+            painted_activity: None,
             cursor_activity: Instant::now(),
         }
     }
@@ -138,9 +144,11 @@ impl VideoPanel {
         }
     }
 
-    fn timeline_changed(&self, status: PlaybackStatus) -> bool {
+    fn timeline_changed(&self, status: PlaybackStatus, now: Instant) -> bool {
         if self.layer.visible {
-            self.layout.as_ref().is_some_and(|layout| {
+            self.last_panel_paint.is_none_or(|painted| {
+                now.duration_since(painted).as_millis() >= u128::from(PROGRESS_INTERVAL_MS)
+            }) && self.layout.as_ref().is_some_and(|layout| {
                 self.timeline_key != Some(layout.timeline_key(status, self.drag))
             })
         } else {
@@ -323,6 +331,7 @@ impl VideoView {
             media: None,
             previous_position: None,
             playhead: Playhead::new(Instant::now()),
+            buffering_since: None,
             started: None,
             resize_pending: false,
             preferences: Preferences::default(),
@@ -343,9 +352,30 @@ impl VideoView {
         matches!(self.status.phase, Phase::Failed | Phase::MissingEngine)
     }
 
-    fn controls_pinned(&self) -> bool {
+    fn can_step_frame(&self) -> bool {
+        self.status.video_ready
+            && !self.status.buffering
+            && !self.playhead.seeking()
+            && matches!(self.status.phase, Phase::Playing | Phase::Paused)
+    }
+
+    fn activity(&self, now: Instant) -> Option<Activity> {
+        if self.playhead.show_seeking(now) {
+            Some(Activity::Seeking)
+        } else if self
+            .buffering_since
+            .is_some_and(|start| now.duration_since(start) >= BUFFER_NOTICE_DELAY)
+        {
+            Some(Activity::Buffering)
+        } else {
+            None
+        }
+    }
+
+    fn controls_pinned(&self, activity: Option<Activity>) -> bool {
         self.failed()
             || self.notice.is_some()
+            || activity.is_some()
             || (self.status.phase == Phase::Opening && self.status.dimensions.is_none())
     }
 }
@@ -429,6 +459,7 @@ impl AppState {
         view.started = started;
         view.resize_pending = true;
         view.notice = None;
+        view.buffering_since = None;
         view.status = PlaybackStatus::new(if view.playback.is_some() {
             Phase::Opening
         } else {
@@ -462,6 +493,8 @@ impl AppState {
                 panel.layout = None;
                 panel.edges = None;
                 panel.timeline_key = None;
+                panel.last_panel_paint = None;
+                panel.painted_activity = None;
                 panel.timer_interval = 0;
                 if let Some(progress) = &mut panel.progress {
                     progress.reset();
@@ -600,6 +633,11 @@ impl AppState {
         let new_size = status.dimensions.is_some() && view.status.dimensions.is_none();
         let was_failed = view.failed();
         let now = Instant::now();
+        if status.buffering {
+            view.buffering_since.get_or_insert(now);
+        } else {
+            view.buffering_since = None;
+        }
         let state_changed = view.status
             != PlaybackStatus {
                 elapsed_ms: view.status.elapsed_ms,
@@ -608,6 +646,8 @@ impl AppState {
         view.playhead
             .sample(view.status, status, view.preferences.rate, now);
         let menu_state_changed = view.status.phase != status.phase
+            || view.status.buffering != status.buffering
+            || view.status.completed_seek != status.completed_seek
             || view.status.audio_track != status.audio_track
             || view.status.subtitle_track != status.subtitle_track;
         view.status = status;
@@ -618,7 +658,7 @@ impl AppState {
             || view
                 .panel
                 .as_ref()
-                .is_some_and(|panel| panel.timeline_changed(view.display_status(now)))
+                .is_some_and(|panel| panel.timeline_changed(view.display_status(now), now))
         {
             self.render_video_panel();
         }
@@ -672,6 +712,7 @@ impl AppState {
             seek_hover: panel.seek_hover,
             focus: panel.focus,
             drag: panel.drag,
+            activity: view.activity(now),
             notice: view.notice.as_deref(),
             media: view.media.as_deref(),
         }
@@ -693,7 +734,8 @@ impl AppState {
                 || unsafe { GetAncestor(foreground_window, GA_ROOTOWNER) == self.hwnd });
         let now = Instant::now();
         let status = view.display_status(now);
-        let show = foreground && panel.wants_visible(view.controls_pinned(), now);
+        let activity = view.activity(now);
+        let show = foreground && panel.wants_visible(view.controls_pinned(activity), now);
         if show && let Some(layout) = &panel.layout {
             let model = Self::video_model(
                 view,
@@ -716,6 +758,8 @@ impl AppState {
                 panel.layer.hide();
             } else {
                 panel.timeline_key = Some(layout.timeline_key(model.status, model.drag));
+                panel.last_panel_paint = Some(now);
+                panel.painted_activity = activity;
             }
         } else {
             panel.layer.hide();
@@ -789,8 +833,9 @@ impl AppState {
         else {
             return;
         };
-        let pinned = view.controls_pinned();
         let now = Instant::now();
+        let activity = view.activity(now);
+        let pinned = view.controls_pinned(activity);
         let status = view.display_status(now);
         let chapters = view
             .media
@@ -811,7 +856,7 @@ impl AppState {
                     .as_ref()
                     .is_some_and(|volume| volume.layer.visible);
             panel.clear_input();
-            if visible || panel.timeline_changed(status) {
+            if visible || panel.timeline_changed(status, now) {
                 self.render_video_panel();
             }
             return;
@@ -890,7 +935,8 @@ impl AppState {
         let mut redraw = (panel.wants_visible(pinned, now) && panel.layout.is_some())
             != panel.layer.visible
             || before != (panel.hover, panel.seek_hover, panel.drag, panel.focus)
-            || panel.timeline_changed(status);
+            || panel.timeline_changed(status, now)
+            || (panel.layer.visible && activity != panel.painted_activity);
         if let Some(menu) = &mut panel.menu
             && menu.opened()
         {
@@ -1110,13 +1156,19 @@ impl AppState {
             .video
             .as_deref_mut()
             .filter(|view| view.active && view.status.seekable)
+            && let Some(playback) = &view.playback
         {
             let position = position.clamp(0, view.status.duration_ms);
             let now = Instant::now();
-            view.previous_position = Some(view.display_status(now).elapsed_ms);
-            view.playhead.seek(position, now);
-            self.send_video_control(Control::Seek(position));
-            self.refresh_video_menu();
+            let displayed = view.display_status(now).elapsed_ms;
+            if position != displayed {
+                if !view.playhead.seeking() {
+                    view.previous_position = Some(displayed);
+                }
+                let id = view.playhead.seek(position, now);
+                playback.seek(self.generation, id, position, now);
+                self.refresh_video_menu();
+            }
             self.reveal_video_panel();
         }
     }
@@ -1128,24 +1180,16 @@ impl AppState {
     }
 
     pub(super) fn video_next_frame(&mut self) {
-        if self.video().is_some_and(|view| {
-            view.status.video_ready && matches!(view.status.phase, Phase::Playing | Phase::Paused)
-        }) {
+        if self.video().is_some_and(VideoView::can_step_frame) {
             self.send_video_control(Control::NextFrame);
             self.reveal_video_panel();
         }
     }
 
     pub(super) fn video_seek_relative(&mut self, delta_ms: i64) {
-        if let Some(view) = self
-            .video
-            .as_deref_mut()
-            .filter(|view| view.active && view.status.seekable)
-        {
-            view.previous_position = Some(view.display_status(Instant::now()).elapsed_ms);
-            self.send_video_control(Control::SeekBy(delta_ms));
-            self.refresh_video_menu();
-            self.reveal_video_panel();
+        if let Some(view) = self.video() {
+            let position = view.display_status(Instant::now()).elapsed_ms;
+            self.video_seek_to(position.saturating_add(delta_ms));
         }
     }
 
