@@ -312,6 +312,7 @@ impl ArchiveMemberRef {
         let _span = crate::diagnostics::Span::new("archive_extract");
         let _guard = self.extraction_guard(should_cancel)?;
         if should_cancel() {
+            crate::diagnostics::event("archive_extract_cancelled");
             return Err(ImageError("Carga cancelada.".into()));
         }
         if archive_stamp(&self.source_path)? != self.source_stamp {
@@ -341,13 +342,34 @@ impl ArchiveMemberRef {
         &'a self,
         should_cancel: &impl Fn() -> bool,
     ) -> ImageResult<MutexGuard<'a, ()>> {
+        let wait_started = crate::diagnostics::enabled().then(std::time::Instant::now);
         loop {
             if should_cancel() {
+                if let Some(wait_started) = wait_started {
+                    crate::diagnostics::elapsed("archive_member_lock_wait", wait_started.elapsed());
+                }
+                crate::diagnostics::event("archive_extract_cancelled");
                 return Err(ImageError("Carga cancelada.".into()));
             }
             match self.extraction_lock.try_lock() {
-                Ok(guard) => return Ok(guard),
-                Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+                Ok(guard) => {
+                    if let Some(wait_started) = wait_started {
+                        crate::diagnostics::elapsed(
+                            "archive_member_lock_wait",
+                            wait_started.elapsed(),
+                        );
+                    }
+                    return Ok(guard);
+                }
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    if let Some(wait_started) = wait_started {
+                        crate::diagnostics::elapsed(
+                            "archive_member_lock_wait",
+                            wait_started.elapsed(),
+                        );
+                    }
+                    return Ok(poisoned.into_inner());
+                }
                 Err(TryLockError::WouldBlock) => {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
@@ -383,13 +405,20 @@ impl ArchiveMemberRef {
             .map_err(ImageError::from)?;
         let mut image_bytes = 0u64;
         let mut buffer = [0u8; COPY_BUFFER_BYTES];
+        let measure_io = crate::diagnostics::enabled();
+        let mut zip_read = crate::diagnostics::Accumulator::new("archive_zip_read");
+        let mut temp_write = crate::diagnostics::Accumulator::new("archive_temp_write");
         loop {
             if should_cancel() {
+                crate::diagnostics::event("archive_extract_cancelled");
                 return Err(ImageError("Carga cancelada.".into()));
             }
-            let count = zipped_file
-                .read(&mut buffer)
-                .map_err(|error| archive_error(language, &error.to_string()))?;
+            let read_started = measure_io.then(std::time::Instant::now);
+            let read_result = zipped_file.read(&mut buffer);
+            if let Some(read_started) = read_started {
+                zip_read.add(read_started.elapsed());
+            }
+            let count = read_result.map_err(|error| archive_error(language, &error.to_string()))?;
             if count == 0 {
                 break;
             }
@@ -401,9 +430,12 @@ impl ArchiveMemberRef {
                     "This image in the ZIP exceeds the 512 MiB extraction limit.",
                 ));
             }
-            output
-                .write_all(&buffer[..count])
-                .map_err(ImageError::from)?;
+            let write_started = measure_io.then(std::time::Instant::now);
+            let write_result = output.write_all(&buffer[..count]);
+            if let Some(write_started) = write_started {
+                temp_write.add(write_started.elapsed());
+            }
+            write_result.map_err(ImageError::from)?;
         }
         if image_bytes != self.size {
             return Err(localized_error(
@@ -420,8 +452,13 @@ impl ArchiveMemberRef {
         should_cancel: &impl Fn() -> bool,
         language: Language,
     ) -> ImageResult<MutexGuard<'static, Option<ZipReader>>> {
+        let wait_started = crate::diagnostics::enabled().then(std::time::Instant::now);
         loop {
             if should_cancel() {
+                if let Some(wait_started) = wait_started {
+                    crate::diagnostics::elapsed("archive_reader_wait", wait_started.elapsed());
+                }
+                crate::diagnostics::event("archive_extract_cancelled");
                 return Err(ImageError("Carga cancelada.".into()));
             }
             let mut reader = match zip_reader_cache().try_lock() {
@@ -432,6 +469,9 @@ impl ArchiveMemberRef {
                     continue;
                 }
             };
+            if let Some(wait_started) = wait_started {
+                crate::diagnostics::elapsed("archive_reader_wait", wait_started.elapsed());
+            }
             if reader.as_ref().is_none_or(|cached| {
                 cached.path != self.source_path || cached.stamp != self.source_stamp
             }) {
@@ -439,6 +479,7 @@ impl ArchiveMemberRef {
                 if file_stamp(&file.metadata().map_err(ImageError::from)?) != self.source_stamp {
                     return Err(archive_changed_error(language));
                 }
+                let _open_span = crate::diagnostics::Span::new("archive_reader_open");
                 let archive = zip::ZipArchive::new(file)
                     .map_err(|error| archive_error(language, &error.to_string()))?;
                 *reader = Some(ZipReader {
@@ -804,6 +845,41 @@ mod tests {
             !directory.exists(),
             "temporary directory retained after the last lease"
         );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cancelled_archive_extract_removes_partial_file_and_can_retry() {
+        let path = test_archive_path("cancelled-extraction");
+        let data = vec![b'x'; COPY_BUFFER_BYTES + 1];
+        {
+            let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            writer.start_file("page.png", options).unwrap();
+            writer.write_all(&data).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let archive = ArchiveSession::open(&path, &|| false, Language::English).unwrap();
+        let member = archive.first_member().unwrap();
+        let checks = AtomicU64::new(0);
+        assert!(
+            member
+                .extract(
+                    &|| checks.fetch_add(1, Ordering::Relaxed) >= 4,
+                    Language::English,
+                )
+                .is_err()
+        );
+        let partial_path = member.path().with_extension("partial");
+        assert!(!member.path().exists());
+        assert!(!partial_path.exists());
+
+        member.extract(&|| false, Language::English).unwrap();
+        assert_eq!(fs::read(member.path()).unwrap(), data);
+        drop(member);
+        drop(archive);
         fs::remove_file(path).unwrap();
     }
 }

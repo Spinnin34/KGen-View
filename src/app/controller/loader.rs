@@ -258,6 +258,7 @@ impl DecodeService {
                                 (path, result, None)
                             };
                             if cancelled_during_preview || should_cancel() {
+                                crate::diagnostics::event("load_cancelled");
                                 continue;
                             }
                             worker_active.store(false,Ordering::Release);
@@ -344,31 +345,47 @@ impl DecodeService {
                                 || pending_has_work(&worker_prefetch_pending)
                         };
                         if should_cancel() {
+                            crate::diagnostics::event("prefetch_cancelled");
                             break;
                         }
+                        crate::diagnostics::event("prefetch_started");
                         let lease = archive_member.as_ref().map(|member| member.lease());
                         if let Some(member) = archive_member
                             && member.extract(&should_cancel, request.language).is_err()
                         {
                             if should_cancel() {
+                                crate::diagnostics::event("prefetch_cancelled");
                                 break;
                             }
+                            crate::diagnostics::event("prefetch_failed");
                             continue;
                         }
+                        let prefetch_decode_started =
+                            crate::diagnostics::enabled().then(Instant::now);
                         let Some(result) = ImageDocument::decode_prefetch_cancellable(
                             &path,
                             &should_cancel,
                             wic_factory.as_ref(),
                         ) else {
+                            if let Some(started) = prefetch_decode_started {
+                                crate::diagnostics::elapsed("prefetch_decode", started.elapsed());
+                            }
                             if should_cancel() {
+                                crate::diagnostics::event("prefetch_cancelled");
                                 break;
                             }
+                            crate::diagnostics::event("prefetch_skipped");
                             continue;
                         };
+                        if let Some(started) = prefetch_decode_started {
+                            crate::diagnostics::elapsed("prefetch_decode", started.elapsed());
+                        }
                         if should_cancel() {
+                            crate::diagnostics::event("prefetch_cancelled");
                             break;
                         }
                         if result.is_err() {
+                            crate::diagnostics::event("prefetch_failed");
                             continue;
                         }
                         {
@@ -391,9 +408,19 @@ impl DecodeService {
                             },
                         ) {
                             wake_prefetch_ack(&worker_prefetch_ack);
+                            crate::diagnostics::event("prefetch_delivery_failed");
                             break;
                         }
+                        let ack_started = crate::diagnostics::enabled().then(Instant::now);
                         wait_for_prefetch_ack(&worker_prefetch_ack, &should_cancel);
+                        if let Some(started) = ack_started {
+                            crate::diagnostics::elapsed("prefetch_ui_ack", started.elapsed());
+                        }
+                        if should_cancel() {
+                            crate::diagnostics::event("prefetch_cancelled");
+                            break;
+                        }
+                        crate::diagnostics::event("prefetch_acknowledged");
                     }
                 }
                 drop(wic_factory);

@@ -4,4 +4,5 @@
 mod controller;
 
 pub(crate) use controller::VIEWER_WINDOW_CLASS;
+pub(crate) use controller::benchmark_archive;
 pub use controller::{fatal_error, run};

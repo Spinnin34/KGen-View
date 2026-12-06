@@ -102,6 +102,50 @@ use file_service::{FileResult, FileService, FileTask};
 use folder_watch::FolderWatcher;
 use loader::{CatalogService, DecodeService, DecodeTarget};
 
+pub(crate) fn benchmark_archive(
+    path: &Path,
+    member_name: Option<&str>,
+    original: bool,
+) -> Result<(ImageDocument, usize, u64, Duration, Duration, Duration), String> {
+    let started = Instant::now();
+    let archive = ArchiveSession::open(path, &|| false, Language::English)
+        .map_err(|error| error.to_string())?;
+    let index_duration = started.elapsed();
+    let member = match member_name {
+        Some(name) => archive.member_ref_by_name(name),
+        None => archive.first_member(),
+    }
+    .ok_or_else(|| "No se encontr\u{00f3} el miembro solicitado en el ZIP.".to_owned())?;
+    let member_count = archive.member_count();
+    let lease = member.lease();
+    let extract_started = Instant::now();
+    member
+        .extract(&|| false, Language::English)
+        .map_err(|error| error.to_string())?;
+    let extraction_duration = extract_started.elapsed();
+    let member_bytes = fs::metadata(member.path())
+        .map_err(|error| error.to_string())?
+        .len();
+    let request = if original {
+        DecodeRequest::original(0)
+    } else {
+        DecodeRequest::preview((1920, 1080))
+    };
+    let decode_started = Instant::now();
+    let mut document = ImageDocument::decode_request(member.path(), &|| false, None, &request)
+        .map_err(|error| error.to_string())?;
+    let decode_duration = decode_started.elapsed();
+    document.source_lease = Some(lease as Arc<dyn crate::imaging::SourceLease>);
+    Ok((
+        document,
+        member_count,
+        member_bytes,
+        index_duration,
+        extraction_duration,
+        decode_duration,
+    ))
+}
+
 pub(crate) const VIEWER_WINDOW_CLASS: PCWSTR = w!("KGenView.MainWindow");
 const WM_LOAD_DONE: u32 = WM_APP + 1;
 const WM_PREFETCH_DONE: u32 = WM_APP + 2;

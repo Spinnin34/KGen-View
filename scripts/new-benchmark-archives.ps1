@@ -13,6 +13,7 @@ $OutputDirectory = Join-Path $FixtureDirectory 'archives'
 [void][IO.Directory]::CreateDirectory($OutputDirectory)
 $Seed = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\resources\kgen-view-logo.png'))
 $ManyPagesPath = Join-Path $OutputDirectory "cbz-many-$PageCount-pages.cbz"
+$SmallControlDirectory = Join-Path $FixtureDirectory "control-many-$PageCount-pages"
 
 function New-ZipFixture {
     param(
@@ -53,6 +54,16 @@ New-ZipFixture $ManyPagesPath {
     } finally { $InputStream.Dispose() }
 }
 
+# Keep an unpacked control with the same page bytes and names. Copy only files
+# that are missing so repeated fixture generation never replaces user data.
+[void][IO.Directory]::CreateDirectory($SmallControlDirectory)
+for ($Index = 1; $Index -le $PageCount; $Index++) {
+    $PagePath = Join-Path $SmallControlDirectory ('page{0:D5}.png' -f $Index)
+    if (-not (Test-Path -LiteralPath $PagePath -PathType Leaf)) {
+        [IO.File]::Copy($Seed, $PagePath)
+    }
+}
+
 $HeavySources = @(
     [pscustomobject]@{ Name = 'photo-24mp.jpg'; Path = (Join-Path $FixtureDirectory 'photo-24mp.jpg') },
     [pscustomobject]@{ Name = 'photo-60mp.jpg'; Path = (Join-Path $FixtureDirectory 'photo-60mp.jpg') }
@@ -71,6 +82,14 @@ foreach ($Source in $HeavySources) {
         throw "Falta $($Source.Name). Genera primero las imágenes con scripts/new-benchmark-fixtures.ps1."
     }
 }
+$HeavyControlDirectory = Join-Path $FixtureDirectory 'control-heavy-jpeg'
+[void][IO.Directory]::CreateDirectory($HeavyControlDirectory)
+foreach ($Source in $HeavySources) {
+    $ControlPath = Join-Path $HeavyControlDirectory $Source.Name
+    if (-not (Test-Path -LiteralPath $ControlPath -PathType Leaf)) {
+        [IO.File]::Copy($Source.Path, $ControlPath)
+    }
+}
 $HeavyZipPath = Join-Path $OutputDirectory $(if ($IncludeLargePng) { 'zip-heavy-jpeg-png.zip' } else { 'zip-heavy-jpeg.zip' })
 New-ZipFixture $HeavyZipPath {
     param($Archive)
@@ -85,3 +104,5 @@ New-ZipFixture $HeavyZipPath {
 
 Get-ChildItem -LiteralPath $OutputDirectory -File -Include '*.cbz', '*.zip' |
     Select-Object Name, Length, LastWriteTime
+Get-Item -LiteralPath $SmallControlDirectory, $HeavyControlDirectory |
+    Select-Object Name, FullName

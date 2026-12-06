@@ -117,7 +117,42 @@ Para incluir PNG grandes, que requieren más espacio y tardan más en generarse:
 
 Abre cada archivo en la aplicación con `KGEN_PERF=1`, recorre páginas con la rueda y guarda la salida por separado. Repite cada perfil varias veces y compara mediana y p95 de `archive_index`, `archive_extract`, `decode`, `first_visible_cache_hit` y `first_visible_cold`. Registra también el máximo de memoria privada/residente del proceso; `cpu_bytes` y `cpu_peak` solo representan reservas que la aplicación controla. ZIP usa un único lector compartido en caché; la precarga lo libera al cancelarse ante una petición visible. El cambio no añade trabajadores ni presupuestos de memoria.
 
-Los archivos ZIP sintéticos se crean mediante copia por bloques, sin cargar las imágenes completas en memoria. Se conservan los archivos existentes: para generar un perfil nuevo, usa otro `-PageCount` o elimina manualmente el artefacto concreto dentro de `target/performance-fixtures/archives`.
+Los archivos ZIP sintéticos se crean mediante copia por bloques, sin cargar las imágenes completas en memoria. El generador conserva los archivos existentes y también crea controles sueltos con los mismos bytes: `control-many-<PageCount>-pages` y `control-heavy-jpeg`.
+
+Para medir indexado, extracción y decodificación en procesos nuevos, y compararlos con los controles sueltos:
+
+```powershell
+cargo build --locked --release
+.\scripts\benchmark-archives.ps1 -ArchivePath 'target/performance-fixtures/archives/cbz-many-1000-pages.cbz' -Iterations 20
+.\scripts\benchmark-archives.ps1 -ArchivePath 'target/performance-fixtures/archives/zip-heavy-jpeg.zip' -MemberName @('pages/photo-24mp.jpg','pages/photo-60mp.jpg') -Iterations 20
+.\scripts\benchmark.ps1 -ImagePath @('target/performance-fixtures/control-many-1000-pages/page00001.png','target/performance-fixtures/control-heavy-jpeg/photo-24mp.jpg','target/performance-fixtures/control-heavy-jpeg/photo-60mp.jpg') -Iterations 20
+```
+
+Para medir la rueda, los aciertos reales de caché y el primer dibujo, usa una sesión de escritorio interactiva:
+
+```powershell
+.\scripts\benchmark-archive-navigation.ps1 -Path @('target/performance-fixtures/archives/cbz-many-1000-pages.cbz','target/performance-fixtures/control-many-1000-pages/page00001.png') -Mode prefetched -Iterations 20
+.\scripts\benchmark-archive-navigation.ps1 -Path @('target/performance-fixtures/archives/zip-heavy-jpeg.zip','target/performance-fixtures/control-heavy-jpeg/photo-24mp.jpg') -Mode prefetched -Iterations 20
+```
+
+`immediate` navega al mostrar la primera imagen sin esperar a la precarga; el evento `navigation_cache_hit` o `navigation_cache_miss` registra el resultado real, ya que una página pequeña puede precargarse antes de que llegue la rueda. `prefetched` espera una inserción en caché antes de navegar. Ambos modos registran `first_visible_cache_hit` o `first_visible_cold`, además del pico de memoria privada y residente.
+
+Con `KGEN_PERF=1`, `archive_reader_wait` y `archive_member_lock_wait` separan las esperas de mutex; `archive_zip_read` mide las lecturas/descompresión, `archive_temp_write` las llamadas de escritura, `archive_extract` el total, `decode` la decodificación, `prefetch_decode` el trabajo especulativo y `prefetch_ui_ack` la espera de entrega a la interfaz. Los eventos muestran cancelaciones, fallos e inserciones de precarga. No incluyen rutas ni nombres de miembros.
+
+#### Referencia ZIP/CBZ del 6 de diciembre de 2026
+
+Windows 10.0.26300, 16 procesadores lógicos, Rust 1.99.0, compilación `release`, 20 procesos nuevos por entrada y vista previa de hasta 1920 × 1080. La caché del sistema operativo no se vació. Los controles JPEG y PNG contienen copias idénticas a los miembros de los archivos.
+
+| Entrada | Total p50 / p95 | Indexado p50 / p95 | Extracción p50 / p95 | Decodificación p50 / p95 | Pico residente mediano |
+|---|---:|---:|---:|---:|---:|
+| CBZ, 1.000 páginas pequeñas | 25,7 / 27,5 ms | 15,2 / 17,6 ms | 3,0 / 3,3 ms | 6,6 / 7,8 ms | 17,0 MiB |
+| PNG suelto, control | 6,9 / 8,7 ms | — | — | 6,8 / 8,6 ms | 15,8 MiB |
+| ZIP, JPEG de 24 MP | 239 / 259 ms | 1,0 / 1,2 ms | 59 / 68 ms | 179 / 194 ms | 61,0 MiB |
+| JPEG suelto de 24 MP, control | 170 / 192 ms | — | — | 169 / 192 ms | 60,4 MiB |
+| ZIP, JPEG de 60 MP | 528 / 737 ms | 1,0 / 1,2 ms | 152 / 361 ms | 370 / 414 ms | 43,8 MiB |
+| JPEG suelto de 60 MP, control | 367 / 371 ms | — | — | 366 / 370 ms | 43,3 MiB |
+
+En estas ejecuciones secuenciales, `archive_reader_wait` fue 0 ms; no se confirmó contención del lector compartido. En los JPEG grandes dominaron WIC y la E/S temporal: para 60 MP, la mediana fue 370 ms de decodificación y 152 ms de extracción, de los que 93 ms correspondieron a escrituras y 56 ms a lectura del miembro ZIP. El p95 de extracción de 60 MP incluye una muestra de 366 ms; el p90 fue 166 ms. Un buffer fijo de 256 KiB redujo la mediana de extracción de 59 a 56 ms para 24 MP y de 152 a 149 ms para 60 MP en una serie; una segunda variante que ajustaba la asignación al tamaño del miembro volvió a 60 y 157 ms. Como no se confirmó una mejora repetible en ambas cargas, se conservó el buffer original de 128 KiB y no se cambió de códec. La mediana y el p95 de dibujo requieren la sesión interactiva descrita arriba.
 
 ## Calidad y aceptación
 

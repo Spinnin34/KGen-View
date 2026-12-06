@@ -167,6 +167,7 @@ impl AppState {
             self.load_time_ms = 0;
             self.first_visible_cache_hit = true;
             self.first_visible = self.load_started.take();
+            crate::diagnostics::event("navigation_cache_hit");
             self.accept_load(LoadPayload {
                 generation,
                 path: cached_path,
@@ -212,6 +213,7 @@ impl AppState {
             self.load_time_ms = 0;
             self.first_visible_cache_hit = true;
             self.first_visible = self.load_started.take();
+            crate::diagnostics::event("navigation_cache_hit");
             self.accept_load(LoadPayload {
                 generation,
                 path,
@@ -221,6 +223,7 @@ impl AppState {
             return;
         }
 
+        crate::diagnostics::event("navigation_cache_miss");
         self.update_status(Some(tr(self.lang(), Text::Loading)));
         self.loader.submit(
             generation,
@@ -572,7 +575,11 @@ impl AppState {
             return;
         }
         let Ok(document) = payload.result else { return };
+        let path = payload.path.clone();
         self.cache_document(payload.path, document);
+        if self.cache.iter().any(|(cached, _)| cached == &path) {
+            crate::diagnostics::event("prefetch_cache_insert");
+        }
     }
 
     pub(super) fn retain_active_archive_session(&mut self) {
