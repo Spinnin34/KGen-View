@@ -13,3 +13,4 @@ pub mod text;
 pub mod theme;
 pub mod tray;
 pub mod updater;
+pub mod video_preview;

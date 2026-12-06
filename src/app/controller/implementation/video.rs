@@ -4,6 +4,7 @@ use crate::{
         Control, MAX_VOLUME, MediaDetails, Phase, Playback, PlaybackStatus, Preferences,
         report_failure,
     },
+    platform::video_preview::{Frame as PreviewFrame, Preview},
     ui::video::{
         Action, Activity, EdgeLayout, EdgeZone, Hit, Layer, LayerKind, MenuCommand, MenuHit,
         MenuPage, MenuRow, Model, Painter, PanelLayout, ProgressLine, RATES, VideoMenu, VolumeHit,
@@ -13,7 +14,7 @@ use crate::{
 use windows::Win32::UI::{
     HiDpi::GetDpiForWindow,
     WindowsAndMessaging::{
-        GA_ROOTOWNER, GetAncestor, GetCursorPos, IsWindowVisible, SW_HIDE, SetCursor,
+        GA_ROOTOWNER, GetAncestor, GetCursorPos, IsWindowVisible, KillTimer, SW_HIDE, SetCursor,
         WM_CAPTURECHANGED, WM_SETCURSOR, WS_CHILD, WS_DISABLED, WS_EX_NOPARENTNOTIFY,
         WindowFromPoint,
     },
@@ -130,6 +131,7 @@ pub(in crate::app::controller) struct VideoView {
     preferences: Preferences,
     panel: Option<VideoPanel>,
     notice: Option<String>,
+    preview: Option<Preview>,
 }
 
 struct VideoPanel {
@@ -155,6 +157,7 @@ struct VideoPanel {
     cursor_activity: Instant,
     seek_emphasis: f32,
     seek_animation_at: Instant,
+    preview_frame: Option<PreviewFrame>,
 }
 
 impl VideoPanel {
@@ -182,6 +185,7 @@ impl VideoPanel {
             cursor_activity: Instant::now(),
             seek_emphasis: 0.0,
             seek_animation_at: Instant::now(),
+            preview_frame: None,
         }
     }
 
@@ -278,7 +282,6 @@ struct VolumeFrame {
     size: windows::Win32::Foundation::SIZE,
     value: i32,
     muted: bool,
-    hover: Option<VolumeHit>,
     pressed: Option<VolumeHit>,
 }
 
@@ -319,21 +322,13 @@ impl SidePanel {
             size: layout.size,
             value: preferences.volume,
             muted: preferences.muted,
-            hover: self.hover,
             pressed: self.pressed,
         };
         if self.layer.visible && self.last_frame.as_ref() == Some(&frame) {
             return Ok(());
         }
         self.layer.render(origin, layout.size, |target| {
-            VolumePainter::draw(
-                &mut self.painter,
-                target,
-                layout,
-                preferences,
-                self.hover,
-                self.pressed,
-            )
+            VolumePainter::draw(&mut self.painter, target, layout, preferences, self.pressed)
         })?;
         self.last_frame = Some(frame);
         Ok(())
@@ -389,6 +384,7 @@ impl VideoView {
             resize_pending: false,
             preferences: Preferences::default(),
             notice: None,
+            preview: None,
         })
     }
 
@@ -519,6 +515,7 @@ impl AppState {
             return;
         };
         view.active = true;
+        view.preview = Preview::new(path.clone()).ok();
         view.preferences = saved_preferences;
         view.media = None;
         view.previous_position = None;
@@ -534,6 +531,8 @@ impl AppState {
         view.playhead = Playhead::new(Instant::now());
         if let Some(panel) = &mut view.panel {
             panel.clear_input();
+            panel.preview_frame = None;
+            panel.painter = None;
             panel.set_timer(self.hwnd, IDLE_INTERVAL_MS);
         }
         self.layout_video();
@@ -551,6 +550,7 @@ impl AppState {
     pub(super) fn stop_video(&mut self) {
         if let Some(view) = self.video.as_deref_mut().filter(|view| view.active) {
             view.active = false;
+            view.preview = None;
             view.media = None;
             self.active_path = None;
             if let Some(panel) = &mut view.panel {
@@ -776,6 +776,7 @@ impl AppState {
             pressed: panel.pressed,
             seek_hover: panel.seek_hover,
             seek_emphasis: panel.seek_emphasis,
+            preview_frame: None,
             focus: panel.focus,
             drag: panel.drag,
             activity: view.activity(now),
@@ -803,7 +804,7 @@ impl AppState {
         let activity = view.activity(now);
         let show = foreground && panel.wants_visible(view.controls_pinned(activity), now);
         if show && let Some(layout) = &panel.layout {
-            let model = Self::video_model(
+            let mut model = Self::video_model(
                 view,
                 &panel,
                 language,
@@ -811,6 +812,7 @@ impl AppState {
                 self.update_available.is_some(),
                 now,
             );
+            model.preview_frame = panel.preview_frame.as_ref();
             let mut origin = layout.offset;
             unsafe {
                 let _ = ClientToScreen(self.hwnd, &mut origin);
@@ -884,8 +886,13 @@ impl AppState {
         } else {
             IDLE_INTERVAL_MS
         };
-        if !view.closing {
+        if !view.closing && !unsafe { IsIconic(self.hwnd).as_bool() } {
             panel.set_timer(self.hwnd, interval);
+        } else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_VIDEO_PANEL);
+            }
+            panel.timer_interval = 0;
         }
         view.panel = Some(panel);
     }
@@ -996,6 +1003,20 @@ impl AppState {
                 panel.drag = Some(layout.seek_fraction(local.x, status.duration_ms, chapters));
             }
         }
+        let target_preview = panel
+            .drag
+            .or(panel.seek_hover)
+            .map(|fraction| (status.duration_ms as f64 * f64::from(fraction)) as i64);
+        let mut preview_changed = false;
+        if let Some(preview) = &mut view.preview {
+            if let Some(position) = target_preview {
+                preview.request(position);
+            }
+            if let Some(frame) = preview.take() {
+                panel.preview_frame = Some(frame);
+                preview_changed = true;
+            }
+        }
         let previous_emphasis = panel.seek_emphasis;
         let target = if status.seekable && (panel.hover == Some(Hit::Seek) || panel.drag.is_some())
         {
@@ -1010,6 +1031,7 @@ impl AppState {
             != panel.layer.visible
             || before != (panel.hover, panel.seek_hover, panel.drag, panel.focus)
             || previous_emphasis != panel.seek_emphasis
+            || preview_changed
             || panel.timeline_changed(status, now)
             || (panel.layer.visible && activity != panel.painted_activity);
         if let Some(menu) = &mut panel.menu
@@ -1074,6 +1096,36 @@ impl AppState {
             self.render_video_panel();
         } else {
             self.hide_video_panel();
+        }
+    }
+
+    pub(super) fn video_window_minimized(&mut self) {
+        crate::ui::video::set_video_cursor_hidden(false);
+        if let Some(panel) = self
+            .video
+            .as_deref_mut()
+            .filter(|view| view.active && !view.closing)
+            .and_then(|view| view.panel.as_mut())
+        {
+            panel.layer.hide();
+            if let Some(menu) = &mut panel.menu {
+                menu.close();
+            }
+            if let Some(progress) = &mut panel.progress {
+                progress.hide();
+            }
+            if let Some(volume) = &mut panel.volume {
+                volume.layer.hide();
+            }
+            panel.clear_input();
+            panel.cursor = None;
+            panel.zone = EdgeZone::None;
+            panel.timer_interval = 0;
+            panel.last_panel_paint = None;
+            panel.painted_activity = None;
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_VIDEO_PANEL);
         }
     }
 
@@ -1523,6 +1575,27 @@ mod tests {
         assert_eq!((pressed, drag), (None, None));
         assert_eq!(
             input(WM_LBUTTONUP, None, 1.0, &mut pressed, &mut drag),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn toolbar_click_requires_the_same_target_and_is_cancelled_with_capture_loss() {
+        let target = Some(Hit::Button(Action::Volume));
+        let (mut pressed, mut drag) = (None, None);
+        assert_eq!(
+            panel_pointer_input(WM_LBUTTONDOWN, target, 0.0, true, &mut pressed, &mut drag),
+            (None, None)
+        );
+        assert_eq!(
+            panel_pointer_input(WM_LBUTTONUP, target, 0.0, true, &mut pressed, &mut drag),
+            (Some(Action::Volume), None)
+        );
+
+        panel_pointer_input(WM_LBUTTONDOWN, target, 0.0, true, &mut pressed, &mut drag);
+        panel_pointer_input(WM_CAPTURECHANGED, None, 0.0, true, &mut pressed, &mut drag);
+        assert_eq!(
+            panel_pointer_input(WM_LBUTTONUP, target, 0.0, true, &mut pressed, &mut drag),
             (None, None)
         );
     }

@@ -2,7 +2,9 @@ use super::*;
 use crate::ui::theme::MenuPalette;
 use windows::Win32::{
     Graphics::{
-        Direct2D::ID2D1Factory, DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING, Gdi::ClientToScreen,
+        Direct2D::ID2D1Factory,
+        DirectWrite::{DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING},
+        Gdi::ClientToScreen,
     },
     UI::WindowsAndMessaging::GetClientRect,
 };

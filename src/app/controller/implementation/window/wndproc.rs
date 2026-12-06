@@ -14,8 +14,8 @@ use windows::Win32::UI::{
     },
     WindowsAndMessaging::{
         ENDSESSION_CLOSEAPP, GetCursorPos, HMENU, SC_KEYMENU, SW_RESTORE, SetCursor, ShowWindow,
-        WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_ENDSESSION, WM_INITMENUPOPUP, WM_LBUTTONUP,
-        WM_MOVE, WM_QUERYENDSESSION, WM_SETCURSOR, WM_SYSCOMMAND,
+        WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_ENDSESSION,
+        WM_INITMENUPOPUP, WM_LBUTTONUP, WM_MOVE, WM_QUERYENDSESSION, WM_SETCURSOR, WM_SYSCOMMAND,
     },
 };
 
@@ -101,6 +101,9 @@ pub(super) unsafe extern "system" fn window_proc(
             state.set_animation_timer();
             state.schedule_view();
             state.layout_video();
+            if minimized {
+                state.video_window_minimized();
+            }
             if let Some(target) = &state.target {
                 let width = loword(lparam.0 as usize) as u32;
                 let height = hiword(lparam.0 as usize) as u32;
@@ -159,6 +162,10 @@ pub(super) unsafe extern "system" fn window_proc(
             {
                 state.begin_update_check(false);
             }
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_ACTIVATEAPP if wparam.0 == 0 => {
+            state.video_activation_changed(false);
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         WM_SETCURSOR if video_cursor_hidden() => {

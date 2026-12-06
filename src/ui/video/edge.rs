@@ -252,7 +252,6 @@ impl VolumePainter {
         target: &ID2D1DCRenderTarget,
         layout: VolumeLayout,
         preferences: Preferences,
-        hover: Option<VolumeHit>,
         pressed: Option<VolumeHit>,
     ) -> Result<()> {
         let scale = layout.scale;
@@ -324,8 +323,6 @@ impl VolumePainter {
         );
         let knob = layout.track_y(preferences.volume);
         let nominal = layout.track_y(100);
-        let dragging = pressed == Some(VolumeHit::Track);
-        let active = dragging || hover == Some(VolumeHit::Track);
         let fill_color = if preferences.muted { MUTED } else { ACCENT };
         fill(rail, 3.0, TRACK);
         if knob < rail.bottom {
@@ -341,39 +338,8 @@ impl VolumePainter {
                 fill(boosted, radius, HOT_ACCENT);
             }
         }
-        unsafe {
-            brush.SetColor(&MUTED);
-            for sign in [-1.0, 1.0] {
-                let x = center + sign * 9.5 * scale;
-                let mark = PxRect::new(
-                    x - 2.2 * scale,
-                    nominal - 0.6 * scale,
-                    x + 2.2 * scale,
-                    nominal + 0.6 * scale,
-                );
-                target.FillRoundedRectangle(&mark.as_rounded(0.6 * scale), brush);
-            }
-        }
-        draw_thumb(
-            target,
-            brush,
-            center,
-            knob,
-            scale,
-            active,
-            dragging,
-            preferences.muted,
-        );
-        if hover == Some(VolumeHit::Mute) {
-            fill(
-                layout.mute,
-                5.0,
-                if pressed == Some(VolumeHit::Mute) {
-                    rgb(0x555555)
-                } else {
-                    HOVER
-                },
-            );
+        if pressed == Some(VolumeHit::Mute) {
+            fill(layout.mute, 5.0, rgb(0x555555));
         }
         label(
             &[speaker_glyph(preferences)],

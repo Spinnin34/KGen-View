@@ -3,17 +3,19 @@ use windows::{
         Foundation::{POINT, RECT, SIZE},
         Graphics::{
             Direct2D::{
-                Common::D2D1_COLOR_F, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-                ID2D1DCRenderTarget, ID2D1SolidColorBrush,
+                Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT},
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, ID2D1Bitmap, ID2D1DCRenderTarget,
+                ID2D1SolidColorBrush,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
-                IDWriteTextFormat,
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+                IDWriteFactory, IDWriteTextFormat,
             },
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         },
     },
     core::{PCWSTR, Result, w},
@@ -22,6 +24,7 @@ use windows::{
 use crate::{
     i18n::Language,
     platform::playback::{Chapter, MediaDetails, Phase, PlaybackStatus, Preferences},
+    platform::video_preview::{Frame as PreviewFrame, quantized_position_ms},
 };
 
 use super::{layout::PxRect, theme::rgb};
@@ -39,11 +42,9 @@ pub use menu::{MenuCommand, MenuHit, MenuPage, MenuRow, VideoMenu};
 
 const ACCENT: D2D1_COLOR_F = rgb(0xffffff);
 const HOT_ACCENT: D2D1_COLOR_F = rgb(0xffffff);
-const ACCENT_HALO: D2D1_COLOR_F = D2D1_COLOR_F { a: 0.19, ..ACCENT };
 const INK: D2D1_COLOR_F = rgb(0xf4f4f4);
 const MUTED: D2D1_COLOR_F = rgb(0xb4b4b8);
 const TRACK: D2D1_COLOR_F = rgb(0x494950);
-const HAIRLINE: D2D1_COLOR_F = rgb(0x3d3d42);
 const PANEL: D2D1_COLOR_F = D2D1_COLOR_F {
     a: 0.96,
     ..rgb(0x050505)
@@ -83,23 +84,24 @@ impl PanelLayout {
             return None;
         }
         let scale = dpi_scale
-            .min(height as f32 / 96.0)
-            .min(width as f32 / 270.0);
+            .min(height as f32 / 76.0)
+            .min(width as f32 / 230.0);
         let inset = horizontal_inset(width, scale);
+        let preview_space = (136.0 * scale).min((height as f32 - 48.0 * scale).max(22.0 * scale));
         let size = SIZE {
             cx: width - 2 * inset,
-            cy: (78.0 * scale).round() as i32,
+            cy: (preview_space + 34.0 * scale).round() as i32,
         };
         let width = size.cx as f32;
         let offset = POINT {
             x: client.left + inset,
             y: client.bottom - size.cy - (10.0 * scale).round() as i32,
         };
-        let top = 25.0 * scale;
+        let top = preview_space;
         let bottom = size.cy as f32;
-        let play_surface = PxRect::new(0.0, top, 76.0 * scale, bottom);
-        let body = PxRect::new(84.0 * scale, top, width, bottom);
-        let button_width = 37.0 * scale;
+        let play_surface = PxRect::new(0.0, top, 54.0 * scale, bottom);
+        let body = PxRect::new(61.0 * scale, top, width, bottom);
+        let button_width = 32.0 * scale;
         let buttons_left = width - 3.0 * button_width - 3.0 * scale;
         let seek = PxRect::new(
             body.left + 10.0 * scale,
@@ -253,6 +255,7 @@ pub struct Model<'a> {
     pub pressed: Option<Hit>,
     pub seek_hover: Option<f32>,
     pub seek_emphasis: f32,
+    pub preview_frame: Option<&'a PreviewFrame>,
     pub focus: Option<Action>,
     pub drag: Option<f32>,
     pub activity: Option<Activity>,
@@ -338,10 +341,9 @@ pub fn rate_label(rate: f32, language: Language) -> String {
 pub struct Painter {
     scale: f32,
     icons: IDWriteTextFormat,
-    time: IDWriteTextFormat,
-    caption: IDWriteTextFormat,
     label: IDWriteTextFormat,
     brush: ID2D1SolidColorBrush,
+    thumbnail: Option<(i64, usize, ID2D1Bitmap)>,
 }
 
 fn speaker_glyph(preferences: Preferences) -> u16 {
@@ -382,11 +384,10 @@ impl Painter {
             let format = |name, size, align| text_format(&factory, name, size * scale, align);
             Ok(Self {
                 scale,
-                icons: format(w!("Segoe MDL2 Assets"), 18.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                time: format(w!("Consolas"), 11.5, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                caption: format(w!("Segoe UI"), 11.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                icons: format(w!("Segoe MDL2 Assets"), 15.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 label: format(w!("Segoe UI"), 11.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 brush: target.CreateSolidColorBrush(&rgb(0xf1f1f6), None)?,
+                thumbnail: None,
             })
         }
     }
@@ -403,12 +404,17 @@ impl Painter {
         {
             *painter = Some(Self::new(target, layout.scale)?);
         }
-        let painter = painter.as_ref().unwrap();
+        let painter = painter.as_mut().unwrap();
         unsafe { painter.scene(target, layout, model) };
         Ok(())
     }
 
-    unsafe fn scene(&self, target: &ID2D1DCRenderTarget, layout: &PanelLayout, model: &Model<'_>) {
+    unsafe fn scene(
+        &mut self,
+        target: &ID2D1DCRenderTarget,
+        layout: &PanelLayout,
+        model: &Model<'_>,
+    ) {
         const DISABLED: D2D1_COLOR_F = rgb(0x77777b);
         let scale = layout.scale;
         let brush = &self.brush;
@@ -456,9 +462,9 @@ impl Painter {
                 let half_width = (activity.chars().count() as f32 * 3.2 + 8.0) * scale;
                 let badge = PxRect::new(
                     center - half_width,
-                    scale,
+                    (layout.seek.top - 24.0 * scale).max(0.0),
                     center + half_width,
-                    layout.seek.top + scale,
+                    layout.seek.top - 2.0 * scale,
                 );
                 unsafe {
                     brush.SetColor(&PANEL);
@@ -470,8 +476,7 @@ impl Painter {
             let y = (seek.top + seek.bottom) * 0.5;
             let x = layout.playhead_x(model.status, model.drag);
             let preview_x = preview.map(|fraction| seek.left + (seek.right - seek.left) * fraction);
-            let active = preview.is_some();
-            let half = (2.8 + 0.9 * model.seek_emphasis.clamp(0.0, 1.0)) * scale;
+            let half = (1.7 + 1.5 * model.seek_emphasis.clamp(0.0, 1.0)) * scale;
             let rail = PxRect::new(seek.left, y - half, seek.right, y + half);
             unsafe {
                 brush.SetColor(&TRACK);
@@ -507,86 +512,109 @@ impl Painter {
                         last_x = marker;
                     }
                 }
-                if let Some(cursor) = preview_x
-                    && model.drag.is_none()
-                    && (cursor - x).abs() > 6.0 * scale
-                {
-                    brush.SetColor(&HOT_ACCENT);
-                    let marker = PxRect::new(
-                        cursor - 0.7 * scale,
-                        y - 5.8 * scale,
-                        cursor + 0.7 * scale,
-                        y + 5.8 * scale,
-                    );
-                    target.FillRoundedRectangle(&marker.as_rounded(0.7 * scale), brush);
-                }
-                if model.status.seekable && active {
-                    draw_thumb(
-                        target,
-                        brush,
-                        x,
-                        y,
-                        scale,
-                        active,
-                        model.drag.is_some(),
-                        false,
-                    );
-                }
             }
             if let Some((fraction, cursor)) = preview.zip(preview_x) {
                 let milliseconds = timeline_elapsed(model.status, Some(fraction));
-                let timecode = format!("{}.{:03}", time_label(milliseconds), milliseconds % 1000);
+                let timecode = time_label(milliseconds);
                 let chapter = layout
                     .chapter_near(fraction, model.status.duration_ms, chapters)
                     .map(|chapter| chapter.name.as_str())
                     .filter(|name| !name.is_empty());
-                let gap = 8.0 * scale;
-                let time_width = timecode.len() as f32 * 6.4 * scale + 2.0 * gap;
-                let max_extra =
-                    (layout.body.right - time_width - 2.0 * gap).clamp(0.0, 176.0 * scale);
-                let chapter = chapter.filter(|_| max_extra >= 50.0 * scale);
-                let extra = chapter.map_or(0.0, |name| {
-                    ((name.chars().count() as f32 * 5.8 + 18.0) * scale).min(max_extra)
+                let frame = model.preview_frame.filter(|frame| {
+                    frame.position_ms
+                        == quantized_position_ms(
+                            (model.status.duration_ms as f64 * f64::from(fraction)) as i64,
+                        )
                 });
-                let width = time_width + extra;
-                let left = (cursor - width * 0.5).clamp(0.0, (layout.body.right - width).max(0.0));
-                let badge =
-                    PxRect::new(left + 0.5, 0.5, left + width - 0.5, seek.top + 1.0 * scale);
+                let image_height = if frame.is_some() {
+                    (seek.top - 29.0 * scale).clamp(0.0, 108.0 * scale)
+                } else {
+                    0.0
+                };
+                let width = if image_height > 20.0 * scale {
+                    (192.0 * scale).min(layout.size.cx as f32)
+                } else {
+                    (64.0 * scale).min(layout.size.cx as f32)
+                };
+                let left =
+                    (cursor - width * 0.5).clamp(0.0, (layout.size.cx as f32 - width).max(0.0));
+                let bottom = seek.top - 4.0 * scale;
+                let badge = PxRect::new(
+                    left,
+                    bottom - image_height - 22.0 * scale,
+                    left + width,
+                    bottom,
+                );
                 unsafe {
                     let rounded = badge.as_rounded(5.0 * scale);
-                    brush.SetColor(&rgb(0x252429));
+                    brush.SetColor(&rgb(0x101010));
                     target.FillRoundedRectangle(&rounded, brush);
-                    brush.SetColor(&HAIRLINE);
-                    target.DrawRoundedRectangle(&rounded, brush, 1.0, None);
                 }
+                if let Some(frame) = frame
+                    && image_height > 20.0 * scale
+                {
+                    let key = (frame.position_ms, frame.pixels.as_ptr() as usize);
+                    if self
+                        .thumbnail
+                        .as_ref()
+                        .is_none_or(|(time, ptr, _)| (*time, *ptr) != key)
+                    {
+                        let properties = D2D1_BITMAP_PROPERTIES {
+                            pixelFormat: D2D1_PIXEL_FORMAT {
+                                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                            },
+                            dpiX: 96.0,
+                            dpiY: 96.0,
+                        };
+                        self.thumbnail = unsafe {
+                            target.CreateBitmap(
+                                D2D_SIZE_U {
+                                    width: frame.width,
+                                    height: frame.height,
+                                },
+                                Some(frame.pixels.as_ptr().cast()),
+                                frame.width * 4,
+                                &properties,
+                            )
+                        }
+                        .ok()
+                        .map(|bitmap| (key.0, key.1, bitmap));
+                    }
+                    if let Some((_, _, bitmap)) = &self.thumbnail {
+                        let factor =
+                            (width / frame.width as f32).min(image_height / frame.height as f32);
+                        let w = frame.width as f32 * factor;
+                        let h = frame.height as f32 * factor;
+                        let image = PxRect::new(
+                            left + (width - w) * 0.5,
+                            badge.top + (image_height - h) * 0.5,
+                            left + (width + w) * 0.5,
+                            badge.top + (image_height + h) * 0.5,
+                        );
+                        unsafe {
+                            target.DrawBitmap(
+                                bitmap,
+                                Some(&image.as_d2d()),
+                                1.0,
+                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                None,
+                            )
+                        };
+                    }
+                }
+                let caption = chapter
+                    .filter(|_| image_height > 20.0 * scale)
+                    .map_or(timecode.clone(), |name| format!("{timecode}  {name}"));
                 label(
-                    &timecode,
+                    &caption,
                     PxRect {
-                        left: left + gap,
-                        right: left + time_width,
+                        top: bottom - 22.0 * scale,
                         ..badge
                     },
-                    &self.time,
+                    &self.label,
                     &INK,
                 );
-                if let Some(chapter) = chapter {
-                    let max_chars = ((extra - gap) / (6.1 * scale)).floor() as usize;
-                    let mut text: String = chapter.chars().take(max_chars).collect();
-                    if text.len() < chapter.len() {
-                        text.pop();
-                        text.push('…');
-                    }
-                    label(
-                        &text,
-                        PxRect {
-                            left: left + time_width,
-                            right: badge.right - gap,
-                            ..badge
-                        },
-                        &self.caption,
-                        &MUTED,
-                    );
-                }
             }
         }
         for (button, rect) in &layout.buttons {
@@ -601,8 +629,18 @@ impl Painter {
                 let x = (rect.left + rect.right) * 0.5;
                 let y = (rect.top + rect.bottom) * 0.5;
                 let square = PxRect::new(x - size, y - size, x + size, y + size);
-                let button_shape = square.as_rounded((8.0 * scale).min(size));
-                if enabled && (highlighted || (*button == Action::Volume && model.volume_open)) {
+                let button_shape = if *button == Action::Play {
+                    rect.as_rounded(5.0 * scale)
+                } else {
+                    square.as_rounded((5.0 * scale).min(size))
+                };
+                let hover_background =
+                    !matches!(*button, Action::Volume | Action::More | Action::Fullscreen);
+                if enabled
+                    && (pressed
+                        || (hover_background
+                            && (highlighted || (*button == Action::Volume && model.volume_open))))
+                {
                     let background = if pressed { rgb(0x555555) } else { HOVER };
                     brush.SetColor(&background);
                     target.FillRoundedRectangle(&button_shape, brush);
@@ -641,7 +679,8 @@ impl Painter {
                 ((text.chars().count() as f32 * 6.0 + 16.0) * scale).min(layout.size.cx as f32);
             let left =
                 ((rect.left + rect.right - width) * 0.5).clamp(0.0, layout.size.cx as f32 - width);
-            let badge = PxRect::new(left, 0.0, left + width, layout.body.top - 2.0 * scale);
+            let bottom = layout.body.top - 2.0 * scale;
+            let badge = PxRect::new(left, (bottom - 22.0 * scale).max(0.0), left + width, bottom);
             unsafe {
                 brush.SetColor(&PANEL);
                 target.FillRoundedRectangle(&badge.as_rounded(4.0 * scale), brush);
@@ -663,36 +702,6 @@ fn surface(target: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, bounds: P
     unsafe {
         brush.SetColor(&PANEL);
         target.FillRoundedRectangle(&rounded, brush);
-    }
-}
-
-fn draw_thumb(
-    target: &ID2D1DCRenderTarget,
-    brush: &ID2D1SolidColorBrush,
-    x: f32,
-    y: f32,
-    scale: f32,
-    active: bool,
-    dragging: bool,
-    muted: bool,
-) {
-    let radius = if active { 4.4 } else { 3.1 } * scale;
-    unsafe {
-        if active && !muted {
-            brush.SetColor(&ACCENT_HALO);
-            target.FillEllipse(&dot(x, y, radius + 3.0 * scale), brush);
-        }
-        brush.SetColor(&rgb(0x211d1c));
-        target.FillEllipse(&dot(x, y, radius + 0.9 * scale), brush);
-        let color = if muted {
-            MUTED
-        } else if dragging {
-            HOT_ACCENT
-        } else {
-            ACCENT
-        };
-        brush.SetColor(&color);
-        target.FillEllipse(&dot(x, y, radius), brush);
     }
 }
 
