@@ -369,7 +369,7 @@ impl VolumePainter {
                 layout.mute,
                 5.0,
                 if pressed == Some(VolumeHit::Mute) {
-                    rgb(0x70503e)
+                    rgb(0x555555)
                 } else {
                     HOVER
                 },
@@ -397,7 +397,7 @@ mod tests {
             right: 800,
             bottom: 600,
         };
-        let panel = PanelLayout::new(client, 1.0, false);
+        let panel = PanelLayout::new(client, 1.0);
         let edge = EdgeLayout::new(client, 1.0, panel.as_ref());
         assert_eq!(edge.zone(POINT { x: 400, y: 300 }), EdgeZone::None);
         assert_eq!(edge.zone(POINT { x: 400, y: 599 }), EdgeZone::Bottom);
@@ -414,7 +414,7 @@ mod tests {
             right: 360,
             bottom: 190,
         };
-        let panel = PanelLayout::new(client, 1.0, false);
+        let panel = PanelLayout::new(client, 1.0);
         let volume = EdgeLayout::new(client, 1.0, panel.as_ref())
             .volume()
             .unwrap();
@@ -436,7 +436,7 @@ mod tests {
                     right: 5 + width,
                     bottom: 7 + height,
                 };
-                let panel = PanelLayout::new(client, dpi, true).unwrap();
+                let panel = PanelLayout::new(client, dpi).unwrap();
                 let margin = panel.offset.x - client.left;
                 assert!(margin > 0 && margin * 2 + panel.size.cx == width);
                 assert!(panel.size.cx as f32 >= width as f32 * 0.87);
@@ -447,18 +447,14 @@ mod tests {
                 assert_eq!(panel.fraction(panel.size.cx - 1), 1.0);
                 assert_eq!(
                     panel.hit(POINT {
-                        x: 1,
+                        x: ((panel.seek.left + panel.seek.right) * 0.5).round() as i32,
                         y: ((panel.seek.top + panel.seek.bottom) * 0.5).round() as i32
                     }),
                     Some(Hit::Seek)
                 );
-                assert_eq!(
-                    panel.hit(POINT {
-                        x: panel.size.cx / 2,
-                        y: (panel.seek.top - 3.0 * panel.scale).round() as i32,
-                    }),
-                    Some(Hit::Seek)
-                );
+                assert_eq!(panel.buttons.len(), 4);
+                assert!(panel.seek.left < panel.seek.right);
+                assert!(panel.play_surface.right < panel.body.left);
                 for (action, rect) in &panel.buttons {
                     let point = POINT {
                         x: ((rect.left + rect.right) * 0.5).round() as i32,
@@ -471,7 +467,7 @@ mod tests {
         let small = RECT {
             left: 0,
             top: 0,
-            right: 240,
+            right: 160,
             bottom: 200,
         };
         let full = RECT {
@@ -480,8 +476,8 @@ mod tests {
             ..small
         };
         assert!(
-            PanelLayout::new(small, 1.0, false).unwrap().size.cy
-                < PanelLayout::new(full, 1.0, false).unwrap().size.cy
+            PanelLayout::new(small, 1.0).unwrap().size.cy
+                < PanelLayout::new(full, 1.0).unwrap().size.cy
         );
     }
 
@@ -495,7 +491,6 @@ mod tests {
                 bottom: 450,
             },
             1.0,
-            false,
         )
         .unwrap();
         let chapters = [
@@ -538,7 +533,7 @@ mod tests {
                     right: 200,
                     bottom: height,
                 };
-                let panel = PanelLayout::new(client, scale, false);
+                let panel = PanelLayout::new(client, scale);
                 let edges = EdgeLayout::new(client, scale, panel.as_ref());
                 assert_eq!(
                     edges.zone(POINT {

@@ -31,12 +31,8 @@ impl AppState {
         }
     }
 
-    pub(super) fn video_menu(&mut self, action: Action) {
-        let page = match action {
-            Action::Rate => MenuPage::Speed,
-            Action::Tracks => MenuPage::Tracks,
-            _ => MenuPage::Playback,
-        };
+    pub(super) fn video_menu(&mut self) {
+        let page = MenuPage::Playback;
         let Some(panel) = self
             .video
             .as_deref_mut()
@@ -117,6 +113,18 @@ impl AppState {
                     MenuRow::new(tr("Repetir vídeo", "Loop video"), "", MenuCommand::Loop)
                         .selected(prefs.looping),
                 ];
+                if self.catalog.files.len() > 1 {
+                    rows.push(MenuRow::new(
+                        tr("Vídeo anterior", "Previous video"),
+                        "",
+                        MenuCommand::Navigate(-1),
+                    ));
+                    rows.push(MenuRow::new(
+                        tr("Vídeo siguiente", "Next video"),
+                        "",
+                        MenuCommand::Navigate(1),
+                    ));
+                }
                 if view.can_step_frame() {
                     rows.push(MenuRow::new(
                         tr("Siguiente fotograma", "Next frame"),
@@ -133,9 +141,20 @@ impl AppState {
                         MenuCommand::PreviousPosition,
                     ));
                 }
-                rows.extend(track_rows());
+                rows.push(page_row(
+                    tr("Pistas y capítulos", "Tracks and chapters"),
+                    "",
+                    MenuPage::Tracks,
+                ));
                 rows.push(page_row(tr("Archivo", "File"), "", MenuPage::File));
-                (tr("Reproducción", "Playback"), rows)
+                if self.update_available.is_some() && !self.update_download_busy {
+                    rows.push(MenuRow::new(
+                        tr("Descargar actualización", "Download update"),
+                        "",
+                        MenuCommand::Update,
+                    ));
+                }
+                (tr("Configuración", "Settings"), rows)
             }
             MenuPage::Speed => (
                 tr("Velocidad", "Playback speed"),
@@ -370,6 +389,14 @@ impl AppState {
             MenuCommand::Rate(rate) => self.video_rate(rate),
             MenuCommand::Loop => self.video_loop(),
             MenuCommand::NextFrame => self.video_next_frame(),
+            MenuCommand::Navigate(offset) => {
+                self.close_video_menu();
+                self.navigate(offset);
+            }
+            MenuCommand::Update => {
+                self.close_video_menu();
+                self.begin_update_install();
+            }
             MenuCommand::PreviousPosition => {
                 if let Some(position) = self.video().and_then(|view| view.previous_position) {
                     self.close_video_menu();

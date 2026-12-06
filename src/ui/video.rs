@@ -37,31 +37,24 @@ pub use layer::{
 pub(crate) use layer::{WM_CAPTURE_TOOLBAR_INPUT, WM_CAPTURE_TOOLBAR_LEAVE};
 pub use menu::{MenuCommand, MenuHit, MenuPage, MenuRow, VideoMenu};
 
-const ACCENT: D2D1_COLOR_F = rgb(0xff8d42);
-const HOT_ACCENT: D2D1_COLOR_F = rgb(0xffbb89);
+const ACCENT: D2D1_COLOR_F = rgb(0xffffff);
+const HOT_ACCENT: D2D1_COLOR_F = rgb(0xffffff);
 const ACCENT_HALO: D2D1_COLOR_F = D2D1_COLOR_F { a: 0.19, ..ACCENT };
 const INK: D2D1_COLOR_F = rgb(0xf4f4f4);
 const MUTED: D2D1_COLOR_F = rgb(0xb4b4b8);
 const TRACK: D2D1_COLOR_F = rgb(0x494950);
 const HAIRLINE: D2D1_COLOR_F = rgb(0x3d3d42);
 const PANEL: D2D1_COLOR_F = D2D1_COLOR_F {
-    a: 0.94,
-    ..rgb(0x19191d)
+    a: 0.96,
+    ..rgb(0x050505)
 };
 const HOVER: D2D1_COLOR_F = rgb(0x36363d);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Previous,
     Play,
-    Next,
     Volume,
-    Loop,
-    Rate,
-    Tracks,
     Fullscreen,
-    Open,
-    Update,
     More,
 }
 
@@ -77,130 +70,84 @@ pub struct PanelLayout {
     pub size: SIZE,
     scale: f32,
     body: PxRect,
+    play_surface: PxRect,
     buttons: Vec<(Action, PxRect)>,
     seek: PxRect,
-    time: PxRect,
-    caption: PxRect,
 }
 
 impl PanelLayout {
-    pub fn new(client: RECT, dpi_scale: f32, update: bool) -> Option<Self> {
+    pub fn new(client: RECT, dpi_scale: f32) -> Option<Self> {
         let width = client.right - client.left;
         let height = client.bottom - client.top;
         if width < 100 || height < 60 {
             return None;
         }
         let scale = dpi_scale
-            .min(height as f32 / 108.0)
-            .min((width as f32 / 380.0).max(0.74))
-            .min(width as f32 / 138.0);
+            .min(height as f32 / 96.0)
+            .min(width as f32 / 270.0);
         let inset = horizontal_inset(width, scale);
         let size = SIZE {
             cx: width - 2 * inset,
-            cy: (88.0 * scale).round() as i32,
+            cy: (78.0 * scale).round() as i32,
         };
         let width = size.cx as f32;
         let offset = POINT {
             x: client.left + inset,
             y: client.bottom - size.cy - (10.0 * scale).round() as i32,
         };
-        let body = PxRect::new(0.0, 22.0 * scale, width, size.cy as f32);
-        let pad = 10.0 * scale;
-        let right = width - pad;
-        let seek = PxRect::new(16.0 * scale, body.top, width - 16.0 * scale, 47.0 * scale);
-        let primary = [Action::Previous, Action::Play, Action::Next];
-        let mut secondary = vec![Action::Fullscreen, Action::More];
-        if width >= 237.0 * scale {
-            secondary.splice(0..0, [Action::Volume, Action::Loop]);
-        }
-        if width >= 370.0 * scale {
-            secondary.insert(1, Action::Rate);
-        }
-        if width >= 460.0 * scale {
-            secondary.insert(1, Action::Tracks);
-        }
-        if width >= 735.0 * scale {
-            secondary.insert(0, Action::Open);
-        }
-        if update {
-            secondary.insert(secondary.len() - 1, Action::Update);
-        }
-        let rate_extra = if secondary.contains(&Action::Rate) {
-            10.0 * scale
-        } else {
-            0.0
-        };
-        let button_width = (33.0 * scale)
-            .min((right - pad - rate_extra) / (primary.len() + secondary.len()) as f32);
-        let primary_width = button_width * primary.len() as f32;
-        let secondary_left = right - button_width * secondary.len() as f32 - rate_extra;
-        let center = (width - primary_width) * 0.5;
-        let centered =
-            center >= pad + 132.0 * scale && center + primary_width + 6.0 * scale <= secondary_left;
-        let primary_left = if centered { center } else { pad };
-        let primary_right = primary_left + primary_width;
-
-        let row =
-            |left: f32, width: f32| PxRect::new(left, seek.bottom, left + width, 84.0 * scale);
-        let time_left = if centered {
-            16.0 * scale
-        } else {
-            primary_right + 9.0 * scale
-        };
-        let time_right = if centered {
-            primary_left - 9.0 * scale
-        } else {
-            secondary_left - 4.0 * scale
-        };
-        let time = row(
-            time_left,
-            (time_right - time_left).clamp(0.0, 143.0 * scale),
+        let top = 25.0 * scale;
+        let bottom = size.cy as f32;
+        let play_surface = PxRect::new(0.0, top, 76.0 * scale, bottom);
+        let body = PxRect::new(84.0 * scale, top, width, bottom);
+        let button_width = 37.0 * scale;
+        let buttons_left = width - 3.0 * button_width - 3.0 * scale;
+        let seek = PxRect::new(
+            body.left + 10.0 * scale,
+            top,
+            buttons_left - 8.0 * scale,
+            bottom,
         );
-        let hint_left = time
-            .right
-            .max(if centered { primary_right } else { time.left });
-        let caption = row(hint_left, (secondary_left - hint_left).max(0.0));
-        let mut buttons: Vec<_> = primary
-            .into_iter()
-            .enumerate()
-            .map(|(index, action)| {
-                (
-                    action,
-                    row(primary_left + button_width * index as f32, button_width),
-                )
-            })
-            .collect();
-        let mut x = secondary_left;
-        for action in secondary {
-            let width = if action == Action::Rate {
-                button_width + rate_extra
-            } else {
-                button_width
-            };
-            buttons.push((action, row(x, width)));
-            x += width;
-        }
+        let buttons = vec![
+            (Action::Play, play_surface),
+            (
+                Action::Volume,
+                PxRect::new(buttons_left, top, buttons_left + button_width, bottom),
+            ),
+            (
+                Action::More,
+                PxRect::new(
+                    buttons_left + button_width,
+                    top,
+                    buttons_left + 2.0 * button_width,
+                    bottom,
+                ),
+            ),
+            (
+                Action::Fullscreen,
+                PxRect::new(
+                    buttons_left + 2.0 * button_width,
+                    top,
+                    buttons_left + 3.0 * button_width,
+                    bottom,
+                ),
+            ),
+        ];
         Some(Self {
             offset,
             size,
             scale,
             body,
+            play_surface,
             buttons,
             seek,
-            time,
-            caption,
         })
     }
 
     pub fn hit(&self, point: POINT) -> Option<Hit> {
-        if (self.seek.top - 6.0 * self.scale..self.seek.bottom).contains(&(point.y as f32))
-            && self.contains(point)
-        {
-            return Some(Hit::Seek);
-        }
         self.buttons
             .iter()
             .find_map(|(button, area)| area.contains(point).then_some(Hit::Button(*button)))
+            .or_else(|| self.seek.contains(point).then_some(Hit::Seek))
     }
 
     pub fn fraction(&self, x: i32) -> f32 {
@@ -255,11 +202,7 @@ impl PanelLayout {
     }
 
     pub fn contains(&self, point: POINT) -> bool {
-        PxRect {
-            top: self.body.top - 6.0 * self.scale,
-            ..self.body
-        }
-        .contains(point)
+        self.body.contains(point) || self.play_surface.contains(point)
     }
 
     pub fn body_top(&self) -> i32 {
@@ -305,8 +248,7 @@ pub struct Model<'a> {
     pub language: Language,
     pub fullscreen: bool,
     pub volume_open: bool,
-    pub can_navigate: bool,
-    pub update_busy: bool,
+    pub update_available: bool,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub seek_hover: Option<f32>,
@@ -321,25 +263,13 @@ pub struct Model<'a> {
 impl Model<'_> {
     pub fn enabled(&self, action: Action) -> bool {
         match action {
-            Action::Previous | Action::Next => self.can_navigate,
-            Action::Tracks => self.media.is_some_and(|media| {
-                (self.status.seekable && !media.chapters.is_empty())
-                    || media
-                        .audio
-                        .iter()
-                        .chain(&media.subtitles)
-                        .any(|track| track.id >= 0)
-            }),
             Action::Play => !matches!(self.status.phase, Phase::Opening),
-            Action::Update => !self.update_busy,
             _ => true,
         }
     }
 
     pub fn label(&self, action: Action) -> &'static str {
         let labels = match action {
-            Action::Previous => ("Vídeo anterior", "Previous video"),
-            Action::Next => ("Vídeo siguiente", "Next video"),
             Action::Play => match self.status.phase {
                 Phase::Playing => ("Pausar", "Pause"),
                 Phase::Ended => ("Repetir", "Replay"),
@@ -347,17 +277,11 @@ impl Model<'_> {
                 _ => ("Reproducir", "Play"),
             },
             Action::Volume => ("Volumen", "Volume"),
-            Action::Loop if self.preferences.looping => ("Desactivar bucle", "Turn off loop"),
-            Action::Loop => ("Repetir en bucle", "Loop video"),
-            Action::Rate => ("Velocidad", "Playback speed"),
-            Action::Tracks => ("Pistas y capítulos", "Tracks and chapters"),
             Action::Fullscreen if self.fullscreen => {
                 ("Salir de pantalla completa", "Exit full screen")
             }
             Action::Fullscreen => ("Pantalla completa", "Full screen"),
-            Action::Open => ("Abrir archivo", "Open file"),
-            Action::Update => ("Descargar actualización", "Download update"),
-            Action::More => ("Más opciones", "More options"),
+            Action::More => ("Configuración", "Settings"),
         };
         self.translate(labels)
     }
@@ -371,19 +295,12 @@ impl Model<'_> {
 
     fn glyph(&self, action: Action) -> u16 {
         match action {
-            Action::Previous => 0xe892,
-            Action::Tracks => 0xed1f,
             Action::Play if self.status.phase == Phase::Playing => 0xe769,
             Action::Play => 0xe768,
-            Action::Next => 0xe893,
             Action::Volume => speaker_glyph(self.preferences),
-            Action::Loop => 0xe8ee,
             Action::Fullscreen if self.fullscreen => 0xe73f,
             Action::Fullscreen => 0xe740,
-            Action::Open => 0xe8e5,
-            Action::Update => 0xe896,
-            Action::More => 0xe712,
-            Action::Rate => 0,
+            Action::More => 0xe713,
         }
     }
 
@@ -465,7 +382,7 @@ impl Painter {
             let format = |name, size, align| text_format(&factory, name, size * scale, align);
             Ok(Self {
                 scale,
-                icons: format(w!("Segoe MDL2 Assets"), 15.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                icons: format(w!("Segoe MDL2 Assets"), 18.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 time: format(w!("Consolas"), 11.5, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 caption: format(w!("Segoe UI"), 11.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 label: format(w!("Segoe UI"), 11.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
@@ -495,16 +412,8 @@ impl Painter {
         const DISABLED: D2D1_COLOR_F = rgb(0x77777b);
         let scale = layout.scale;
         let brush = &self.brush;
-        // The extra hit area must also be opaque to hit testing in the layered window.
-        surface(
-            target,
-            brush,
-            PxRect {
-                top: layout.body.top - 6.0 * scale,
-                ..layout.body
-            },
-            scale,
-        );
+        surface(target, brush, layout.play_surface, scale);
+        surface(target, brush, layout.body, scale);
         let draw_chars = |chars: &[u16], area: PxRect, format: &IDWriteTextFormat, color| unsafe {
             brush.SetColor(color);
             target.DrawText(
@@ -530,49 +439,17 @@ impl Painter {
         if let Some(message) = model.message() {
             label(message, layout.seek, &self.label, &INK);
         } else {
-            let clock = layout.time;
-            let clock_width = clock.right - clock.left;
             let preview = model
                 .drag
                 .or(model.seek_hover)
                 .filter(|_| model.status.seekable);
-            if clock_width >= 30.0 * scale {
-                let elapsed = time_label(timeline_elapsed(model.status, model.drag));
-                let duration = time_label(model.status.duration_ms.max(0));
-                let elapsed_width = elapsed.len() as f32 * 6.4 * scale;
-                let duration_left = clock.left + elapsed_width + 10.0 * scale;
-                label(&elapsed, clock, &self.time, &INK);
-                if model.status.duration_ms > 0
-                    && clock.right - duration_left >= (duration.len() + 2) as f32 * 6.4 * scale
-                {
-                    label(
-                        &format!("/ {duration}"),
-                        PxRect {
-                            left: duration_left,
-                            ..clock
-                        },
-                        &self.time,
-                        &MUTED,
-                    );
-                }
-            }
             let activity = model.activity.map(|activity| {
                 model.translate(match activity {
                     Activity::Seeking => ("Buscando…", "Seeking…"),
                     Activity::Buffering => ("Cargando…", "Buffering…"),
                 })
             });
-            let caption = activity.or_else(|| match model.hover {
-                Some(Hit::Button(button)) => Some(model.label(button)),
-                _ => model.focus.map(|button| model.label(button)),
-            });
-            let fits_caption = |text: &str| {
-                layout.caption.right - layout.caption.left
-                    >= (text.chars().count() as f32 * 5.4 + 6.0) * scale
-            };
-            if let Some(caption) = caption.filter(|text| fits_caption(text)) {
-                label(caption, layout.caption, &self.label, &MUTED);
-            } else if let Some(activity) = activity
+            if let Some(activity) = activity
                 && preview.is_none()
             {
                 let center = layout.body.right * 0.5;
@@ -594,7 +471,7 @@ impl Painter {
             let x = layout.playhead_x(model.status, model.drag);
             let preview_x = preview.map(|fraction| seek.left + (seek.right - seek.left) * fraction);
             let active = preview.is_some();
-            let half = (1.85 + 1.55 * model.seek_emphasis.clamp(0.0, 1.0)) * scale;
+            let half = (2.8 + 0.9 * model.seek_emphasis.clamp(0.0, 1.0)) * scale;
             let rail = PxRect::new(seek.left, y - half, seek.right, y + half);
             unsafe {
                 brush.SetColor(&TRACK);
@@ -643,7 +520,7 @@ impl Painter {
                     );
                     target.FillRoundedRectangle(&marker.as_rounded(0.7 * scale), brush);
                 }
-                if model.status.seekable {
+                if model.status.seekable && active {
                     draw_thumb(
                         target,
                         brush,
@@ -718,33 +595,15 @@ impl Painter {
             let highlighted =
                 model.hover == Some(Hit::Button(*button)) || model.focus == Some(*button);
             let pressed = model.pressed == Some(Hit::Button(*button)) && highlighted;
-            let color = if !enabled {
-                DISABLED
-            } else if *button == Action::Play && highlighted {
-                HOT_ACCENT
-            } else if *button == Action::Play
-                || (*button == Action::Loop && model.preferences.looping)
-                || (*button == Action::Volume && model.volume_open)
-                || (*button == Action::Tracks && model.status.subtitle_track >= 0)
-                || *button == Action::Update
-            {
-                ACCENT
-            } else {
-                INK
-            };
+            let color = if enabled { INK } else { DISABLED };
             unsafe {
                 let size = (rect.right - rect.left).min(rect.bottom - rect.top) * 0.5;
                 let x = (rect.left + rect.right) * 0.5;
                 let y = (rect.top + rect.bottom) * 0.5;
                 let square = PxRect::new(x - size, y - size, x + size, y + size);
                 let button_shape = square.as_rounded((8.0 * scale).min(size));
-                if enabled && (*button == Action::Play || highlighted) {
-                    let background = match (*button == Action::Play, highlighted, pressed) {
-                        (_, _, true) => rgb(0x70503e),
-                        (true, true, _) => rgb(0x4a342a),
-                        (true, false, _) => rgb(0x372926),
-                        (false, _, _) => HOVER,
-                    };
+                if enabled && (highlighted || (*button == Action::Volume && model.volume_open)) {
+                    let background = if pressed { rgb(0x555555) } else { HOVER };
                     brush.SetColor(&background);
                     target.FillRoundedRectangle(&button_shape, brush);
                 }
@@ -753,15 +612,41 @@ impl Painter {
                     target.DrawRoundedRectangle(&button_shape, brush, 1.0, None);
                 }
             }
-            match button {
-                Action::Rate => label(
-                    &rate_label(model.preferences.rate, model.language),
-                    rect,
-                    &self.label,
-                    &color,
-                ),
-                _ => draw_chars(&[model.glyph(*button)], rect, &self.icons, &color),
+            draw_chars(&[model.glyph(*button)], rect, &self.icons, &color);
+            if *button == Action::More && model.update_available {
+                unsafe {
+                    brush.SetColor(&INK);
+                    target.FillEllipse(
+                        &dot(
+                            rect.right - 5.0 * scale,
+                            rect.top + 6.0 * scale,
+                            2.0 * scale,
+                        ),
+                        brush,
+                    );
+                }
             }
+        }
+        if model.seek_hover.is_none()
+            && model.drag.is_none()
+            && model.activity.is_none()
+            && let Some(action) = match model.hover {
+                Some(Hit::Button(action)) => Some(action),
+                _ => model.focus,
+            }
+            && let Some((_, rect)) = layout.buttons.iter().find(|(button, _)| *button == action)
+        {
+            let text = model.label(action);
+            let width =
+                ((text.chars().count() as f32 * 6.0 + 16.0) * scale).min(layout.size.cx as f32);
+            let left =
+                ((rect.left + rect.right - width) * 0.5).clamp(0.0, layout.size.cx as f32 - width);
+            let badge = PxRect::new(left, 0.0, left + width, layout.body.top - 2.0 * scale);
+            unsafe {
+                brush.SetColor(&PANEL);
+                target.FillRoundedRectangle(&badge.as_rounded(4.0 * scale), brush);
+            }
+            label(text, badge, &self.label, &INK);
         }
     }
 }
@@ -778,11 +663,6 @@ fn surface(target: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, bounds: P
     unsafe {
         brush.SetColor(&PANEL);
         target.FillRoundedRectangle(&rounded, brush);
-        brush.SetColor(&D2D1_COLOR_F {
-            a: 0.86,
-            ..HAIRLINE
-        });
-        target.DrawRoundedRectangle(&rounded, brush, 1.0, None);
     }
 }
 

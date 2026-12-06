@@ -661,7 +661,7 @@ impl AppState {
             let _ = GetClientRect(self.hwnd, &mut client);
         }
         let scale = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0;
-        panel.layout = PanelLayout::new(client, scale, self.update_available.is_some());
+        panel.layout = PanelLayout::new(client, scale);
         let edges = EdgeLayout::new(client, scale, panel.layout.as_ref());
         panel.edges = Some(edges);
         if let Some(volume) = &mut panel.volume {
@@ -759,8 +759,7 @@ impl AppState {
         panel: &VideoPanel,
         language: Language,
         fullscreen: bool,
-        can_navigate: bool,
-        update_busy: bool,
+        update_available: bool,
         now: Instant,
     ) -> Model<'a> {
         Model {
@@ -772,8 +771,7 @@ impl AppState {
                 .volume
                 .as_ref()
                 .is_some_and(|volume| volume.wants_visible(now)),
-            can_navigate,
-            update_busy,
+            update_available,
             hover: panel.hover,
             pressed: panel.pressed,
             seek_hover: panel.seek_hover,
@@ -810,8 +808,7 @@ impl AppState {
                 &panel,
                 language,
                 self.fullscreen,
-                self.catalog.files.len() > 1,
-                self.update_download_busy,
+                self.update_available.is_some(),
                 now,
             );
             let mut origin = layout.offset;
@@ -1162,8 +1159,7 @@ impl AppState {
                 &panel,
                 language,
                 self.fullscreen,
-                self.catalog.files.len() > 1,
-                self.update_download_busy,
+                self.update_available.is_some(),
                 Instant::now(),
             );
             if let Some(layout) = &panel.layout {
@@ -1439,19 +1435,14 @@ impl AppState {
     }
 
     fn video_action(&mut self, action: Action) {
-        if !matches!(action, Action::Rate | Action::Tracks | Action::More) {
+        if action != Action::More {
             self.close_video_menu();
         }
         match action {
-            Action::Previous => self.navigate(-1),
             Action::Play => self.video_pause(),
-            Action::Next => self.navigate(1),
             Action::Volume => self.reveal_video_volume(),
-            Action::Loop => self.video_loop(),
-            Action::Rate | Action::Tracks | Action::More => self.video_menu(action),
+            Action::More => self.video_menu(),
             Action::Fullscreen => self.toggle_fullscreen(),
-            Action::Open => self.open_dialog(),
-            Action::Update => self.begin_update_install(),
         }
     }
 }

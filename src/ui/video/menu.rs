@@ -25,6 +25,8 @@ pub enum MenuCommand {
     Loop,
     NextFrame,
     PreviousPosition,
+    Navigate(isize),
+    Update,
     Volume(i32),
     Mute,
     Audio(i32),
@@ -422,7 +424,16 @@ impl MenuPainter {
         highlight: Option<MenuHit>,
         back: bool,
     ) {
-        const PALETTE: MenuPalette = MenuPalette::for_dark(true);
+        const PALETTE: MenuPalette = MenuPalette {
+            surface: 0x111111,
+            border: 0x383838,
+            hover: 0x303030,
+            text: 0xf4f4f4,
+            muted: 0xb4b4b8,
+            selected: 0x292929,
+            selected_text: 0xffffff,
+            accent: 0xffffff,
+        };
         let scale = layout.scale;
         let width = layout.size.cx as f32;
         let height = layout.size.cy as f32;
@@ -556,7 +567,7 @@ mod tests {
                     right: width + 5,
                     bottom: height + 7,
                 };
-                let dock = PanelLayout::new(client, dpi, false).unwrap();
+                let dock = PanelLayout::new(client, dpi).unwrap();
                 let menu = MenuLayout::new(client, &dock, 32).unwrap();
                 assert!(menu.origin.x >= client.left && menu.origin.y >= client.top);
                 assert!(menu.origin.x + menu.size.cx <= client.right);
