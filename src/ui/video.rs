@@ -193,7 +193,9 @@ impl PanelLayout {
     }
 
     pub fn hit(&self, point: POINT) -> Option<Hit> {
-        if (self.seek.top..self.seek.bottom).contains(&(point.y as f32)) && self.contains(point) {
+        if (self.seek.top - 6.0 * self.scale..self.seek.bottom).contains(&(point.y as f32))
+            && self.contains(point)
+        {
             return Some(Hit::Seek);
         }
         self.buttons
@@ -253,7 +255,11 @@ impl PanelLayout {
     }
 
     pub fn contains(&self, point: POINT) -> bool {
-        self.body.contains(point)
+        PxRect {
+            top: self.body.top - 6.0 * self.scale,
+            ..self.body
+        }
+        .contains(point)
     }
 
     pub fn body_top(&self) -> i32 {
@@ -302,7 +308,9 @@ pub struct Model<'a> {
     pub can_navigate: bool,
     pub update_busy: bool,
     pub hover: Option<Hit>,
+    pub pressed: Option<Hit>,
     pub seek_hover: Option<f32>,
+    pub seek_emphasis: f32,
     pub focus: Option<Action>,
     pub drag: Option<f32>,
     pub activity: Option<Activity>,
@@ -487,7 +495,16 @@ impl Painter {
         const DISABLED: D2D1_COLOR_F = rgb(0x77777b);
         let scale = layout.scale;
         let brush = &self.brush;
-        surface(target, brush, layout.body, scale);
+        // The extra hit area must also be opaque to hit testing in the layered window.
+        surface(
+            target,
+            brush,
+            PxRect {
+                top: layout.body.top - 6.0 * scale,
+                ..layout.body
+            },
+            scale,
+        );
         let draw_chars = |chars: &[u16], area: PxRect, format: &IDWriteTextFormat, color| unsafe {
             brush.SetColor(color);
             target.DrawText(
@@ -577,7 +594,7 @@ impl Painter {
             let x = layout.playhead_x(model.status, model.drag);
             let preview_x = preview.map(|fraction| seek.left + (seek.right - seek.left) * fraction);
             let active = preview.is_some();
-            let half = if active { 2.4 } else { 1.85 } * scale;
+            let half = (1.85 + 1.55 * model.seek_emphasis.clamp(0.0, 1.0)) * scale;
             let rail = PxRect::new(seek.left, y - half, seek.right, y + half);
             unsafe {
                 brush.SetColor(&TRACK);
@@ -700,6 +717,7 @@ impl Painter {
             let enabled = model.enabled(*button);
             let highlighted =
                 model.hover == Some(Hit::Button(*button)) || model.focus == Some(*button);
+            let pressed = model.pressed == Some(Hit::Button(*button)) && highlighted;
             let color = if !enabled {
                 DISABLED
             } else if *button == Action::Play && highlighted {
@@ -721,10 +739,11 @@ impl Painter {
                 let square = PxRect::new(x - size, y - size, x + size, y + size);
                 let button_shape = square.as_rounded((8.0 * scale).min(size));
                 if enabled && (*button == Action::Play || highlighted) {
-                    let background = match (*button == Action::Play, highlighted) {
-                        (true, true) => rgb(0x4a342a),
-                        (true, false) => rgb(0x372926),
-                        (false, _) => HOVER,
+                    let background = match (*button == Action::Play, highlighted, pressed) {
+                        (_, _, true) => rgb(0x70503e),
+                        (true, true, _) => rgb(0x4a342a),
+                        (true, false, _) => rgb(0x372926),
+                        (false, _, _) => HOVER,
                     };
                     brush.SetColor(&background);
                     target.FillRoundedRectangle(&button_shape, brush);

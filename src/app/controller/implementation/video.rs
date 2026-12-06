@@ -31,6 +31,51 @@ const IDLE_INTERVAL_MS: u32 = 70;
 const BUFFER_NOTICE_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 const HIDE_AFTER: std::time::Duration = std::time::Duration::from_millis(2400);
 
+fn approach(value: f32, target: f32, step: f32) -> f32 {
+    if value < target {
+        (value + step).min(target)
+    } else {
+        (value - step).max(target)
+    }
+}
+
+fn panel_pointer_input(
+    message: u32,
+    hit: Option<Hit>,
+    fraction: f32,
+    seekable: bool,
+    pressed: &mut Option<Hit>,
+    drag: &mut Option<f32>,
+) -> (Option<Action>, Option<f32>) {
+    match message {
+        WM_LBUTTONDOWN => {
+            *pressed = hit;
+            if hit == Some(Hit::Seek) && seekable {
+                *drag = Some(fraction);
+            }
+        }
+        WM_LBUTTONUP => {
+            let seek = drag.take().map(|_| fraction);
+            let click = if seek.is_none() && *pressed == hit {
+                match hit {
+                    Some(Hit::Button(action)) => Some(action),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            *pressed = None;
+            return (click, seek);
+        }
+        WM_CAPTURECHANGED => {
+            *pressed = None;
+            *drag = None;
+        }
+        _ => {}
+    }
+    (None, None)
+}
+
 fn register_video_surface_class() -> Result<(), WinError> {
     use windows::Win32::{
         Foundation::ERROR_CLASS_ALREADY_EXISTS,
@@ -108,6 +153,8 @@ struct VideoPanel {
     last_panel_paint: Option<Instant>,
     painted_activity: Option<Activity>,
     cursor_activity: Instant,
+    seek_emphasis: f32,
+    seek_animation_at: Instant,
 }
 
 impl VideoPanel {
@@ -133,6 +180,8 @@ impl VideoPanel {
             last_panel_paint: None,
             painted_activity: None,
             cursor_activity: Instant::now(),
+            seek_emphasis: 0.0,
+            seek_animation_at: Instant::now(),
         }
     }
 
@@ -168,6 +217,8 @@ impl VideoPanel {
         self.cursor = None;
         self.cursor_activity = Instant::now();
         self.reveal = Reveal::default();
+        self.seek_emphasis = 0.0;
+        self.seek_animation_at = Instant::now();
         if let Some(menu) = &mut self.menu {
             menu.close();
         }
@@ -180,6 +231,7 @@ impl VideoPanel {
         pinned
             || self.reveal.visible(now)
             || self.focus.is_some()
+            || self.hover.is_some()
             || self.pressed.is_some()
             || self.menu.as_ref().is_some_and(VideoMenu::opened)
     }
@@ -250,7 +302,8 @@ impl SidePanel {
     }
 
     fn wants_visible(&self, now: Instant) -> bool {
-        self.layout.is_some() && (self.reveal.visible(now) || self.pressed.is_some())
+        self.layout.is_some()
+            && (self.reveal.visible(now) || self.hover.is_some() || self.pressed.is_some())
     }
 
     fn draw(&mut self, owner: HWND, preferences: Preferences) -> Result<(), WinError> {
@@ -279,7 +332,7 @@ impl SidePanel {
                 layout,
                 preferences,
                 self.hover,
-                self.pressed == Some(VolumeHit::Track),
+                self.pressed,
             )
         })?;
         self.last_frame = Some(frame);
@@ -722,7 +775,9 @@ impl AppState {
             can_navigate,
             update_busy,
             hover: panel.hover,
+            pressed: panel.pressed,
             seek_hover: panel.seek_hover,
+            seek_emphasis: panel.seek_emphasis,
             focus: panel.focus,
             drag: panel.drag,
             activity: view.activity(now),
@@ -912,15 +967,12 @@ impl AppState {
         if moved_screen {
             panel.cursor_activity = now;
         }
-        if zone != EdgeZone::None
-            && (moved_screen || edge != panel.zone)
-            && unsafe { GetAncestor(WindowFromPoint(screen), GA_ROOTOWNER) != self.hwnd }
-        {
+        let inside_player =
+            unsafe { GetAncestor(WindowFromPoint(screen), GA_ROOTOWNER) == self.hwnd };
+        if !inside_player {
             zone = EdgeZone::None;
         }
-        let moved = moved_screen || panel.zone != edge;
         panel.cursor = Some(screen);
-        panel.zone = edge;
         let menu_open = panel.menu.as_ref().is_some_and(VideoMenu::opened);
         if menu_open
             && panel
@@ -930,6 +982,8 @@ impl AppState {
         {
             zone = EdgeZone::None;
         }
+        let moved = moved_screen || panel.zone != zone;
+        panel.zone = zone;
         panel.reveal.pointer(zone == EdgeZone::Bottom, moved, now);
         let before = (panel.hover, panel.seek_hover, panel.drag, panel.focus);
         if moved && zone == EdgeZone::Bottom {
@@ -945,9 +999,20 @@ impl AppState {
                 panel.drag = Some(layout.seek_fraction(local.x, status.duration_ms, chapters));
             }
         }
+        let previous_emphasis = panel.seek_emphasis;
+        let target = if status.seekable && (panel.hover == Some(Hit::Seek) || panel.drag.is_some())
+        {
+            1.0
+        } else {
+            0.0
+        };
+        let step = now.duration_since(panel.seek_animation_at).as_secs_f32() / 0.16;
+        panel.seek_animation_at = now;
+        panel.seek_emphasis = approach(panel.seek_emphasis, target, step);
         let mut redraw = (panel.wants_visible(pinned, now) && panel.layout.is_some())
             != panel.layer.visible
             || before != (panel.hover, panel.seek_hover, panel.drag, panel.focus)
+            || previous_emphasis != panel.seek_emphasis
             || panel.timeline_changed(status, now)
             || (panel.layer.visible && activity != panel.painted_activity);
         if let Some(menu) = &mut panel.menu
@@ -975,8 +1040,6 @@ impl AppState {
                 }
             }
         }
-        let inside_player =
-            unsafe { GetAncestor(WindowFromPoint(screen), GA_ROOTOWNER) == self.hwnd };
         let controls_visible = panel.wants_visible(pinned, now);
         let menu_open = panel.menu.as_ref().is_some_and(VideoMenu::opened);
         let volume_visible = panel
@@ -1062,33 +1125,18 @@ impl AppState {
             .media
             .as_ref()
             .map_or(&[][..], |media| media.chapters.as_slice());
-        let fraction = || layout.seek_fraction(point.x, view.status.duration_ms, chapters);
-        let mut click = None;
-        let mut seek = None;
-        match message {
-            WM_LBUTTONDOWN => {
-                panel.focus = None;
-                panel.pressed = hit;
-                if hit == Some(Hit::Seek) && view.status.seekable {
-                    panel.drag = Some(fraction());
-                }
-            }
-            WM_LBUTTONUP => {
-                if panel.drag.take().is_some() {
-                    seek = Some(fraction());
-                } else if panel.pressed == hit
-                    && let Some(Hit::Button(action)) = hit
-                {
-                    click = Some(action);
-                }
-                panel.pressed = None;
-            }
-            WM_CAPTURECHANGED => {
-                panel.pressed = None;
-                panel.drag = None;
-            }
-            _ => {}
+        if message == WM_LBUTTONDOWN {
+            panel.focus = None;
         }
+        let fraction = layout.seek_fraction(point.x, view.status.duration_ms, chapters);
+        let (click, seek) = panel_pointer_input(
+            message,
+            hit,
+            fraction,
+            view.status.seekable,
+            &mut panel.pressed,
+            &mut panel.drag,
+        );
         if message != WM_CAPTURECHANGED {
             panel.reveal.pointer(true, true, Instant::now());
         }
@@ -1429,5 +1477,62 @@ mod tests {
         assert!(reveal.visible(idle));
         reveal.pointer(false, true, idle);
         assert!(!reveal.visible(idle));
+    }
+
+    #[test]
+    fn reveal_handles_exit_occlusion_and_stationary_reentry() {
+        let now = Instant::now();
+        let mut reveal = Reveal::default();
+        let mut previous = EdgeZone::None;
+        for (zone, expected) in [
+            (EdgeZone::Bottom, true),
+            (EdgeZone::None, false),
+            (EdgeZone::Bottom, true),
+            (EdgeZone::Side, false),
+        ] {
+            reveal.pointer(zone == EdgeZone::Bottom, zone != previous, now);
+            assert_eq!(reveal.visible(now), expected);
+            previous = zone;
+        }
+    }
+
+    #[test]
+    fn timeline_animation_converges_without_overshooting() {
+        assert_eq!(approach(0.0, 1.0, 0.25), 0.25);
+        assert_eq!(approach(0.9, 1.0, 0.25), 1.0);
+        assert_eq!(approach(0.2, 0.0, 0.25), 0.0);
+    }
+
+    #[test]
+    fn seek_drag_finishes_outside_and_capture_loss_cancels_it() {
+        let (mut pressed, mut drag) = (None, None);
+        let input = |message, hit, fraction, pressed: &mut _, drag: &mut _| {
+            panel_pointer_input(message, hit, fraction, true, pressed, drag)
+        };
+        input(
+            WM_LBUTTONDOWN,
+            Some(Hit::Seek),
+            0.3,
+            &mut pressed,
+            &mut drag,
+        );
+        assert_eq!(drag, Some(0.3));
+        assert_eq!(
+            input(WM_LBUTTONUP, None, 1.0, &mut pressed, &mut drag),
+            (None, Some(1.0))
+        );
+        input(
+            WM_LBUTTONDOWN,
+            Some(Hit::Seek),
+            0.3,
+            &mut pressed,
+            &mut drag,
+        );
+        input(WM_CAPTURECHANGED, None, 0.0, &mut pressed, &mut drag);
+        assert_eq!((pressed, drag), (None, None));
+        assert_eq!(
+            input(WM_LBUTTONUP, None, 1.0, &mut pressed, &mut drag),
+            (None, None)
+        );
     }
 }

@@ -253,7 +253,7 @@ impl VolumePainter {
         layout: VolumeLayout,
         preferences: Preferences,
         hover: Option<VolumeHit>,
-        dragging: bool,
+        pressed: Option<VolumeHit>,
     ) -> Result<()> {
         let scale = layout.scale;
         if painter.as_ref().is_none_or(|value| value.scale != scale) {
@@ -315,7 +315,7 @@ impl VolumePainter {
             amount_color,
         );
         let center = width * 0.5;
-        let half = 2.35 * scale;
+        let half = 3.0 * scale;
         let rail = PxRect::new(
             center - half,
             layout.track.top,
@@ -324,19 +324,20 @@ impl VolumePainter {
         );
         let knob = layout.track_y(preferences.volume);
         let nominal = layout.track_y(100);
+        let dragging = pressed == Some(VolumeHit::Track);
         let active = dragging || hover == Some(VolumeHit::Track);
         let fill_color = if preferences.muted { MUTED } else { ACCENT };
-        fill(rail, 2.35, TRACK);
+        fill(rail, 3.0, TRACK);
         if knob < rail.bottom {
             let filled = PxRect { top: knob, ..rail };
-            let radius = 2.35_f32.min((rail.bottom - knob) * 0.5 / scale);
+            let radius = 3.0_f32.min((rail.bottom - knob) * 0.5 / scale);
             fill(filled, radius, fill_color);
             if !preferences.muted && knob < nominal {
                 let boosted = PxRect {
                     bottom: nominal,
                     ..filled
                 };
-                let radius = 2.35_f32.min((nominal - knob) * 0.5 / scale);
+                let radius = 3.0_f32.min((nominal - knob) * 0.5 / scale);
                 fill(boosted, radius, HOT_ACCENT);
             }
         }
@@ -364,7 +365,15 @@ impl VolumePainter {
             preferences.muted,
         );
         if hover == Some(VolumeHit::Mute) {
-            fill(layout.mute, 5.0, HOVER);
+            fill(
+                layout.mute,
+                5.0,
+                if pressed == Some(VolumeHit::Mute) {
+                    rgb(0x70503e)
+                } else {
+                    HOVER
+                },
+            );
         }
         label(
             &[speaker_glyph(preferences)],
@@ -440,6 +449,13 @@ mod tests {
                     panel.hit(POINT {
                         x: 1,
                         y: ((panel.seek.top + panel.seek.bottom) * 0.5).round() as i32
+                    }),
+                    Some(Hit::Seek)
+                );
+                assert_eq!(
+                    panel.hit(POINT {
+                        x: panel.size.cx / 2,
+                        y: (panel.seek.top - 3.0 * panel.scale).round() as i32,
                     }),
                     Some(Hit::Seek)
                 );
