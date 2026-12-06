@@ -259,6 +259,14 @@ impl ThemedMenu {
         let options = self.popup(self.root.0, tr(language, Text::Options))?;
         self.item(options, cmd::LANGUAGE, tr(language, Text::LanguageMenu))?;
         self.item(options, cmd::THEME, tr(language, Text::Theme))?;
+        self.item(
+            options,
+            cmd::DEFAULT_APPS,
+            match language {
+                Language::Spanish => "Configurar tipos de archivo predeterminados...",
+                Language::English => "Configure default file types...",
+            },
+        )?;
         self.toggle(
             options,
             cmd::VIEWER_STARTUP,

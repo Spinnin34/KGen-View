@@ -90,6 +90,21 @@ impl AppState {
                 }
             }
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
+            cmd::DEFAULT_APPS => {
+                let result = unsafe {
+                    ShellExecuteW(
+                        Some(self.hwnd),
+                        w!("open"),
+                        w!("ms-settings:defaultapps?registeredAppUser=KGen%20View"),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if result.0 as isize <= 32 {
+                    self.show_error("No se pudo abrir la configuración de aplicaciones predeterminadas de Windows.");
+                }
+            }
             cmd::CAPTURE_STARTUP => self.toggle_capture_startup(),
             cmd::CAPTURE_FREEZE => {
                 CaptureSettings::toggle_freeze_captures();

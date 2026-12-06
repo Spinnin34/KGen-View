@@ -64,21 +64,14 @@ impl CaptureSettings {
         let defaults = CaptureHotkey::default();
         let key = read_dword("CaptureHotkeyKey");
         let modifiers = read_dword("CaptureHotkeyModifiers");
-        // Migrate the original Print Screen and Ctrl+Shift+Z defaults.
-        let previous_default = (key == Some(0x2c) && modifiers.unwrap_or(0) == 0)
-            || (key == Some(0x5a) && modifiers == Some(0x06));
         Self {
             enabled: read_dword("CaptureEnabled").is_some_and(|value| value != 0),
             start_with_windows: read_dword("CaptureStartup").is_some_and(|value| value != 0),
-            hotkey: if previous_default {
-                defaults
-            } else {
-                CaptureHotkey {
-                    key: key
-                        .filter(|value| (1..=0xff).contains(value))
-                        .unwrap_or(defaults.key),
-                    modifiers: modifiers.unwrap_or(defaults.modifiers) & 0x0f,
-                }
+            hotkey: CaptureHotkey {
+                key: key
+                    .filter(|value| (1..=0xff).contains(value))
+                    .unwrap_or(defaults.key),
+                modifiers: modifiers.unwrap_or(defaults.modifiers) & 0x0f,
             },
             frozen: Self::freeze_captures(),
         }
@@ -115,8 +108,8 @@ impl CaptureSettings {
 impl Default for CaptureHotkey {
     fn default() -> Self {
         Self {
-            key: 0x5a,       // VK_Z
-            modifiers: 0x0a, // Control + Windows
+            key: 0x53,       // VK_S
+            modifiers: 0x0c, // Shift + Windows
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Optional, event-driven rectangular screen capture.
 
 use std::{
+    cell::Cell,
     ffi::c_void,
     fs,
     io::Write,
@@ -37,8 +38,8 @@ use windows::{
                 InitCommonControlsEx,
             },
             Input::KeyboardAndMouse::{
-                HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
-                RegisterHotKey, UnregisterHotKey,
+                GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+                MOD_WIN, RegisterHotKey, UnregisterHotKey,
             },
             Shell::{FOLDERID_Pictures, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath},
             WindowsAndMessaging::*,
@@ -71,6 +72,58 @@ const WM_OPEN_VIEWER: u32 = WM_APP + 73;
 const HOST_RUN_ARGUMENT: &str = "--capture-background";
 const APP_USER_MODEL_ID: &str = "KGen.View";
 const DESKTOP_SHADE_ALPHA: u8 = 120;
+
+thread_local! {
+    static CAPTURE_HOOK_HOST: Cell<usize> = const { Cell::new(0) };
+    static CAPTURE_HOOK_PRESSED: Cell<bool> = const { Cell::new(false) };
+}
+
+// Windows reserves Win+Shift+S, so intercept its S key before the shell sees it.
+// The hook does no capture work: it only posts to the host's normal message loop.
+unsafe extern "system" fn capture_keyboard_hook(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code == HC_ACTION as i32 && lparam.0 != 0 {
+        let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if event.vkCode == 0x53 {
+            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let up = matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP);
+            if up && CAPTURE_HOOK_PRESSED.replace(false) {
+                return LRESULT(1);
+            }
+            if down {
+                if CAPTURE_HOOK_PRESSED.get() {
+                    return LRESULT(1);
+                }
+                let pressed = |key| unsafe { GetAsyncKeyState(key) } < 0;
+                if (pressed(0x5b) || pressed(0x5c))
+                    && pressed(0x10)
+                    && !pressed(0x11)
+                    && !pressed(0x12)
+                {
+                    let host = CAPTURE_HOOK_HOST.get();
+                    if host != 0
+                        && unsafe {
+                            PostMessageW(
+                                Some(HWND(host as *mut _)),
+                                WM_HOTKEY,
+                                WPARAM(HOST_HOTKEY_ID as usize),
+                                LPARAM(0),
+                            )
+                        }
+                        .is_ok()
+                    {
+                        CAPTURE_HOOK_PRESSED.set(true);
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
 
 struct HotkeyDialogState {
     hotkey_control: HWND,
@@ -210,13 +263,33 @@ pub fn run_background() -> Result<(), String> {
     }
     .map_err(|error| error.to_string())?;
     let shortcut = capture.hotkey;
-    let modifiers = register_modifiers(shortcut.modifiers) | MOD_NOREPEAT;
-    if let Err(error) =
-        unsafe { RegisterHotKey(Some(hwnd), HOST_HOTKEY_ID, modifiers, shortcut.key) }
-    {
-        let _ = unsafe { DestroyWindow(hwnd) };
-        return Err(format!("No se pudo registrar el atajo global: {error}"));
-    }
+    let hook = if shortcut.key == 0x53 && shortcut.modifiers == 0x0c {
+        CAPTURE_HOOK_HOST.set(hwnd.0 as usize);
+        match unsafe {
+            SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(capture_keyboard_hook),
+                Some(instance),
+                0,
+            )
+        } {
+            Ok(hook) => Some(hook),
+            Err(error) => {
+                CAPTURE_HOOK_HOST.set(0);
+                let _ = unsafe { DestroyWindow(hwnd) };
+                return Err(format!("No se pudo registrar el atajo global: {error}"));
+            }
+        }
+    } else {
+        let modifiers = register_modifiers(shortcut.modifiers) | MOD_NOREPEAT;
+        if let Err(error) =
+            unsafe { RegisterHotKey(Some(hwnd), HOST_HOTKEY_ID, modifiers, shortcut.key) }
+        {
+            let _ = unsafe { DestroyWindow(hwnd) };
+            return Err(format!("No se pudo registrar el atajo global: {error}"));
+        }
+        None
+    };
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
         let _ = RegisterApplicationRestart(w!("--capture-background --quiet"), RESTART_NO_REBOOT);
@@ -312,6 +385,11 @@ pub fn run_background() -> Result<(), String> {
         }
     };
     drop(session);
+    if let Some(hook) = hook {
+        let _ = unsafe { UnhookWindowsHookEx(hook) };
+        CAPTURE_HOOK_HOST.set(0);
+        CAPTURE_HOOK_PRESSED.set(false);
+    }
     if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
