@@ -79,7 +79,7 @@ pub use raster_edits::{Histogram, editable_size};
 pub use request::DecodeRequest;
 pub use view::{CanvasPaint, EditOperation, ResampleFilter, ResizeOptions, fitted_size};
 use view::{EditHistory, ViewTransform};
-use wic_view::prepare_wic_view;
+use wic_view::{native_thumbnail_source, prepare_wic_view};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentId(u64);
@@ -197,6 +197,14 @@ impl Frame {
     pub fn byte_len(&self) -> usize {
         self.pixels.len()
     }
+}
+
+/// A small, temporary image used only while the normal document preview loads.
+#[derive(Clone, Debug)]
+pub(crate) struct FastPreview {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: PixelBuffer,
 }
 
 #[derive(Clone, Debug)]

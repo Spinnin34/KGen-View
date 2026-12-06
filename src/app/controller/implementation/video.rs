@@ -395,6 +395,13 @@ impl AppState {
     }
 
     pub(super) fn start_video(&mut self, path: PathBuf) {
+        self.loading_path = None;
+        self.fast_preview = None;
+        self.fast_preview_bitmap = None;
+        self.fast_preview_ack_pending = false;
+        self.fast_preview_started = None;
+        self.final_preview_started = None;
+        self.final_preview_generation = None;
         if self.catalog.matches(&path, MediaKind::Video) {
             self.catalog.update_index(&path);
         } else {
@@ -406,6 +413,7 @@ impl AppState {
         self.active_path = Some(path.clone());
         self.document = None;
         self.bitmaps.clear();
+        self.fast_preview_bitmap = None;
         self.target = None;
         self.chrome.reset_render_resources();
         self.chrome.toolbar = Default::default();

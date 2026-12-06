@@ -42,7 +42,13 @@ impl Drop for Span {
 pub fn benchmark_cli() -> Option<Result<(), String>> {
     let arguments: Vec<_> = std::env::args_os().collect();
     let mode = arguments.get(1)?.to_str()?;
-    if mode != "--benchmark-image" && mode != "--benchmark-catalog" && mode != "--benchmark-video" {
+    if !matches!(
+        mode,
+        "--benchmark-image"
+            | "--benchmark-fast-preview"
+            | "--benchmark-catalog"
+            | "--benchmark-video"
+    ) {
         return None;
     }
     Some((|| {
@@ -65,6 +71,25 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
             .map_err(|e| e.to_string())?;
         let start = Instant::now();
         let result = (|| {
+            if mode == "--benchmark-fast-preview" {
+                let preview =
+                    crate::imaging::ImageDocument::decode_fast_preview(&path, &|| false, None)
+                        .map_err(|error| error.to_string())?;
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                if let Some(preview) = preview {
+                    println!(
+                        "{{\"elapsed_ms\":{elapsed_ms:.3},\"available\":true,\"width\":{},\"height\":{},\"pixel_bytes\":{}}}",
+                        preview.width,
+                        preview.height,
+                        preview.pixels.len()
+                    );
+                } else {
+                    println!(
+                        "{{\"elapsed_ms\":{elapsed_ms:.3},\"available\":false,\"width\":0,\"height\":0,\"pixel_bytes\":0}}"
+                    );
+                }
+                return Ok(());
+            }
             let (width, height, original_width, original_height, pixel_bytes, files) = if mode
                 == "--benchmark-image"
             {

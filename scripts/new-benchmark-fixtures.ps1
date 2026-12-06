@@ -26,6 +26,38 @@ public static class KGenFixtureGenerator {
             Marshal.Copy(row,0,IntPtr.Add(pointer,y*stride),row.Length);
         }
     }
+    public static void EmbedExifThumbnail(string source, string destination, byte[] thumbnail) {
+        if (thumbnail == null || thumbnail.Length == 0) throw new ArgumentException("Thumbnail is empty.");
+        const uint ifd1Offset = 14;
+        const uint thumbnailOffset = 44;
+        byte[] tiff;
+        using (var data = new MemoryStream())
+        using (var writer = new BinaryWriter(data)) {
+            writer.Write((byte)'I'); writer.Write((byte)'I'); writer.Write((ushort)42); writer.Write((uint)8);
+            writer.Write((ushort)0); writer.Write(ifd1Offset);
+            writer.Write((ushort)2);
+            writer.Write((ushort)0x0201); writer.Write((ushort)4); writer.Write((uint)1); writer.Write(thumbnailOffset);
+            writer.Write((ushort)0x0202); writer.Write((ushort)4); writer.Write((uint)1); writer.Write((uint)thumbnail.Length);
+            writer.Write((uint)0);
+            writer.Write(thumbnail);
+            tiff = data.ToArray();
+        }
+        byte[] prefix = new byte[] { 69, 120, 105, 102, 0, 0 };
+        int segmentLength = prefix.Length + tiff.Length + 2;
+        if (segmentLength > ushort.MaxValue) throw new ArgumentException("EXIF thumbnail is too large.");
+        using (var input = File.OpenRead(source))
+        using (var output = File.Create(destination)) {
+            byte[] soi = new byte[2];
+            if (input.Read(soi, 0, soi.Length) != soi.Length || soi[0] != 0xff || soi[1] != 0xd8)
+                throw new InvalidDataException("Source is not a JPEG image.");
+            output.Write(soi, 0, soi.Length);
+            output.WriteByte(0xff); output.WriteByte(0xe1);
+            output.WriteByte((byte)(segmentLength >> 8)); output.WriteByte((byte)segmentLength);
+            output.Write(prefix, 0, prefix.Length);
+            output.Write(tiff, 0, tiff.Length);
+            input.CopyTo(output);
+        }
+    }
     public static void Folder(string directory, string image, int count) {
         Directory.CreateDirectory(directory);
         for (int index=0; index<count; index++) {
@@ -57,6 +89,25 @@ foreach ($Size in @(@('2mp',1920,1080), @('24mp',6000,4000), @('60mp',10000,6000
     if ($Size[0] -eq '2mp' -or $LargePng) {
         New-FixtureImage (Join-Path $Directory "photo-$($Size[0]).png") $Size[1] $Size[2] $true
     }
+}
+$ThumbnailSource = Join-Path $Directory 'photo-60mp.jpg'
+$ThumbnailPath = Join-Path $Directory 'photo-60mp-with-thumbnail.jpg'
+if ((Test-Path -LiteralPath $ThumbnailSource) -and -not (Test-Path -LiteralPath $ThumbnailPath)) {
+    $Image = [Drawing.Image]::FromFile($ThumbnailSource)
+    try {
+        $Scale = [Math]::Min(512.0 / $Image.Width, 512.0 / $Image.Height)
+        $ThumbWidth = [Math]::Max(1, [int][Math]::Round($Image.Width * $Scale))
+        $ThumbHeight = [Math]::Max(1, [int][Math]::Round($Image.Height * $Scale))
+        $Thumbnail = $Image.GetThumbnailImage($ThumbWidth, $ThumbHeight, $null, [IntPtr]::Zero)
+        $Stream = [IO.MemoryStream]::new()
+        try {
+            $Thumbnail.Save($Stream, [Drawing.Imaging.ImageFormat]::Jpeg)
+            [KGenFixtureGenerator]::EmbedExifThumbnail($ThumbnailSource, $ThumbnailPath, $Stream.ToArray())
+        } finally {
+            $Stream.Dispose()
+            $Thumbnail.Dispose()
+        }
+    } finally { $Image.Dispose() }
 }
 if ($LargeFolders) {
     $TinyImage = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\resources\kgen-view-logo.png'))

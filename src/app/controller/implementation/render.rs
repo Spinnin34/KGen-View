@@ -62,6 +62,59 @@ impl AppState {
     }
 
     pub(super) unsafe fn ensure_bitmap(&mut self) -> Result<(), WinError> {
+        if let Some((width, height, pixels)) = self.fast_preview.as_ref().map(|payload| {
+            (
+                payload.preview.width,
+                payload.preview.height,
+                payload.preview.pixels.clone(),
+            )
+        }) {
+            unsafe {
+                self.ensure_target()?;
+            }
+            self.bitmaps.clear();
+            if self
+                .fast_preview_bitmap
+                .as_ref()
+                .is_some_and(|bitmap| bitmap.width == width && bitmap.height == height)
+                && !self.bitmap_dirty
+            {
+                return Ok(());
+            }
+            self.fast_preview_bitmap = None;
+            let bytes = pixels.len();
+            let memory = crate::resources::gpu_budget()
+                .reserve(bytes)
+                .map_err(|message| {
+                    WinError::new(windows::core::HRESULT(0x8007000Eu32 as i32), message)
+                })?;
+            let properties = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let target = self.target.as_ref().ok_or_else(WinError::empty)?;
+            let bitmap = unsafe {
+                target.CreateBitmap(
+                    D2D_SIZE_U { width, height },
+                    Some(pixels.as_ptr().cast()),
+                    width * 4,
+                    &properties,
+                )?
+            };
+            self.fast_preview_bitmap = Some(FastPreviewBitmap {
+                bitmap,
+                width,
+                height,
+                _memory: memory,
+            });
+            self.bitmap_dirty = false;
+            return Ok(());
+        }
+        self.fast_preview_bitmap = None;
         if self.document.is_none() {
             self.bitmaps.clear();
             return Ok(());
@@ -190,35 +243,69 @@ impl AppState {
             target.BeginDraw();
             target.Clear(Some(&palette.canvas));
         }
-        let destination = self.calculate_view();
-        if let (Some(document), Some(destination)) = (self.document.as_ref(), destination) {
-            let frame = document.current_frame();
-            let (l, t, r, b) = document.rendered_region;
-            let sx = (r - l) as f32 / frame.width as f32 * self.zoom;
-            let sy = (b - t) as f32 / frame.height as f32 * self.zoom;
-            for tile in &self.bitmaps {
+        let layout = self.chrome_layout();
+        let mut fast_preview_drawn = false;
+        let mut document_drawn = false;
+        if self.fast_preview.is_some() {
+            if let (Some(preview), Some(bitmap)) = (
+                self.fast_preview.as_ref(),
+                self.fast_preview_bitmap.as_ref(),
+            ) {
+                let area = layout.image;
+                let area_width = (area.right - area.left).max(1.0);
+                let area_height = (area.bottom - area.top).max(1.0);
+                let scale = (area_width / preview.preview.width as f32)
+                    .min(area_height / preview.preview.height as f32);
+                let width = preview.preview.width as f32 * scale;
+                let height = preview.preview.height as f32 * scale;
                 let region = D2D_RECT_F {
-                    left: destination.left + l as f32 * self.zoom + tile.left as f32 * sx,
-                    top: destination.top + t as f32 * self.zoom + tile.top as f32 * sy,
-                    right: destination.left
-                        + l as f32 * self.zoom
-                        + (tile.left + tile.width) as f32 * sx,
-                    bottom: destination.top
-                        + t as f32 * self.zoom
-                        + (tile.top + tile.height) as f32 * sy,
+                    left: area.left + (area_width - width) / 2.0,
+                    top: area.top + (area_height - height) / 2.0,
+                    right: area.left + (area_width + width) / 2.0,
+                    bottom: area.top + (area_height + height) / 2.0,
                 };
                 unsafe {
                     target.DrawBitmap(
-                        &tile.bitmap,
+                        &bitmap.bitmap,
                         Some(&region),
                         1.0,
                         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                         None,
                     );
                 }
+                fast_preview_drawn = true;
+            }
+        } else {
+            let destination = self.calculate_view();
+            if let (Some(document), Some(destination)) = (self.document.as_ref(), destination) {
+                let frame = document.current_frame();
+                let (l, t, r, b) = document.rendered_region;
+                let sx = (r - l) as f32 / frame.width as f32 * self.zoom;
+                let sy = (b - t) as f32 / frame.height as f32 * self.zoom;
+                for tile in &self.bitmaps {
+                    let region = D2D_RECT_F {
+                        left: destination.left + l as f32 * self.zoom + tile.left as f32 * sx,
+                        top: destination.top + t as f32 * self.zoom + tile.top as f32 * sy,
+                        right: destination.left
+                            + l as f32 * self.zoom
+                            + (tile.left + tile.width) as f32 * sx,
+                        bottom: destination.top
+                            + t as f32 * self.zoom
+                            + (tile.top + tile.height) as f32 * sy,
+                    };
+                    unsafe {
+                        target.DrawBitmap(
+                            &tile.bitmap,
+                            Some(&region),
+                            1.0,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            None,
+                        );
+                    }
+                }
+                document_drawn = !self.bitmaps.is_empty();
             }
         }
-        let layout = self.chrome_layout();
         let mut status = self.status_model.clone();
         if let Some(label) = self.chrome.label_for_hover(self.lang()) {
             status.primary = label.to_string();
@@ -253,9 +340,31 @@ impl AppState {
         if unsafe { target.EndDraw(None, None) }.is_err() {
             self.target = None;
             self.bitmaps.clear();
+            self.fast_preview_bitmap = None;
             self.chrome.reset_render_resources();
         } else {
-            if let Some(started) = self.first_visible.take() {
+            if fast_preview_drawn {
+                if let Some(started) = self.fast_preview_started.take() {
+                    crate::diagnostics::elapsed("fast_preview_visible", started.elapsed());
+                }
+                if self.fast_preview_ack_pending
+                    && let Some(preview) = self.fast_preview.as_ref()
+                {
+                    self.loader
+                        .ack_fast_preview(preview.generation, &preview.path);
+                    self.fast_preview_ack_pending = false;
+                }
+            }
+            if document_drawn
+                && self.final_preview_generation == Some(self.generation)
+                && let Some(started) = self.final_preview_started.take()
+            {
+                crate::diagnostics::elapsed("final_preview_ready", started.elapsed());
+            }
+            if (fast_preview_drawn || document_drawn)
+                && let Some(started) = self.first_visible.take()
+            {
+                self.first_visible_recorded = true;
                 let stage = if self.first_visible_cache_hit {
                     "first_visible_cache_hit"
                 } else {

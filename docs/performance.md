@@ -6,6 +6,8 @@ Visor generalista para equipos de 4–8 GB, con fotografía de hasta 60 MP como 
 
 ## Responsabilidades
 
+La primera carga de JPEG, TIFF y JPEG-XR de más de 4 MiB intenta obtener una miniatura WIC existente. Si no hay miniatura, solo JPEG-XR prueba la reducción nativa; en el fixture JPEG de 60 MP, la reducción WIC tardó 296 ms, por lo que añadirla antes de la vista normal no era una ruta rápida. Los demás archivos continúan directamente con la decodificación actual; PNG frío no se decodifica dos veces. La miniatura temporal se limita a 512 × 512 píxeles BGRA (1 MiB), vive fuera de `ImageDocument` y se libera cuando llega la vista refinada. El trabajador espera hasta 100 ms a que Direct2D la pinte y cancela esa espera al cambiar la generación o aparecer otra petición.
+
 - `imaging`: identidad y revisión del documento, fuente, metadatos y operaciones geométricas. Decodificación WIC, GIF, SVG, JPEG XL y codificación se separan en módulos.
 - `app/controller`: coordinación de ventanas, navegación y servicios. La interfaz es propietaria de los recursos Direct2D; los trabajadores inicializan su propio apartamento COM.
 - `resources`: reservas CPU/GPU compartidas y buffers de píxeles inmutables con copia al modificar. Clonar un documento o una instantánea no duplica sus píxeles.
@@ -64,21 +66,24 @@ cargo build --locked --release
 .\scripts\new-benchmark-fixtures.ps1
 .\scripts\benchmark.ps1 -Iterations 30
 .\scripts\benchmark.ps1 -Iterations 30 -Original -OutputPath target\performance-original.json
+.\scripts\benchmark-visible-preview.ps1 -Iterations 30
+.\scripts\benchmark-visible-preview.ps1 -ImagePath target\performance-fixtures\photo-60mp-with-thumbnail.jpg target\performance-fixtures\photo-60mp.jpg -Iterations 30
 .\scripts\benchmark-catalog.ps1 -Entry target\performance-fixtures\folder-100000\image000000.png -Iterations 10
 .\scripts\benchmark-video.ps1 -Video C:\Videos\sample.mp4 -Iterations 10
 ```
 
-El generador utiliza componentes incluidos en Windows. `-LargePng` añade PNG de 24 y 60 MP; `-LargeFolders` añade carpetas de 10.000 y 100.000 imágenes mediante grupos de enlaces físicos en un volumen NTFS. Los archivos existentes se conservan.
+El generador utiliza componentes incluidos en Windows. Crea además `photo-60mp-with-thumbnail.jpg`, una copia con miniatura JPEG EXIF de 512 px para comparar con `photo-60mp.jpg`. `-LargePng` añade PNG de 24 y 60 MP; `-LargeFolders` añade carpetas de 10.000 y 100.000 imágenes mediante grupos de enlaces físicos en un volumen NTFS. Los archivos existentes se conservan.
 
 Las sondas también pueden ejecutarse individualmente:
 
 ```powershell
 .\target\release\kgen-view.exe --benchmark-image target\performance-fixtures\photo-60mp.jpg | Out-String
 .\target\release\kgen-view.exe --benchmark-image target\performance-fixtures\photo-60mp.jpg --original | Out-String
+.\target\release\kgen-view.exe --benchmark-fast-preview target\performance-fixtures\photo-60mp-with-thumbnail.jpg | Out-String
 .\target\release\kgen-view.exe --benchmark-catalog target\performance-fixtures\folder-100000\image000000.png | Out-String
 ```
 
-Cada muestra abre un proceso nuevo y registra duración, resolución presentada/original, bytes de píxeles, memoria privada y máximo de memoria residente. La caché del sistema operativo no se vacía. Estas mediciones cubren la decodificación o catálogo; no incluyen creación de ventana, GPU ni latencia de entrada. Comparar siempre el mismo archivo, perfil de compilación y equipo. La vista previa y el original hacen trabajos distintos; el informe distingue su calidad.
+Cada muestra de `benchmark.ps1` abre un proceso nuevo y registra duración, resolución presentada/original, bytes de píxeles, memoria privada y máximo de memoria residente. La caché del sistema operativo no se vacía. `benchmark-visible-preview.ps1` abre la imagen en la ventana nativa y resume `fast_preview_visible`, `final_preview_ready` y `decode` con mediana y p95; los tiempos empiezan al encolar la carga, después de crear la ventana. `-ImagePath` permite comparar JPEG con y sin miniatura incrustada. Comparar siempre el mismo archivo, perfil de compilación y equipo. La vista previa y el original hacen trabajos distintos; el informe distingue su calidad.
 
 Para observar los tiempos de carga visibles desde una consola con captura de salida:
 
@@ -88,7 +93,7 @@ $env:KGEN_PERF = '1'
 Remove-Item Env:\KGEN_PERF
 ```
 
-El diagnóstico es local y optativo. Registra etapas y consumo reservado, sin rutas ni metadatos de las imágenes. `decode_queue`, `view_queue` y `folder_catalog_queue` miden la espera antes de que el trabajador empiece; `decode`, `folder_catalog` y `first_visible_cache_hit`/`first_visible_cold` miden decodificación, catálogo y tiempo desde la petición hasta completar el primer dibujo. También se registran el indexado y extracción ZIP, reducción nativa, copia de píxeles, subida a GPU y exportación.
+El diagnóstico es local y optativo. Registra etapas y consumo reservado, sin rutas ni metadatos de las imágenes. `decode_queue`, `view_queue` y `folder_catalog_queue` miden la espera antes de que el trabajador empiece; `fast_preview_visible` mide desde la petición hasta pintar la miniatura; `final_preview_ready` mide desde la petición hasta pintar el documento refinado; `decode` mide la decodificación de ese documento. `first_visible_cache_hit`/`first_visible_cold` sigue registrando el primer dibujo disponible. También se registran el indexado y extracción ZIP, reducción nativa, copia de píxeles, subida a GPU y exportación.
 
 Para vídeo, el diagnóstico separa `video_queue`, `video_libvlc_load`, `video_instance_create`, `video_media_open`, `video_output_ready` y `video_first_frame`. La salida confirma que LibVLC creó la superficie; el primer fotograma usa el contador de fotogramas presentados por LibVLC. `scripts/benchmark-video.ps1` inicia cada muestra en un proceso nuevo con salidas dummy, sin ventana ni audio. Mide hasta el primer fotograma decodificado y resume mediana y p95 de las etapas. Así se compara el coste del motor sin interferir con el escritorio; la carga visible se mide con `video_output_ready` y `video_first_frame`. Las reservas de imágenes de `KGEN_PERF` no contabilizan las asignaciones internas de LibVLC.
 

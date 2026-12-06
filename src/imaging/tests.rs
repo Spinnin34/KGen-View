@@ -261,6 +261,139 @@ fn decode_cancels_before_opening_a_stale_request() {
 }
 
 #[test]
+fn jpeg_without_embedded_thumbnail_skips_the_extra_decode() {
+    let path =
+        std::env::temp_dir().join(format!("kgen-view-fast-preview-{}.jpg", std::process::id()));
+    image::RgbImage::from_pixel(1024, 768, image::Rgb([80, 120, 160]))
+        .save_with_format(&path, image::ImageFormat::Jpeg)
+        .expect("write JPEG fast-preview fixture");
+    let preview = ImageDocument::decode_fast_preview(&path, &|| false, None)
+        .expect("small JPEG without a thumbnail uses the normal decode");
+    assert!(preview.is_none());
+    let _ = std::fs::remove_file(path);
+}
+
+fn jpeg_with_exif_thumbnail(jpeg: &[u8], thumbnail: &[u8], orientation: u16) -> Vec<u8> {
+    let ifd1_offset = 8 + 2 + 12 + 4;
+    let thumbnail_offset = ifd1_offset + 2 + 24 + 4;
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&orientation.to_le_bytes());
+    tiff.extend_from_slice(&0u16.to_le_bytes());
+    tiff.extend_from_slice(&(ifd1_offset as u32).to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0201u16.to_le_bytes());
+    tiff.extend_from_slice(&4u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&(thumbnail_offset as u32).to_le_bytes());
+    tiff.extend_from_slice(&0x0202u16.to_le_bytes());
+    tiff.extend_from_slice(&4u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&(thumbnail.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    tiff.extend_from_slice(thumbnail);
+
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend_from_slice(&tiff);
+    let segment_length = (payload.len() + 2) as u16;
+    let mut result = Vec::with_capacity(jpeg.len() + payload.len() + 4);
+    result.extend_from_slice(&jpeg[..2]);
+    result.extend_from_slice(&[0xff, 0xe1]);
+    result.extend_from_slice(&segment_length.to_be_bytes());
+    result.extend_from_slice(&payload);
+    result.extend_from_slice(&jpeg[2..]);
+    result
+}
+
+#[test]
+fn embedded_jpeg_fast_preview_is_bounded_and_applies_exif_orientation() {
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let path =
+        std::env::temp_dir().join(format!("kgen-view-exif-preview-{}.jpg", std::process::id()));
+    let thumbnail_path = path.with_file_name(format!(
+        "kgen-view-exif-thumbnail-{}.jpg",
+        std::process::id()
+    ));
+    image::RgbImage::from_pixel(1024, 768, image::Rgb([80, 120, 160]))
+        .save_with_format(&path, image::ImageFormat::Jpeg)
+        .expect("write JPEG fast-preview fixture");
+    image::RgbImage::from_fn(128, 96, |x, y| {
+        let color = match (x >= 64, y >= 48) {
+            (false, false) => [255, 0, 0],
+            (true, false) => [0, 255, 0],
+            (false, true) => [0, 0, 255],
+            (true, true) => [255, 255, 0],
+        };
+        image::Rgb(color)
+    })
+    .save_with_format(&thumbnail_path, image::ImageFormat::Jpeg)
+    .expect("write JPEG embedded thumbnail fixture");
+    let source = std::fs::read(&path).expect("read JPEG fixture");
+    let thumbnail = std::fs::read(&thumbnail_path).expect("read thumbnail fixture");
+    let mut with_thumbnail = jpeg_with_exif_thumbnail(&source, &thumbnail, 6);
+    with_thumbnail.resize(with_thumbnail.len() + 4 * 1024 * 1024, 0);
+    std::fs::write(&path, with_thumbnail).expect("write EXIF JPEG fixture");
+
+    let factory = ImageDocument::create_wic_factory().expect("create WIC factory");
+    let preview = ImageDocument::decode_fast_preview(&path, &|| false, Some(&factory))
+        .expect("decode fast preview")
+        .expect("WIC should decode an embedded JPEG thumbnail");
+
+    assert_eq!((preview.width, preview.height), (384, 512));
+    assert_eq!(
+        preview.pixels.len(),
+        preview.width as usize * preview.height as usize * 4
+    );
+    assert!(preview.pixels.len() <= 512 * 512 * 4);
+    assert!(
+        preview
+            .pixels
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .all(|alpha| *alpha == 255)
+    );
+    let color_at = |x: usize, y: usize| {
+        let offset = (y * preview.width as usize + x) * 4;
+        &preview.pixels[offset..offset + 3]
+    };
+    assert!(color_at(24, 24)[0] > 170, "blue should move to top-left");
+    assert!(color_at(360, 24)[2] > 170, "red should move to top-right");
+    assert!(
+        color_at(24, 488)[1] > 170,
+        "yellow should move to bottom-left"
+    );
+    assert!(
+        color_at(360, 488)[1] > 170,
+        "green should move to bottom-right"
+    );
+
+    drop(factory);
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(thumbnail_path);
+}
+
+#[test]
+fn fast_preview_skips_png_before_opening_a_decoder() {
+    let preview = ImageDocument::decode_fast_preview(
+        Path::new("missing-fast-preview-fixture.png"),
+        &|| false,
+        None,
+    )
+    .expect("unsupported fast-preview format is not an error");
+    assert!(preview.is_none());
+}
+
+#[test]
 fn large_buffer_copy_cancels_between_chunks() {
     let source = vec![7; MAX_COPY_CHUNK_BYTES * 3];
     let checks = std::sync::atomic::AtomicUsize::new(0);

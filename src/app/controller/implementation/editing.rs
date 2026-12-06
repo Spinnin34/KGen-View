@@ -386,6 +386,7 @@ impl AppState {
     pub(super) fn toggle_fullscreen(&mut self) {
         self.present_startup_window();
         self.bitmaps.clear();
+        self.fast_preview_bitmap = None;
         self.target = None;
         self.chrome.reset_render_resources();
         unsafe {

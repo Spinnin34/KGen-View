@@ -222,6 +222,13 @@ impl AppState {
                     self.catalog.remove(&path);
                     self.document = None;
                     self.bitmaps.clear();
+                    self.fast_preview = None;
+                    self.fast_preview_bitmap = None;
+                    self.fast_preview_ack_pending = false;
+                    self.fast_preview_started = None;
+                    self.final_preview_started = None;
+                    self.final_preview_generation = None;
+                    self.loading_path = None;
                     self.active_path = None;
                     self.failed_paths.remove(&path);
                     self.cache.clear();

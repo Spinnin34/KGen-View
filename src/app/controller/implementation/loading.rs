@@ -86,7 +86,16 @@ impl AppState {
         };
         self.generation = self.generation.wrapping_add(1);
         self.load_started = Some(started);
+        self.loading_path = Some(path.clone());
         self.first_visible_cache_hit = false;
+        self.first_visible = None;
+        self.first_visible_recorded = false;
+        self.fast_preview = None;
+        self.fast_preview_bitmap = None;
+        self.fast_preview_ack_pending = false;
+        self.fast_preview_started = None;
+        self.final_preview_started = Some(started);
+        self.final_preview_generation = None;
         let generation = self.generation;
         // Invalidate active/queued background work even when this target is
         // already cached and no replacement decode or catalog scan is needed.
@@ -224,16 +233,52 @@ impl AppState {
         );
     }
 
+    pub(super) fn accept_fast_preview(&mut self, payload: FastPreviewPayload) {
+        if payload.generation != self.generation
+            || self.loading_path.as_ref() != Some(&payload.path)
+            || payload.preview.width == 0
+            || payload.preview.height == 0
+            || payload.preview.width > 512
+            || payload.preview.height > 512
+            || payload.preview.pixels.len()
+                != payload.preview.width as usize * payload.preview.height as usize * 4
+        {
+            return;
+        }
+        self.fast_preview_bitmap = None;
+        self.bitmaps.clear();
+        if !self.first_visible_recorded && self.first_visible.is_none() {
+            self.first_visible = self.load_started;
+        }
+        self.fast_preview_started = Some(payload.queued_at);
+        self.fast_preview_ack_pending = true;
+        self.fast_preview = Some(payload);
+        self.bitmap_dirty = true;
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+        self.present_startup_window();
+    }
+
     pub(super) fn accept_load(&mut self, payload: LoadPayload) {
         if payload.generation != self.generation {
             return;
         }
+        self.loading_path = None;
+        self.fast_preview = None;
+        self.fast_preview_bitmap = None;
+        self.fast_preview_ack_pending = false;
+        self.fast_preview_started = None;
+        self.final_preview_generation = None;
         let LoadPayload {
             path,
             result,
             archive,
             ..
         } = payload;
+        if result.is_err() {
+            self.final_preview_started = None;
+        }
         let result = match result {
             Err(error)
                 if self
@@ -281,6 +326,7 @@ impl AppState {
         }
         match result {
             Ok(mut document) => {
+                self.final_preview_generation = Some(self.generation);
                 // The decoder canonicalizes file paths for I/O. Keep the
                 // archive session's exact member path as the document identity
                 // so navigation, restart registration and ZIP metadata keep
@@ -288,7 +334,7 @@ impl AppState {
                 if self.active_archive.is_some() {
                     document.path = path.clone();
                 }
-                if self.load_started.is_some() {
+                if self.load_started.is_some() && !self.first_visible_recorded {
                     self.first_visible = self.load_started;
                 }
                 if self.load_started.is_some() {

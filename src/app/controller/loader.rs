@@ -10,7 +10,7 @@ pub(super) use catalog::CatalogService;
 
 use std::{
     ffi::c_void,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -35,8 +35,8 @@ use crate::{
 };
 
 use super::{
-    CatalogPayload, LoadPayload, PrefetchPayload, ViewPayload, WM_CATALOG_DONE, WM_LOAD_DONE,
-    WM_PREFETCH_DONE, WM_VIEW_DONE,
+    CatalogPayload, FastPreviewPayload, LoadPayload, PrefetchPayload, ViewPayload, WM_CATALOG_DONE,
+    WM_FAST_PREVIEW_DONE, WM_LOAD_DONE, WM_PREFETCH_DONE, WM_VIEW_DONE,
     archive::{ArchiveMemberRef, ArchiveSession, is_archive_path},
 };
 
@@ -74,10 +74,13 @@ struct PrefetchWork {
     language: Language,
 }
 
+type FastPreviewAck = Arc<(Mutex<Option<(u64, PathBuf)>>, Condvar)>;
+
 pub(super) struct DecodeService {
     pending: Arc<(Mutex<Option<DecodeWork>>, Condvar)>,
     prefetch_pending: Arc<(Mutex<Option<PrefetchWork>>, Condvar)>,
     prefetch_ack: Arc<(Mutex<bool>, Condvar)>,
+    fast_preview_ack: FastPreviewAck,
     current_generation: Arc<AtomicU64>,
     prefetch_epoch: Arc<AtomicU64>,
     shutdown: Arc<AtomicBool>,
@@ -85,6 +88,7 @@ pub(super) struct DecodeService {
     suspended: Arc<AtomicBool>,
     foreground_active: Arc<AtomicBool>,
     loads: Arc<Mailbox<LoadPayload>>,
+    fast_previews: Arc<Mailbox<FastPreviewPayload>>,
     prefetches: Arc<Mailbox<PrefetchPayload>>,
     views: Arc<Mailbox<ViewPayload>>,
 }
@@ -95,13 +99,17 @@ impl DecodeService {
         let foreground_active = Arc::new(AtomicBool::new(false));
         let worker_active = foreground_active.clone();
         let loads = Arc::new(Mailbox::default());
+        let fast_previews = Arc::new(Mailbox::default());
         let prefetches = Arc::new(Mailbox::default());
         let views = Arc::new(Mailbox::default());
         let worker_loads = loads.clone();
+        let worker_fast_previews = fast_previews.clone();
         let worker_views = views.clone();
         let pending = Arc::new((Mutex::new(None::<DecodeWork>), Condvar::new()));
         let prefetch_pending = Arc::new((Mutex::new(None::<PrefetchWork>), Condvar::new()));
         let prefetch_ack = Arc::new((Mutex::new(false), Condvar::new()));
+        let fast_preview_ack = Arc::new((Mutex::new(None), Condvar::new()));
+        let worker_fast_preview_ack = fast_preview_ack.clone();
         let current_generation = Arc::new(AtomicU64::new(0));
         let prefetch_epoch = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -151,6 +159,8 @@ impl DecodeService {
                                     || pending_has_work(&worker_pending)
                             };
                             let decode = |path: &std::path::Path| ImageDocument::decode_request(path,&should_cancel,wic_factory.as_ref(),&request);
+                            let requested_path = path.clone();
+                            let mut cancelled_during_preview = false;
                             let (loaded_path, result, archive) = if is_archive_path(&path)
                             {
                                 match ArchiveSession::open(&path, &should_cancel, language) {
@@ -162,7 +172,26 @@ impl DecodeService {
                                         if let Some(member) = member {
                                             let image_path = member.path().to_path_buf();
                                             let lease=member.lease();
-                                            let result=member.extract(&should_cancel,language).and_then(|()|decode(&image_path)).map(|mut document| { document.source_lease=Some(lease); document });
+                                            let result = match member.extract(&should_cancel, language) {
+                                                Ok(()) if publish_fast_preview(
+                                                    &image_path,
+                                                    &requested_path,
+                                                    generation,
+                                                    queued_at,
+                                                    hwnd,
+                                                    &worker_alive,
+                                                    &worker_fast_previews,
+                                                    &worker_fast_preview_ack,
+                                                    &should_cancel,
+                                                    wic_factory.as_ref(),
+                                                ) => decode(&image_path),
+                                                Ok(()) => {
+                                                    cancelled_during_preview = true;
+                                                    Err(crate::imaging::ImageError("Carga cancelada.".into()))
+                                                }
+                                                Err(error) => Err(error),
+                                            }
+                                            .map(|mut document| { document.source_lease=Some(lease); document });
                                             (image_path, result, Some(archive))
                                         } else {
                                             let error = if language == Language::Spanish {
@@ -185,13 +214,50 @@ impl DecodeService {
                                 let result = match archive_member {
                                     Some(member) => {
                                         let lease=member.lease();
-                                        member.extract(&should_cancel,language).and_then(|()|decode(&path)).map(|mut document| { document.source_lease=Some(lease); document })
+                                        match member.extract(&should_cancel, language) {
+                                            Ok(()) if publish_fast_preview(
+                                                &path,
+                                                &requested_path,
+                                                generation,
+                                                queued_at,
+                                                hwnd,
+                                                &worker_alive,
+                                                &worker_fast_previews,
+                                                &worker_fast_preview_ack,
+                                                &should_cancel,
+                                                wic_factory.as_ref(),
+                                            ) => decode(&path),
+                                            Ok(()) => {
+                                                cancelled_during_preview = true;
+                                                Err(crate::imaging::ImageError("Carga cancelada.".into()))
+                                            }
+                                            Err(error) => Err(error),
+                                        }
+                                        .map(|mut document| { document.source_lease=Some(lease); document })
                                     },
-                                    None => decode(&path),
+                                    None => {
+                                        if publish_fast_preview(
+                                            &path,
+                                            &requested_path,
+                                            generation,
+                                            queued_at,
+                                            hwnd,
+                                            &worker_alive,
+                                            &worker_fast_previews,
+                                            &worker_fast_preview_ack,
+                                            &should_cancel,
+                                            wic_factory.as_ref(),
+                                        ) {
+                                            decode(&path)
+                                        } else {
+                                            cancelled_during_preview = true;
+                                            Err(crate::imaging::ImageError("Carga cancelada.".into()))
+                                        }
+                                    }
                                 };
                                 (path, result, None)
                             };
-                            if should_cancel() {
+                            if cancelled_during_preview || should_cancel() {
                                 continue;
                             }
                             worker_active.store(false,Ordering::Release);
@@ -341,11 +407,13 @@ impl DecodeService {
             pending,
             prefetch_pending,
             prefetch_ack,
+            fast_preview_ack,
             current_generation,
             prefetch_epoch,
             shutdown,
             workers: vec![decode_worker, prefetch_worker],
             loads,
+            fast_previews,
             prefetches,
             views,
             suspended,
@@ -400,6 +468,18 @@ impl DecodeService {
 
     pub fn take_load(&self) -> Option<LoadPayload> {
         self.loads.take()
+    }
+    pub fn take_fast_preview(&self) -> Option<FastPreviewPayload> {
+        self.fast_previews.take()
+    }
+    pub fn ack_fast_preview(&self, generation: u64, path: &Path) {
+        *self
+            .fast_preview_ack
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((generation, path.to_path_buf()));
+        self.fast_preview_ack.1.notify_all();
     }
     pub fn take_prefetch(&self) -> Option<PrefetchPayload> {
         self.prefetches.take()
@@ -460,6 +540,7 @@ impl DecodeService {
     pub fn invalidate(&self, generation: u64) {
         self.current_generation.store(generation, Ordering::Release);
         self.loads.take();
+        self.fast_previews.take();
         self.views.take();
         self.prefetches.take();
         let (lock, wake) = &*self.pending;
@@ -469,6 +550,7 @@ impl DecodeService {
         *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         wake.notify_one();
         wake_prefetch_ack(&self.prefetch_ack);
+        wake_fast_preview_ack(&self.fast_preview_ack);
     }
 
     pub fn invalidate_prefetch(&self) {
@@ -489,11 +571,14 @@ impl DecodeService {
         let mut slot = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         *slot = Some(work);
         wake.notify_one();
+        drop(slot);
+        wake_fast_preview_ack(&self.fast_preview_ack);
     }
 
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Release);
         self.loads.close();
+        self.fast_previews.close();
         self.views.close();
         self.prefetches.close();
         self.pending
@@ -507,6 +592,7 @@ impl DecodeService {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         wake_prefetch_ack(&self.prefetch_ack);
+        wake_fast_preview_ack(&self.fast_preview_ack);
         self.pending.1.notify_one();
         self.prefetch_pending.1.notify_one();
         for worker in self.workers.drain(..) {
@@ -548,6 +634,87 @@ fn wait_for_prefetch_ack(ack: &Arc<(Mutex<bool>, Condvar)>, should_cancel: &impl
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         waiting = next;
     }
+}
+
+fn wake_fast_preview_ack(ack: &FastPreviewAck) {
+    *ack.0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    ack.1.notify_all();
+}
+
+fn wait_for_fast_preview_ack(
+    ack: &FastPreviewAck,
+    generation: u64,
+    path: &Path,
+    should_cancel: &impl Fn() -> bool,
+) -> bool {
+    const ACK_TIMEOUT: Duration = Duration::from_millis(100);
+    const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+    let deadline = Instant::now() + ACK_TIMEOUT;
+    let mut acknowledged = ack
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        if acknowledged
+            .as_ref()
+            .is_some_and(|(current_generation, current_path)| {
+                *current_generation == generation && current_path == path
+            })
+        {
+            acknowledged.take();
+            return true;
+        }
+        if should_cancel() {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        let (next, _) = ack
+            .1
+            .wait_timeout(acknowledged, remaining.min(POLL_INTERVAL))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        acknowledged = next;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_fast_preview(
+    source_path: &Path,
+    request_path: &Path,
+    generation: u64,
+    queued_at: Instant,
+    hwnd: usize,
+    alive: &AtomicBool,
+    inbox: &Mailbox<FastPreviewPayload>,
+    ack: &FastPreviewAck,
+    should_cancel: &impl Fn() -> bool,
+    factory: Option<&windows::Win32::Graphics::Imaging::IWICImagingFactory>,
+) -> bool {
+    if should_cancel() {
+        return false;
+    }
+    let preview = match ImageDocument::decode_fast_preview(source_path, should_cancel, factory) {
+        Ok(Some(preview)) => preview,
+        Ok(None) | Err(_) => return !should_cancel(),
+    };
+    if should_cancel() || !alive.load(Ordering::Acquire) {
+        return false;
+    }
+    if !inbox.publish(FastPreviewPayload {
+        generation,
+        path: request_path.to_path_buf(),
+        preview,
+        queued_at,
+    }) {
+        return false;
+    }
+    wake_window(hwnd, WM_FAST_PREVIEW_DONE);
+    wait_for_fast_preview_ack(ack, generation, request_path, should_cancel)
 }
 
 fn post_load(
@@ -679,5 +846,50 @@ mod tests {
         assert!(loader.take_load().is_none());
         assert!(loader.take_prefetch().is_none());
         assert!(loader.take_view().is_none());
+    }
+
+    #[test]
+    fn fast_preview_ack_requires_the_current_generation_and_path() {
+        let ack = Arc::new((Mutex::new(None), Condvar::new()));
+        let worker_ack = ack.clone();
+        let path = PathBuf::from("current.jpg");
+        let worker_path = path.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            *worker_ack
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some((4, PathBuf::from("stale.jpg")));
+            worker_ack.1.notify_all();
+            std::thread::sleep(Duration::from_millis(10));
+            *worker_ack
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((5, worker_path));
+            worker_ack.1.notify_all();
+        });
+
+        assert!(wait_for_fast_preview_ack(&ack, 5, &path, &|| false));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn fast_preview_ack_wait_cancels_when_navigation_changes() {
+        let ack = Arc::new((Mutex::new(None), Condvar::new()));
+        let changed = Arc::new(AtomicBool::new(false));
+        let worker_changed = changed.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            worker_changed.store(true, Ordering::Release);
+        });
+
+        assert!(!wait_for_fast_preview_ack(
+            &ack,
+            7,
+            Path::new("current.jpg"),
+            &|| changed.load(Ordering::Acquire),
+        ));
+        worker.join().unwrap();
     }
 }

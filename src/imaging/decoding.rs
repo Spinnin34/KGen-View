@@ -159,6 +159,144 @@ impl ImageDocument {
         Some(Self::decode_request(path, should_cancel, factory, &request))
     }
 
+    /// Decode a bounded, temporary preview only when WIC exposes a cheap source.
+    /// Unsupported or unavailable fast paths are reported as `None` so callers
+    /// can continue with the normal decode without opening other codecs twice.
+    pub(crate) fn decode_fast_preview(
+        path: &Path,
+        should_cancel: &impl Fn() -> bool,
+        wic_factory: Option<&IWICImagingFactory>,
+    ) -> ImageResult<Option<FastPreview>> {
+        const MAX_FAST_PREVIEW_BYTES: usize = 512 * 512 * 4;
+        const MAX_EMBEDDED_THUMBNAIL_PIXELS: u64 = 4 * 1024 * 1024;
+        const MIN_FAST_PREVIEW_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !matches!(
+            extension.as_str(),
+            "jpg" | "jpeg" | "jpe" | "tif" | "tiff" | "wdp" | "jxr" | "hdp"
+        ) {
+            return Ok(None);
+        }
+        if fs::metadata(path)
+            .map(|metadata| metadata.len() < MIN_FAST_PREVIEW_FILE_BYTES)
+            .unwrap_or(true)
+        {
+            return Ok(None);
+        }
+        if should_cancel() {
+            return Err(ImageError("Carga cancelada.".into()));
+        }
+
+        let _span = crate::diagnostics::Span::new("fast_preview_decode");
+        let factory = match wic_factory {
+            Some(factory) => factory.clone(),
+            None => Self::create_wic_factory()?,
+        };
+        let wide = wide_path(path);
+        let decoder = unsafe {
+            factory.CreateDecoderFromFilename(
+                PCWSTR(wide.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?
+        };
+        let frame = unsafe { decoder.GetFrame(0)? };
+        let mut width = 0;
+        let mut height = 0;
+        unsafe { frame.GetSize(&mut width, &mut height)? };
+        validate_dimensions(width, height)?;
+
+        let metadata_reader = unsafe { frame.GetMetadataQueryReader().ok() };
+        let orientation = metadata_reader
+            .as_ref()
+            .and_then(|reader| read_metadata_u32(reader, w!("/app1/ifd/{ushort=274}")))
+            .or_else(|| {
+                metadata_reader
+                    .as_ref()
+                    .and_then(|reader| read_metadata_u32(reader, w!("/ifd/{ushort=274}")))
+            })
+            .unwrap_or(1);
+        let original_size = if matches!(orientation, 5..=8) {
+            (height, width)
+        } else {
+            (width, height)
+        };
+
+        let mut request = DecodeRequest::preview((512, 512));
+        request.max_bytes = MAX_FAST_PREVIEW_BYTES;
+
+        // Prefer embedded data. The JPEG source-transform pass was measured
+        // near the full preview decode on large files, so only JPEG-XR keeps
+        // the native-reduction fallback here.
+        let embedded = unsafe { decoder.GetThumbnail() }
+            .or_else(|_| unsafe { frame.GetThumbnail() })
+            .ok()
+            .filter(|source| {
+                let mut thumbnail_width = 0;
+                let mut thumbnail_height = 0;
+                let can_read_size = unsafe {
+                    source
+                        .GetSize(&mut thumbnail_width, &mut thumbnail_height)
+                        .is_ok()
+                };
+                can_read_size
+                    && thumbnail_width > 0
+                    && thumbnail_height > 0
+                    && u64::from(thumbnail_width) * u64::from(thumbnail_height)
+                        <= MAX_EMBEDDED_THUMBNAIL_PIXELS
+            });
+        let source = match embedded {
+            Some(source) => Some(source),
+            None if matches!(extension.as_str(), "wdp" | "jxr" | "hdp") => native_thumbnail_source(
+                &factory,
+                &frame,
+                original_size,
+                orientation,
+                &request,
+                should_cancel,
+            )?,
+            None => None,
+        };
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        if should_cancel() {
+            return Err(ImageError("Carga cancelada.".into()));
+        }
+
+        let source = color_managed_source_from(&factory, &frame, source)?;
+        let source = prepare_wic_view(&factory, source, orientation, original_size, &request)?;
+        let (width, height) = request.layout(original_size).size;
+        let stride = width
+            .checked_mul(4)
+            .ok_or_else(|| ImageError("Dimensiones no válidas.".into()))?;
+        let bytes = (stride as usize)
+            .checked_mul(height as usize)
+            .filter(|&bytes| bytes <= MAX_FAST_PREVIEW_BYTES)
+            .ok_or_else(|| ImageError("La miniatura supera el límite permitido.".into()))?;
+        let mut pixels = PixelBuffer::zeroed(bytes)?;
+        copy_pixels_cancellable(
+            &source,
+            width,
+            height,
+            stride,
+            pixels.try_make_mut()?,
+            should_cancel,
+        )?;
+
+        Ok(Some(FastPreview {
+            width,
+            height,
+            pixels,
+        }))
+    }
+
     #[cfg(test)]
     pub fn decode(path: &Path) -> ImageResult<Self> {
         Self::decode_cancellable(path, &|| false)

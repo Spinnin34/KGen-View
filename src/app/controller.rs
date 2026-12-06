@@ -78,7 +78,7 @@ use crate::{
     catalog::{FolderCatalog, MediaKind},
     commands as cmd,
     i18n::{Language, Text, tr},
-    imaging::{DecodeRequest, DocumentId, ImageDocument, ImageError},
+    imaging::{DecodeRequest, DocumentId, FastPreview, ImageDocument, ImageError},
     mailbox::Mailbox,
     platform::{
         clipboard::{copy_text, read_text},
@@ -105,6 +105,7 @@ use loader::{CatalogService, DecodeService, DecodeTarget};
 pub(crate) const VIEWER_WINDOW_CLASS: PCWSTR = w!("KGenView.MainWindow");
 const WM_LOAD_DONE: u32 = WM_APP + 1;
 const WM_PREFETCH_DONE: u32 = WM_APP + 2;
+const WM_FAST_PREVIEW_DONE: u32 = WM_APP + 3;
 const WM_CATALOG_DONE: u32 = WM_APP + 4;
 const WM_VIEW_DONE: u32 = WM_APP + 5;
 const WM_FILE_DONE: u32 = WM_APP + 6;
@@ -147,6 +148,13 @@ struct LoadPayload {
     archive: Option<ArchiveSession>,
 }
 
+struct FastPreviewPayload {
+    generation: u64,
+    path: PathBuf,
+    preview: FastPreview,
+    queued_at: Instant,
+}
+
 struct PrefetchPayload {
     generation: u64,
     epoch: u64,
@@ -184,6 +192,13 @@ struct BitmapTile {
     _memory: crate::resources::Reservation,
 }
 
+struct FastPreviewBitmap {
+    bitmap: ID2D1Bitmap,
+    width: u32,
+    height: u32,
+    _memory: crate::resources::Reservation,
+}
+
 enum PendingAction {
     Load(PathBuf),
     Remote(String),
@@ -204,10 +219,14 @@ struct AppState {
     hwnd: HWND,
     settings: Settings,
     document: Option<ImageDocument>,
+    fast_preview: Option<FastPreviewPayload>,
+    fast_preview_bitmap: Option<FastPreviewBitmap>,
+    fast_preview_ack_pending: bool,
     video: Option<Box<implementation::VideoView>>,
     export_formats: Option<Vec<crate::imaging::ExportFormat>>,
     selected_export_format: usize,
     active_path: Option<PathBuf>,
+    loading_path: Option<PathBuf>,
     pending_wheel_path: Option<PathBuf>,
     catalog: FolderCatalog,
     cache: Vec<(PathBuf, ImageDocument)>,
@@ -246,7 +265,11 @@ struct AppState {
     bitmap_size: (u32, u32),
     startup_window_pending: bool,
     first_visible: Option<Instant>,
+    first_visible_recorded: bool,
     first_visible_cache_hit: bool,
+    fast_preview_started: Option<Instant>,
+    final_preview_started: Option<Instant>,
+    final_preview_generation: Option<u64>,
     bitmap_dirty: bool,
     view_request: u64,
     view_pending: bool,

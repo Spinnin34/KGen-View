@@ -71,6 +71,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 state.cache.clear();
                 state.cache_bytes = 0;
                 state.bitmaps.clear();
+                state.fast_preview_bitmap = None;
                 state.target = None;
                 state.chrome.reset_render_resources();
                 unsafe {
@@ -109,6 +110,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 {
                     state.target = None;
                     state.bitmaps.clear();
+                    state.fast_preview_bitmap = None;
                     state.chrome.reset_render_resources();
                 }
             }
@@ -420,6 +422,12 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_LOAD_DONE => {
             if let Some(payload) = state.loader.take_load() {
                 state.accept_load(payload);
+            }
+            LRESULT(0)
+        }
+        WM_FAST_PREVIEW_DONE => {
+            if let Some(payload) = state.loader.take_fast_preview() {
+                state.accept_fast_preview(payload);
             }
             LRESULT(0)
         }
