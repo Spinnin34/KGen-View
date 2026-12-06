@@ -42,7 +42,7 @@ impl Drop for Span {
 pub fn benchmark_cli() -> Option<Result<(), String>> {
     let arguments: Vec<_> = std::env::args_os().collect();
     let mode = arguments.get(1)?.to_str()?;
-    if mode != "--benchmark-image" && mode != "--benchmark-catalog" {
+    if mode != "--benchmark-image" && mode != "--benchmark-catalog" && mode != "--benchmark-video" {
         return None;
     }
     Some((|| {
@@ -57,6 +57,9 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
             .get(2)
             .map(std::path::PathBuf::from)
             .ok_or("Falta la ruta del archivo o catálogo.")?;
+        if mode == "--benchmark-video" {
+            return crate::platform::playback::benchmark_video(&path);
+        }
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
             .map_err(|e| e.to_string())?;

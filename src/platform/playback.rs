@@ -2,6 +2,7 @@
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     os::windows::ffi::OsStrExt,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -135,6 +136,7 @@ enum Request {
         generation: u64,
         path: String,
         preferences: Preferences,
+        queued_at: Instant,
     },
     Input(u64, Control),
     Seek,
@@ -195,12 +197,14 @@ impl Playback {
                             generation: requested,
                             path,
                             preferences,
+                            queued_at,
                         }) if requested == latest.load(Ordering::Acquire) => {
+                            crate::diagnostics::elapsed("video_queue", queued_at.elapsed());
                             generation = requested;
                             previous = None;
                             details = None;
                             opening_until = None;
-                            match Player::open(player.take(), surface, &path, preferences) {
+                            match Player::open(player.take(), surface, &path, preferences, false) {
                                 Ok(opened) => {
                                     player = Some(opened);
                                     audio_pending = true;
@@ -314,6 +318,7 @@ impl Playback {
             generation,
             path,
             preferences,
+            queued_at: Instant::now(),
         });
     }
 
@@ -375,6 +380,7 @@ macro_rules! libvlc_api {
 
         impl Api {
             fn load() -> Option<Self> {
+                let _span = crate::diagnostics::Span::new("video_libvlc_load");
                 let path = std::env::current_exe().ok()?.parent()?.join("vlc").join("libvlc.dll");
                 let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
                 let library = Library(unsafe {
@@ -577,22 +583,31 @@ struct Player {
     dimensions: Option<(u32, u32)>,
     buffer: Option<Box<AtomicU64>>,
     seeks: Seeks,
+    playback_started: Option<Instant>,
+    first_frame_started: Option<Instant>,
 }
 
 impl Player {
-    fn create(surface: HWND) -> Result<Self, Phase> {
+    fn create(surface: HWND, headless: bool) -> Result<Self, Phase> {
         let api = Api::load().ok_or(Phase::MissingEngine)?;
-        let options = [
-            c"--ignore-config",
-            c"--no-video-title-show",
-            c"--no-osd",
-            c"--no-sub-autodetect-file",
-            c"--file-caching=180",
-            c"--avcodec-hw=any",
-        ]
-        .map(|option| option.as_ptr());
+        let _span = crate::diagnostics::Span::new("video_instance_create");
+        let mut options = [
+            c"--ignore-config".as_ptr(),
+            c"--no-video-title-show".as_ptr(),
+            c"--no-osd".as_ptr(),
+            c"--no-sub-autodetect-file".as_ptr(),
+            c"--file-caching=180".as_ptr(),
+            c"--avcodec-hw=any".as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+        ];
+        let option_count = if headless { options.len() } else { 6 };
+        if headless {
+            options[6] = c"--vout=dummy".as_ptr();
+            options[7] = c"--aout=dummy".as_ptr();
+        }
         unsafe {
-            let instance = (api.libvlc_new)(options.len() as c_int, options.as_ptr());
+            let instance = (api.libvlc_new)(option_count as c_int, options.as_ptr());
             if instance.is_null() {
                 report_failure("initialize LibVLC", 0);
                 return Err(Phase::MissingEngine);
@@ -603,9 +618,11 @@ impl Player {
                 (api.libvlc_release)(instance);
                 return Err(Phase::Failed);
             }
-            (api.libvlc_media_player_set_hwnd)(player, surface.0);
-            (api.libvlc_video_set_mouse_input)(player, 0);
-            (api.libvlc_video_set_key_input)(player, 0);
+            if !headless {
+                (api.libvlc_media_player_set_hwnd)(player, surface.0);
+                (api.libvlc_video_set_mouse_input)(player, 0);
+                (api.libvlc_video_set_key_input)(player, 0);
+            }
             let mut buffer = Box::new(AtomicU64::new(0));
             let buffer = ((api.libvlc_event_attach)(
                 (api.libvlc_media_player_event_manager)(player),
@@ -626,6 +643,8 @@ impl Player {
                 dimensions: None,
                 buffer,
                 seeks: Seeks::default(),
+                playback_started: None,
+                first_frame_started: None,
             })
         }
     }
@@ -635,14 +654,16 @@ impl Player {
         surface: HWND,
         path: &str,
         preferences: Preferences,
+        headless: bool,
     ) -> Result<Self, Phase> {
         let mut current = match previous {
             Some(player) => {
                 unsafe { (player.api.libvlc_media_player_stop)(player.player) };
                 player
             }
-            None => Self::create(surface)?,
+            None => Self::create(surface, headless)?,
         };
+        let _span = crate::diagnostics::Span::new("video_media_open");
         let path = CString::new(path).map_err(|_| Phase::Failed)?;
         current.preferences = Preferences {
             volume: preferences.volume.clamp(0, MAX_VOLUME),
@@ -653,6 +674,8 @@ impl Player {
         current.was_seekable = false;
         current.dimensions = None;
         current.seeks = Seeks::default();
+        current.playback_started = None;
+        current.first_frame_started = None;
         current.reset_buffer();
         let api = &current.api;
         unsafe {
@@ -667,6 +690,10 @@ impl Player {
                 (api.libvlc_media_release)(old_media);
             }
             (api.libvlc_media_player_set_rate)(current.player, preferences.rate);
+            let playback_started = Instant::now();
+            current.playback_started = Some(playback_started);
+            current.first_frame_started =
+                (!headless && crate::diagnostics::enabled()).then_some(playback_started);
             if (api.libvlc_media_player_play)(current.player) != 0 {
                 report_failure("start LibVLC playback", 0);
                 return Err(Phase::Failed);
@@ -682,6 +709,15 @@ impl Player {
         unsafe {
             let elapsed = (api.libvlc_media_player_get_time)(player).max(0);
             let video_ready = (api.libvlc_media_player_has_vout)(player) != 0;
+            if video_ready && let Some(started) = self.first_frame_started {
+                let mut stats = MediaStats::default();
+                if (api.libvlc_media_get_stats)(self.media, &mut stats) != 0
+                    && stats.displayed_pictures > 0
+                {
+                    self.first_frame_started = None;
+                    crate::diagnostics::elapsed("video_first_frame", started.elapsed());
+                }
+            }
             if video_ready && self.dimensions.is_none() {
                 self.dimensions = self.video_dimensions();
             }
@@ -818,6 +854,12 @@ impl Player {
             .map(|state| state.load(Ordering::Acquire))
     }
 
+    fn decoded_video_frames(&self) -> Option<c_int> {
+        let mut stats = MediaStats::default();
+        (unsafe { (self.api.libvlc_media_get_stats)(self.media, &mut stats) } != 0)
+            .then_some(stats._decoded_video)
+    }
+
     fn reset_buffer(&self) {
         if let Some(state) = &self.buffer {
             state.store(0, Ordering::Release);
@@ -948,6 +990,54 @@ impl Drop for Player {
             }
             (self.api.libvlc_release)(self.instance);
         }
+    }
+}
+
+/// Runs a fresh, headless LibVLC playback and reports startup to the first
+/// decoded video frame. The dummy outputs keep the probe away from the user's
+/// desktop and audio devices.
+pub fn benchmark_video(path: &Path) -> Result<(), String> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| "La ruta del vídeo no se puede convertir a UTF-8.".to_owned())?;
+    let started = Instant::now();
+    let mut player = Player::open(None, HWND::default(), path, Preferences::default(), true)
+        .map_err(|phase| format!("LibVLC no pudo abrir el vídeo: {phase:?}."))?;
+    let playback_started = player.playback_started.unwrap_or_else(Instant::now);
+    let mut video_output_ready_ms = None;
+    loop {
+        let status = player.status();
+        if status.video_ready && video_output_ready_ms.is_none() {
+            video_output_ready_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        if player
+            .decoded_video_frames()
+            .is_some_and(|frames| frames > 0)
+        {
+            let output_ready = video_output_ready_ms
+                .map(|milliseconds: f64| format!("{milliseconds:.3}"))
+                .unwrap_or_else(|| "null".to_owned());
+            println!(
+                "{{\"startup_to_first_decoded_frame_ms\":{:.3},\"play_to_first_decoded_frame_ms\":{:.3},\"video_output_ready_ms\":{output_ready}}}",
+                started.elapsed().as_secs_f64() * 1000.0,
+                playback_started.elapsed().as_secs_f64() * 1000.0,
+            );
+            // This probe is a one-shot subprocess. Releasing LibVLC's dummy
+            // output while its native worker is draining can fault on Windows;
+            // the operating system reclaims these process-local handles at exit.
+            std::mem::forget(player);
+            return Ok(());
+        }
+        if matches!(status.phase, Phase::Failed | Phase::Ended) {
+            return Err(format!(
+                "El vídeo terminó antes de decodificar un fotograma ({:?}).",
+                status.phase
+            ));
+        }
+        if started.elapsed() >= Duration::from_secs(15) {
+            return Err("La prueba no obtuvo un fotograma en 15 segundos.".into());
+        }
+        thread::sleep(Duration::from_millis(8));
     }
 }
 

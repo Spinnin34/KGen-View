@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use windows::Win32::{
@@ -49,6 +49,7 @@ enum DecodeWork {
         hwnd: usize,
         language: Language,
         request: DecodeRequest,
+        queued_at: Instant,
     },
     View {
         generation: u64,
@@ -56,6 +57,7 @@ enum DecodeWork {
         document: ImageDocument,
         request: DecodeRequest,
         hwnd: usize,
+        queued_at: Instant,
     },
 }
 
@@ -140,7 +142,9 @@ impl DecodeService {
                             hwnd,
                             language,
                             request,
+                            queued_at,
                         } => {
+                            crate::diagnostics::elapsed("decode_queue", queued_at.elapsed());
                             let should_cancel = || {
                                 worker_shutdown.load(Ordering::Acquire)
                                     || worker_generation.load(Ordering::Acquire) != generation
@@ -204,7 +208,8 @@ impl DecodeService {
                                 break;
                             }
                         }
-                        DecodeWork::View { generation, request_id, document, request, hwnd } => {
+                        DecodeWork::View { generation, request_id, document, request, hwnd, queued_at } => {
+                            crate::diagnostics::elapsed("view_queue", queued_at.elapsed());
                             let should_cancel = || worker_shutdown.load(Ordering::Acquire)
                                 || worker_generation.load(Ordering::Acquire) != generation
                                 || pending_has_work(&worker_pending);
@@ -367,6 +372,7 @@ impl DecodeService {
             hwnd: hwnd.0 as usize,
             language,
             request,
+            queued_at: Instant::now(),
         });
         // A foreground navigation invalidates queued look-ahead immediately.
         // An active prefetch observes the pending load through its cancellation
@@ -419,6 +425,7 @@ impl DecodeService {
             document,
             request,
             hwnd: hwnd.0 as usize,
+            queued_at: Instant::now(),
         });
     }
 

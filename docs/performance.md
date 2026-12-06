@@ -15,7 +15,7 @@ El reproductor carga LibVLC en un trabajador solo al abrir un vídeo. LibVLC ges
 
 Al abrir un archivo desde fuera del visor con el ajuste automático activo, la ventana se dimensiona antes de mostrarse si el archivo está listo. Tras 700 ms puede mostrarse el estado de carga para archivos lentos. La primera vista previa se calcula para el área útil del monitor y se reutiliza si ya cubre el área visible a su resolución. El reproductor consulta con más frecuencia las dimensiones durante el primer segundo y reduce la frecuencia al obtenerlas.
 
-La navegación conserva únicamente la petición pendiente más reciente. Los cambios de rueda a imágenes que aún no están en caché se agrupan durante 24 ms; los aciertos de caché siguen siendo inmediatos. La precarga secuencial mantiene hasta dos vistas previas en la dirección actual y entrega cada resultado a la interfaz antes de continuar. El caché mantiene su límite de 16 MiB. Los formatos compatibles precargan fuentes de hasta 64 MiB; SVG se limita a 512 KiB, GIF no se precarga y JPEG XL se limita a 16 MiB y 4 MP. Los miembros ZIP conservan el máximo de extracción de 512 MiB. Las escrituras explícitas usan un servicio que rechaza operaciones solapadas; conversión y guardado comparten además un cerrojo de exportación. El guardado se aplica a la ventana solo si coinciden documento y revisión. La navegación o el cierre solicitados durante un guardado continúan después de completarlo correctamente.
+La navegación conserva únicamente la petición pendiente más reciente. Los cambios de rueda a imágenes que aún no están en caché se agrupan durante 24 ms; los aciertos de caché siguen siendo inmediatos. La precarga secuencial mantiene hasta cuatro vistas previas en la dirección actual y entrega cada resultado a la interfaz antes de continuar. El caché de navegación tiene un límite total de 32 MiB, con un máximo de 16 MiB por documento y 8 entradas. Cuatro vistas BGRA de 1920×1080 ocupan aproximadamente 31,6 MiB. Los formatos compatibles precargan fuentes de hasta 64 MiB; SVG se limita a 512 KiB, GIF no se precarga y JPEG XL se limita a 16 MiB y 4 MP. Los miembros ZIP conservan el máximo de extracción de 512 MiB. Las escrituras explícitas usan un servicio que rechaza operaciones solapadas; conversión y guardado comparten además un cerrojo de exportación. El guardado se aplica a la ventana solo si coinciden documento y revisión. La navegación o el cierre solicitados durante un guardado continúan después de completarlo correctamente.
 
 Las transformaciones geométricas se componen en una correspondencia entre coordenadas de pantalla, imagen editada y fuente original. WIC recibe el recorte y la orientación resultantes; las fotografías compatibles se exportan desde esa cadena sin crear primero una copia CPU completa. JPEG convierte la transparencia sobre blanco en bloques de filas.
 
@@ -26,13 +26,36 @@ Las transformaciones geométricas se componen en una correspondencia entre coord
 | Reservas CPU controladas, incluidas tareas activas | 512 MiB |
 | Texturas de imagen Direct2D | 64 MiB |
 | Vista previa o región solicitada | 32 MiB |
-| Caché de vistas previas | 16 MiB y 8 entradas; origen de hasta 64 MiB |
+| Caché de vistas previas | 32 MiB, 8 entradas y 16 MiB por documento; origen de hasta 64 MiB |
 | Caché de fotogramas compuestos GIF | 32 MiB |
 | Trabajadores internos JPEG XL | 2 |
 
 El historial guarda operaciones, no instantáneas de fotografías. Los buffers compartidos se contabilizan una sola vez y las reservas se liberan con su último propietario. Los presupuestos miden reservas de datos controlados; las asignaciones internas de WIC, resvg, Direct2D y los controladores se observan aparte en las métricas del proceso. JPEG XL reserva un límite conservador para su rastreador de asignaciones.
 
 La cancelación es cooperativa. Algunos códecs solo permiten recuperar el control después de terminar una llamada nativa; la interfaz sigue disponible mientras tanto. GIF conserva un decodificador secuencial y fotogramas recientes; retroceder más allá de su caché requiere recomponer desde el principio. Las dimensiones, número de páginas y límites de entrada mantienen sus comprobaciones de seguridad.
+
+## Captura local de tiempos
+
+En la captura de 30 procesos por imagen del 6 de diciembre de 2026, los tiempos de vista previa fueron:
+
+| Archivo | Mediana | p95 |
+|---|---:|---:|
+| JPEG 2 MP | 22 ms | 25 ms |
+| PNG 2 MP | 31 ms | 32 ms |
+| JPEG 24 MP | 165 ms | 172 ms |
+| PNG 24 MP | 301 ms | 308 ms |
+| JPEG 60 MP | 362 ms | 368 ms |
+| PNG 60 MP | 727 ms | 747 ms |
+
+Cada muestra decodifica en un proceso nuevo; la caché del sistema operativo permanece activa.
+
+El catálogo de 100.000 archivos escaneó la carpeta en 134 ms de mediana y 138 ms de p95, con un máximo de 53 MiB de memoria residente en esas 10 muestras. La navegación del catálogo se procesa en segundo plano, por lo que su tiempo no bloquea la primera vista previa.
+
+El perfil de PNG de 24 MP atribuyó aproximadamente 348 ms a `copy_pixels` dentro de 364 ms de `decode`. En JPEG de 60 MP, `native_thumbnail` ocupó unos 416 ms de 439 ms. La decodificación nativa del códec es el coste dominante en esos ejemplos; las etapas de cola y dibujo permiten distinguirlo de esperas de la app. La optimización aplicada a navegación aumenta los aciertos de caché sin cambiar directamente ese tiempo de códec.
+
+El sondeo headless de 30 procesos para H.264 1080p midió 323 ms de arranque a primer fotograma decodificado (p95 375 ms), y 255 ms desde `play` (p95 293 ms). La carga de LibVLC tuvo una mediana de 6 ms (p95 7 ms), crear la instancia 62 ms (p95 74 ms) y asociar/iniciar el medio 3 ms (p95 3 ms). La salida dummy estuvo lista en 251 ms (p95 300 ms). Esta medida diagnostica motor y decodificación; no equivale al primer fotograma en pantalla ni se compara directamente con la captura previa de 1.422 ms de salida visible. `video_first_frame` queda disponible para medir ese punto durante una reproducción visible con `KGEN_PERF=1`.
+
+Las comparaciones entre días no son porcentajes de mejora atribuibles al código: el benchmark no vacía la caché del sistema operativo y los procesos posteriores pueden leer los mismos archivos desde memoria. Para comparar cambios, conserva fixtures y equipo, repite varias veces y usa mediana/p95 junto con `first_visible_cache_hit`, `first_visible_cold` y las etapas `KGEN_PERF`.
 
 ## Reproducir mediciones
 
@@ -41,6 +64,8 @@ cargo build --locked --release
 .\scripts\new-benchmark-fixtures.ps1
 .\scripts\benchmark.ps1 -Iterations 30
 .\scripts\benchmark.ps1 -Iterations 30 -Original -OutputPath target\performance-original.json
+.\scripts\benchmark-catalog.ps1 -Entry target\performance-fixtures\folder-100000\image000000.png -Iterations 10
+.\scripts\benchmark-video.ps1 -Video C:\Videos\sample.mp4 -Iterations 10
 ```
 
 El generador utiliza componentes incluidos en Windows. `-LargePng` añade PNG de 24 y 60 MP; `-LargeFolders` añade carpetas de 10.000 y 100.000 imágenes mediante grupos de enlaces físicos en un volumen NTFS. Los archivos existentes se conservan.
@@ -55,7 +80,7 @@ Las sondas también pueden ejecutarse individualmente:
 
 Cada muestra abre un proceso nuevo y registra duración, resolución presentada/original, bytes de píxeles, memoria privada y máximo de memoria residente. La caché del sistema operativo no se vacía. Estas mediciones cubren la decodificación o catálogo; no incluyen creación de ventana, GPU ni latencia de entrada. Comparar siempre el mismo archivo, perfil de compilación y equipo. La vista previa y el original hacen trabajos distintos; el informe distingue su calidad.
 
-Para observar la aplicación completa desde una consola con captura de salida:
+Para observar los tiempos de carga visibles desde una consola con captura de salida:
 
 ```powershell
 $env:KGEN_PERF = '1'
@@ -63,9 +88,9 @@ $env:KGEN_PERF = '1'
 Remove-Item Env:\KGEN_PERF
 ```
 
-El diagnóstico es local y optativo. Registra etapas y consumo reservado, sin rutas ni metadatos de las imágenes. `archive_index` y `archive_extract` miden el indexado del ZIP y la extracción de cada miembro; `first_visible_cache_hit` y `first_visible_cold` miden desde la petición hasta completar el primer dibujo, separando aciertos de caché de cargas en frío. También se registran decodificación, reducción nativa, copia de píxeles, subida a GPU y exportación.
+El diagnóstico es local y optativo. Registra etapas y consumo reservado, sin rutas ni metadatos de las imágenes. `decode_queue`, `view_queue` y `folder_catalog_queue` miden la espera antes de que el trabajador empiece; `decode`, `folder_catalog` y `first_visible_cache_hit`/`first_visible_cold` miden decodificación, catálogo y tiempo desde la petición hasta completar el primer dibujo. También se registran el indexado y extracción ZIP, reducción nativa, copia de píxeles, subida a GPU y exportación.
 
-Para vídeo, usa la compilación con la carpeta `vlc` junto al ejecutable y registra `video_output_ready`. El marcador confirma que LibVLC ha creado la salida de vídeo. Al arrancar, el trabajador consulta cada 16 ms durante un máximo de un segundo. Después vuelve al intervalo de 250 ms. Para comparar el consumo, mide el tiempo de CPU, la memoria privada y el motor de decodificación GPU de todo el proceso durante el mismo tramo del mismo vídeo. Las reservas de imágenes de `KGEN_PERF` no contabilizan las asignaciones internas de LibVLC.
+Para vídeo, el diagnóstico separa `video_queue`, `video_libvlc_load`, `video_instance_create`, `video_media_open`, `video_output_ready` y `video_first_frame`. La salida confirma que LibVLC creó la superficie; el primer fotograma usa el contador de fotogramas presentados por LibVLC. `scripts/benchmark-video.ps1` inicia cada muestra en un proceso nuevo con salidas dummy, sin ventana ni audio. Mide hasta el primer fotograma decodificado y resume mediana y p95 de las etapas. Así se compara el coste del motor sin interferir con el escritorio; la carga visible se mide con `video_output_ready` y `video_first_frame`. Las reservas de imágenes de `KGEN_PERF` no contabilizan las asignaciones internas de LibVLC.
 
 Para medir apertura y navegación de un archivo, repite la captura con un `.zip` o `.cbz` representativo y compara `archive_index`, `archive_extract`, `decode`, `first_visible_cache_hit` y `first_visible_cold` entre ejecuciones.
 

@@ -1,0 +1,56 @@
+param(
+    [string]$Executable,
+    [Parameter(Mandatory = $true)][string]$Entry,
+    [ValidateRange(1, 100)][int]$Iterations = 10,
+    [string]$OutputPath
+)
+$ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if ([string]::IsNullOrWhiteSpace($Executable)) { $Executable = Join-Path $PSScriptRoot '..\target\release\kgen-view.exe' }
+if ([string]::IsNullOrWhiteSpace($OutputPath)) { $OutputPath = Join-Path $PSScriptRoot '..\target\catalog-performance-results.json' }
+$Executable = (Resolve-Path -LiteralPath $Executable).Path
+$Entry = (Resolve-Path -LiteralPath $Entry).Path
+$Samples = for ($SampleIndex = 0; $SampleIndex -lt $Iterations; $SampleIndex++) {
+    $StartInfo = [Diagnostics.ProcessStartInfo]::new()
+    $StartInfo.FileName = $Executable
+    $StartInfo.Arguments = '--benchmark-catalog "' + $Entry + '"'
+    $StartInfo.UseShellExecute = $false
+    $StartInfo.CreateNoWindow = $true
+    $StartInfo.RedirectStandardOutput = $true
+    $StartInfo.RedirectStandardError = $true
+    $Process = [Diagnostics.Process]::new()
+    $Process.StartInfo = $StartInfo
+    try {
+        [void]$Process.Start()
+        $OutputRead = $Process.StandardOutput.ReadToEndAsync()
+        $ErrorRead = $Process.StandardError.ReadToEndAsync()
+        if (-not $Process.WaitForExit(60000)) {
+            $Process.Kill()
+            [void]$Process.WaitForExit()
+            throw 'El escaneo de catalogo supero 60 segundos.'
+        }
+        $OutputText = $OutputRead.GetAwaiter().GetResult()
+        $ErrorText = $ErrorRead.GetAwaiter().GetResult()
+        if ($Process.ExitCode -ne 0) { throw "Error midiendo catalogo (codigo $($Process.ExitCode)): $ErrorText" }
+        $OutputText | ConvertFrom-Json
+    } finally { $Process.Dispose() }
+}
+$Times = @($Samples.elapsed_ms | Sort-Object)
+$Report = [pscustomobject]@{
+    generated_utc = [DateTime]::UtcNow.ToString('o')
+    executable = $Executable
+    entry = $Entry
+    files = $Samples[0].files
+    iterations = $Iterations
+    median_ms = $Times[[Math]::Floor($Times.Count / 2)]
+    p95_ms = $Times[[Math]::Max(0, [Math]::Ceiling($Times.Count * 0.95) - 1)]
+    peak_working_set_bytes = ($Samples.peak_working_set_bytes | Measure-Object -Maximum).Maximum
+    managed_peak_bytes = ($Samples.managed_peak_bytes | Measure-Object -Maximum).Maximum
+    note = 'Proceso nuevo por muestra; la cache de archivos del sistema operativo no se vacia. Entry debe ser un archivo dentro de la carpeta que se quiere medir.'
+    samples = @($Samples)
+}
+$OutputDirectory = Split-Path -Parent $OutputPath
+if ($OutputDirectory) { New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null }
+$Report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
+$Report | Select-Object files, iterations, median_ms, p95_ms, peak_working_set_bytes, managed_peak_bytes | Format-List
+Write-Output "Informe: $OutputPath"

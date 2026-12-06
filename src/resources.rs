@@ -10,6 +10,7 @@ pub const CPU_LIMIT: usize = 512 * MIB;
 pub const GPU_LIMIT: usize = 64 * MIB;
 pub const PREVIEW_LIMIT: usize = 32 * MIB;
 pub const PREFETCH_LIMIT: usize = 16 * MIB;
+pub const PREFETCH_CACHE_LIMIT: usize = 32 * MIB;
 
 #[derive(Debug)]
 pub struct ResourceBudget {

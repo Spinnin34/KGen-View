@@ -17,6 +17,7 @@ struct CatalogRequest {
     generation: u64,
     path: PathBuf,
     hwnd: usize,
+    queued_at: Instant,
 }
 
 impl CatalogService {
@@ -52,16 +53,23 @@ impl CatalogService {
                     };
 
                     let Some(request) = request else { continue };
+                    crate::diagnostics::elapsed(
+                        "folder_catalog_queue",
+                        request.queued_at.elapsed(),
+                    );
                     let should_cancel = || {
                         worker_shutdown.load(Ordering::Acquire)
                             || worker_generation.load(Ordering::Acquire) != request.generation
                             || pending_has_work(&worker_pending)
                     };
-                    let catalog = FolderCatalog::scan_cancellable(
-                        &request.path,
-                        worker_explorer_window.load(Ordering::Acquire),
-                        &should_cancel,
-                    );
+                    let catalog = {
+                        let _scan = crate::diagnostics::Span::new("folder_catalog");
+                        FolderCatalog::scan_cancellable(
+                            &request.path,
+                            worker_explorer_window.load(Ordering::Acquire),
+                            &should_cancel,
+                        )
+                    };
                     if should_cancel() || !window_alive.load(Ordering::Acquire) {
                         continue;
                     }
@@ -109,6 +117,7 @@ impl CatalogService {
             generation,
             path,
             hwnd: hwnd.0 as usize,
+            queued_at: Instant::now(),
         });
         wake.notify_one();
     }

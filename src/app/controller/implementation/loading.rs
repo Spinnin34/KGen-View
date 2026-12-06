@@ -489,10 +489,10 @@ impl AppState {
         if unsafe { IsIconic(self.hwnd).as_bool() } || self.remote_catalog.is_some() {
             return;
         }
-        // Keep the next two bounded previews ready in the current direction.
-        // At 1920x1080 they fit inside the existing 16 MiB cache budget.
+        // Keep four bounded previews ready in the current direction. Four
+        // 1920x1080 BGRA previews fit inside the dedicated 32 MiB cache.
         let direction = if self.navigation_direction < 0 { -1 } else { 1 };
-        let candidates: Vec<DecodeTarget> = (1..=2)
+        let candidates: Vec<DecodeTarget> = (1..=4)
             .map(|step| direction * step)
             .filter_map(|offset| self.adjacent_image_path(offset))
             .filter(|path| self.active_path.as_ref() != Some(path))
@@ -569,7 +569,7 @@ impl AppState {
 
     pub(super) fn cache_document(&mut self, path: PathBuf, document: ImageDocument) {
         const MAX_DOCUMENT_CACHE_BYTES: usize = crate::resources::PREFETCH_LIMIT;
-        const MAX_TOTAL_CACHE_BYTES: usize = crate::resources::PREFETCH_LIMIT;
+        const MAX_TOTAL_CACHE_BYTES: usize = crate::resources::PREFETCH_CACHE_LIMIT;
 
         if self.cache.iter().any(|(cached, _)| *cached == path) {
             return;
