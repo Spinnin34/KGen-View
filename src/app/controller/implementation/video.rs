@@ -40,6 +40,20 @@ fn approach(value: f32, target: f32, step: f32) -> f32 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanvasClick {
+    RevealControls,
+    TogglePlayback,
+}
+
+fn canvas_click_action(point: POINT, edges: Option<EdgeLayout>) -> CanvasClick {
+    if edges.is_some_and(|edges| edges.zone(point) == EdgeZone::Bottom) {
+        CanvasClick::RevealControls
+    } else {
+        CanvasClick::TogglePlayback
+    }
+}
+
 fn panel_pointer_input(
     message: u32,
     hit: Option<Hit>,
@@ -1092,6 +1106,14 @@ impl AppState {
             panel.cursor_activity = Instant::now();
         }
         if active {
+            if let Some(panel) = self
+                .video
+                .as_deref_mut()
+                .filter(|view| view.active && !view.closing)
+                .and_then(|view| view.panel.as_mut())
+            {
+                panel.set_timer(self.hwnd, ACTIVE_INTERVAL_MS);
+            }
             self.video_tick();
             self.render_video_panel();
         } else {
@@ -1150,16 +1172,20 @@ impl AppState {
         }
     }
 
-    pub(super) fn video_canvas_click(&mut self) -> bool {
+    pub(super) fn video_canvas_click(&mut self, point: POINT) -> bool {
         if self.video_menu_opened() {
             self.close_video_menu();
             self.render_video_panel();
             return true;
         }
-        if self.video().is_none() {
+        let Some(view) = self.video() else {
             return false;
+        };
+        let action = canvas_click_action(point, view.panel.as_ref().and_then(|panel| panel.edges));
+        match action {
+            CanvasClick::RevealControls => self.reveal_video_panel(),
+            CanvasClick::TogglePlayback => self.send_video_control(Control::TogglePause),
         }
-        self.send_video_control(Control::TogglePause);
         true
     }
 
@@ -1502,6 +1528,26 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicking_the_hidden_panel_zone_reveals_controls_without_toggling_playback() {
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        };
+        let panel = PanelLayout::new(client, 1.0);
+        let edges = EdgeLayout::new(client, 1.0, panel.as_ref());
+        assert_eq!(
+            canvas_click_action(POINT { x: 400, y: 599 }, Some(edges)),
+            CanvasClick::RevealControls
+        );
+        assert_eq!(
+            canvas_click_action(POINT { x: 400, y: 300 }, Some(edges)),
+            CanvasClick::TogglePlayback
+        );
+    }
 
     #[test]
     fn pointer_reveal_requires_a_zone_and_expires_while_stationary() {

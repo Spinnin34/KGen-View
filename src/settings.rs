@@ -100,9 +100,19 @@ impl CaptureSettings {
         read_dword("CaptureFreeze").is_some_and(|value| value != 0)
     }
 
-    pub fn toggle_freeze_captures() {
-        write_dword("CaptureFreeze", u32::from(!Self::freeze_captures()));
+    pub fn set_freeze_captures(frozen: bool) {
+        write_dword("CaptureFreeze", u32::from(frozen));
     }
+
+    pub fn toggle_freeze_captures() -> bool {
+        let frozen = next_capture_freeze_state(Self::freeze_captures());
+        Self::set_freeze_captures(frozen);
+        frozen
+    }
+}
+
+fn next_capture_freeze_state(current: bool) -> bool {
+    !current
 }
 
 impl Default for CaptureHotkey {
@@ -416,6 +426,12 @@ fn system_uses_dark_mode() -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn freeze_preference_switches_between_live_and_frozen() {
+        assert!(next_capture_freeze_state(false));
+        assert!(!next_capture_freeze_state(true));
+    }
 
     #[test]
     fn viewer_startup_quotes_the_executable_and_keeps_its_own_argument() {

@@ -22,7 +22,7 @@ use windows::{
 
 use super::{
     DESKTOP_SHADE_ALPHA,
-    pixels::{CapturePixels, DesktopFrame, dimensions, intersect},
+    pixels::{CapturePixels, DesktopFrame, color_hex, dimensions, intersect},
     register_window_class,
 };
 use crate::ui::screenshot::{Action, CaptureToolbar};
@@ -60,6 +60,9 @@ struct OverlayState {
     displayed: Cell<Option<RECT>>,
     timer_active: Cell<bool>,
     completed: Cell<Option<Completion>>,
+    eyedropper: Cell<bool>,
+    eyedropper_click: Cell<bool>,
+    sample_requested: Cell<Option<POINT>>,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +73,7 @@ pub(super) enum Completion {
 
 pub(super) struct CaptureSession {
     hwnd: HWND,
+    owner: HWND,
     toolbar: Option<CaptureToolbar>,
     state: Box<OverlayState>,
 }
@@ -127,6 +131,9 @@ impl CaptureSession {
             displayed: Cell::new(None),
             timer_active: Cell::new(false),
             completed: Cell::new(None),
+            eyedropper: Cell::new(false),
+            eyedropper_click: Cell::new(false),
+            sample_requested: Cell::new(None),
         });
         let mut style = WS_EX_TOOLWINDOW;
         if !freeze {
@@ -151,6 +158,7 @@ impl CaptureSession {
         .map_err(|error| error.to_string())?;
         let mut session = Self {
             hwnd,
+            owner,
             toolbar: None,
             state,
         };
@@ -186,6 +194,7 @@ impl CaptureSession {
             CaptureToolbar::new(hwnd, info.rcWork, dpi, spanish, freeze)
                 .map_err(|error| format!("No se pudo abrir la barra de captura: {error}"))?,
         );
+        super::CAPTURE_SESSION_ACTIVE.set(true);
         Ok(session)
     }
 
@@ -207,21 +216,141 @@ impl CaptureSession {
     }
 
     pub(super) fn toolbar_input(&mut self, command: u32, point: LPARAM) -> Result<(), String> {
-        if self.completion().is_none()
-            && let Some(toolbar) = &mut self.toolbar
-        {
-            match toolbar
-                .input(command, point)
-                .map_err(|error| error.to_string())?
-            {
-                Some(Action::FullScreen) => self
-                    .state
-                    .finish(self.hwnd, Completion::Save(self.state.monitor)),
-                Some(Action::Cancel) => self.state.finish(self.hwnd, Completion::Cancel),
-                None => {}
+        if self.completion().is_some() {
+            return Ok(());
+        }
+        let action = self
+            .toolbar
+            .as_mut()
+            .map(|toolbar| toolbar.input(command, point))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten();
+        match action {
+            Some(Action::FullScreen) => self
+                .state
+                .finish(self.hwnd, Completion::Save(self.state.monitor)),
+            Some(Action::Cancel) => self.state.finish(self.hwnd, Completion::Cancel),
+            Some(Action::Freeze) => self.toggle_frozen()?,
+            Some(Action::Eyedropper) => {
+                let active = !self.state.eyedropper.get();
+                self.state.eyedropper.set(active);
+                if let Some(toolbar) = &mut self.toolbar {
+                    toolbar
+                        .set_eyedropper(active)
+                        .map_err(|error| error.to_string())?;
+                }
             }
+            None => {}
         }
         Ok(())
+    }
+
+    pub(super) fn take_sample_request(&self) -> Option<POINT> {
+        self.state.sample_requested.take()
+    }
+
+    pub(super) fn sample_at(&mut self, point: POINT) -> Result<(), String> {
+        let rect = RECT {
+            left: point.x,
+            top: point.y,
+            right: point.x.saturating_add(1),
+            bottom: point.y.saturating_add(1),
+        };
+        let pixels = if let Some(frame) = &self.state.frame {
+            frame.pixels(rect)?
+        } else {
+            self.capture_hidden(rect, false)?.pixels(rect)?
+        };
+        let pixel = pixels
+            .bgra
+            .get(..4)
+            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+            .ok_or("No se pudo leer el color de ese punto.")?;
+        let color = color_hex(pixel);
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar
+                .set_sampled_color(color.clone())
+                .map_err(|error| error.to_string())?;
+        }
+        crate::platform::clipboard::try_copy_text(self.owner, &color)
+    }
+
+    fn toggle_frozen(&mut self) -> Result<(), String> {
+        let frozen = self.state.frame.is_none();
+        let next_frame = if frozen {
+            Some(self.capture_hidden(self.state.desktop, true)?)
+        } else {
+            None
+        };
+        self.state.frame = next_frame;
+        self.set_overlay_mode(frozen);
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar
+                .set_frozen(frozen)
+                .map_err(|error| error.to_string())?;
+        }
+        self.state.eyedropper.set(false);
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar
+                .set_eyedropper(false)
+                .map_err(|error| error.to_string())?;
+        }
+        crate::settings::CaptureSettings::set_freeze_captures(frozen);
+        Ok(())
+    }
+
+    fn capture_hidden(&mut self, desktop: RECT, frozen: bool) -> Result<DesktopFrame, String> {
+        let toolbar_was_visible = self
+            .toolbar
+            .as_ref()
+            .is_some_and(CaptureToolbar::is_visible);
+        if toolbar_was_visible && let Some(toolbar) = &mut self.toolbar {
+            toolbar.hide();
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+        }
+        let frame = DesktopFrame::grab(desktop, frozen);
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        if toolbar_was_visible && let Some(toolbar) = &mut self.toolbar {
+            toolbar.show().map_err(|error| error.to_string())?;
+        }
+        frame
+    }
+
+    fn set_overlay_mode(&self, frozen: bool) {
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let style = if frozen {
+                style & !(WS_EX_LAYERED.0 as isize)
+            } else {
+                style | WS_EX_LAYERED.0 as isize
+            };
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style);
+            if !frozen {
+                let _ = SetLayeredWindowAttributes(
+                    self.hwnd,
+                    COLORREF(0),
+                    DESKTOP_SHADE_ALPHA,
+                    LWA_ALPHA,
+                );
+            }
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+            let _ = UpdateWindow(self.hwnd);
+        }
     }
 
     pub(super) fn capture(mut self, rect: RECT) -> Result<CapturePixels, String> {
@@ -236,6 +365,8 @@ impl CaptureSession {
     }
 
     fn close(&mut self) {
+        super::CAPTURE_SESSION_ACTIVE.set(false);
+        super::CAPTURE_ESCAPE_PRESSED.set(false);
         self.toolbar = None;
         let hwnd = std::mem::take(&mut self.hwnd);
         if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
@@ -372,6 +503,17 @@ unsafe extern "system" fn window_proc(
         }
         WM_LBUTTONDOWN => {
             if state.completed.get().is_none()
+                && state.eyedropper.get()
+                && !state.eyedropper_click.replace(true)
+            {
+                unsafe { SetCapture(hwnd) };
+                if unsafe { GetCapture() } != hwnd {
+                    state.eyedropper_click.set(false);
+                    state.finish(hwnd, Completion::Cancel);
+                }
+                return LRESULT(0);
+            }
+            if state.completed.get().is_none()
                 && state.drag.get().is_none()
                 && let Some(point) = state.event_point(lparam)
             {
@@ -416,6 +558,17 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            if state.eyedropper_click.replace(false) {
+                if let Some(point) = state.event_point(lparam) {
+                    state.sample_requested.set(Some(point));
+                }
+                unsafe {
+                    if GetCapture() == hwnd {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                return LRESULT(0);
+            }
             if let Some(mut drag) = state.drag.get() {
                 if let Some(point) = state.event_point(lparam) {
                     drag.end = point;
@@ -447,6 +600,7 @@ unsafe extern "system" fn window_proc(
             state.finish(hwnd, Completion::Cancel);
             LRESULT(0)
         }
+        WM_CAPTURECHANGED if state.eyedropper_click.replace(false) => LRESULT(0),
         WM_ACTIVATE if wparam.0 & 0xffff == WA_INACTIVE as usize => {
             state.finish(hwnd, Completion::Cancel);
             LRESULT(0)

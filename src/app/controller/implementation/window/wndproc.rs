@@ -265,10 +265,10 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            if state.video_canvas_click() {
+            let point = point_from_lparam(lparam);
+            if state.video_canvas_click(point) {
                 return LRESULT(0);
             }
-            let point = point_from_lparam(lparam);
             if state.sample_canvas_color(point) {
                 return LRESULT(0);
             }

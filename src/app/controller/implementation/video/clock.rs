@@ -12,6 +12,8 @@ pub(super) struct Playhead {
     correction_ms: f64,
     seek_id: u64,
     seek_preview: Option<(u64, Instant, i64)>,
+    frozen_ms: Option<i64>,
+    resume_floor_ms: Option<i64>,
 }
 
 impl Playhead {
@@ -21,6 +23,8 @@ impl Playhead {
             correction_ms: 0.0,
             seek_id: 0,
             seek_preview: None,
+            frozen_ms: None,
+            resume_floor_ms: None,
         }
     }
 
@@ -49,7 +53,12 @@ impl Playhead {
         }
         let shown = self.position(previous, rate, now);
         self.anchor = now;
-        self.correction_ms = if previous.phase == Phase::Playing
+        self.correction_ms = if previous.phase == Phase::Paused
+            && next.phase == Phase::Playing
+            && shown >= next.elapsed_ms
+        {
+            (shown - next.elapsed_ms) as f64
+        } else if previous.phase == Phase::Playing
             && next.phase == Phase::Playing
             && !previous.buffering
             && !next.buffering
@@ -61,12 +70,26 @@ impl Playhead {
         } else {
             0.0
         };
+        if next.phase == Phase::Paused {
+            self.frozen_ms = Some(shown);
+            self.resume_floor_ms = None;
+        } else if previous.phase == Phase::Paused && next.phase == Phase::Playing {
+            self.frozen_ms = None;
+            self.resume_floor_ms = Some(shown);
+        } else if self
+            .resume_floor_ms
+            .is_some_and(|floor| next.elapsed_ms >= floor)
+        {
+            self.resume_floor_ms = None;
+        }
     }
 
     pub fn seek(&mut self, elapsed_ms: i64, now: Instant) -> u64 {
         self.seek_id = self.seek_id.wrapping_add(1);
         let started = self.seek_preview.map_or(now, |(_, started, _)| started);
         self.seek_preview = Some((self.seek_id, started, elapsed_ms));
+        self.frozen_ms = None;
+        self.resume_floor_ms = None;
         self.seek_id
     }
 
@@ -89,6 +112,8 @@ impl Playhead {
     pub fn position(&self, status: PlaybackStatus, rate: f32, now: Instant) -> i64 {
         let elapsed = if let Some((_, _, target)) = self.seek_preview {
             target
+        } else if status.phase == Phase::Paused {
+            self.frozen_ms.unwrap_or(status.elapsed_ms)
         } else if status.phase == Phase::Playing && !status.buffering {
             let age = (now.duration_since(self.anchor).as_secs_f64() * 1000.0).min(PROJECTION_MS);
             let offset = age * f64::from(rate) + self.correction_ms * (1.0 - age / PROJECTION_MS);
@@ -97,6 +122,12 @@ impl Playhead {
                 .saturating_add(offset.max(self.correction_ms).round() as i64)
         } else {
             status.elapsed_ms
+        };
+        let elapsed = if status.phase == Phase::Playing {
+            self.resume_floor_ms
+                .map_or(elapsed, |floor| elapsed.max(floor))
+        } else {
+            elapsed
         };
         elapsed.clamp(
             0,
@@ -208,5 +239,74 @@ mod tests {
             clock.position(status, 1.0, now + Duration::from_secs(1)),
             1_000
         );
+    }
+
+    #[test]
+    fn pause_keeps_the_shown_position_and_ignores_late_samples() {
+        let now = Instant::now();
+        let mut clock = Playhead::new(now);
+        let playing = PlaybackStatus {
+            elapsed_ms: 1_000,
+            duration_ms: 5_000,
+            ..PlaybackStatus::new(Phase::Playing)
+        };
+        let pause_time = now + Duration::from_millis(300);
+        let paused = PlaybackStatus {
+            phase: Phase::Paused,
+            elapsed_ms: 1_250,
+            ..playing
+        };
+        let shown = clock.position(playing, 1.0, pause_time);
+        clock.sample(playing, paused, 1.0, pause_time);
+        assert_eq!(clock.position(paused, 1.0, pause_time), shown);
+
+        let late = PlaybackStatus {
+            elapsed_ms: shown - 80,
+            ..paused
+        };
+        clock.sample(paused, late, 1.0, pause_time + Duration::from_millis(80));
+        assert_eq!(
+            clock.position(late, 1.0, pause_time + Duration::from_millis(180)),
+            shown
+        );
+    }
+
+    #[test]
+    fn resume_does_not_move_back_until_playback_catches_the_frozen_position() {
+        let now = Instant::now();
+        let mut clock = Playhead::new(now);
+        let playing = PlaybackStatus {
+            elapsed_ms: 1_000,
+            duration_ms: 5_000,
+            ..PlaybackStatus::new(Phase::Playing)
+        };
+        let pause_time = now + Duration::from_millis(300);
+        let paused = PlaybackStatus {
+            phase: Phase::Paused,
+            elapsed_ms: 1_250,
+            ..playing
+        };
+        let frozen = clock.position(playing, 1.0, pause_time);
+        clock.sample(playing, paused, 1.0, pause_time);
+        let resumed = PlaybackStatus {
+            phase: Phase::Playing,
+            elapsed_ms: frozen - 120,
+            ..paused
+        };
+        let resume_time = pause_time + Duration::from_millis(100);
+        clock.sample(paused, resumed, 1.0, resume_time);
+        assert!(clock.position(resumed, 1.0, resume_time + Duration::from_millis(10)) >= frozen);
+
+        let caught_up = PlaybackStatus {
+            elapsed_ms: frozen + 40,
+            ..resumed
+        };
+        clock.sample(
+            resumed,
+            caught_up,
+            1.0,
+            resume_time + Duration::from_millis(200),
+        );
+        assert!(clock.position(caught_up, 1.0, resume_time + Duration::from_millis(200)) >= frozen);
     }
 }

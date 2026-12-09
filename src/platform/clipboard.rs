@@ -14,34 +14,43 @@ use windows::Win32::{
 use super::text::wide;
 
 pub fn copy_text(hwnd: HWND, value: &str) {
+    let _ = try_copy_text(hwnd, value);
+}
+
+pub fn try_copy_text(hwnd: HWND, value: &str) -> Result<(), String> {
     let utf16 = wide(value);
-    let bytes = utf16.len() * 2;
-    let Ok(memory) = (unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) }) else {
-        return;
-    };
+    let bytes = utf16
+        .len()
+        .checked_mul(2)
+        .ok_or("El texto supera el límite del portapapeles.")?;
+    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) }
+        .map_err(|error| format!("No se pudo reservar memoria para copiar el texto: {error}"))?;
     let pointer = unsafe { GlobalLock(memory) };
     if pointer.is_null() {
         unsafe {
             let _ = GlobalFree(Some(memory));
         }
-        return;
+        return Err("No se pudo acceder a la memoria del portapapeles.".into());
     }
     unsafe {
         ptr::copy_nonoverlapping(utf16.as_ptr().cast::<u8>(), pointer.cast::<u8>(), bytes);
         let _ = GlobalUnlock(memory);
-        if OpenClipboard(Some(hwnd)).is_err() {
+        if let Err(error) = OpenClipboard(Some(hwnd)) {
             let _ = GlobalFree(Some(memory));
-            return;
+            return Err(format!("No se pudo abrir el portapapeles: {error}"));
         }
-        let _ = EmptyClipboard();
-        if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0))).is_err() {
-            // The system owns the allocation only after SetClipboardData succeeds.
-            let _ = CloseClipboard();
-            let _ = GlobalFree(Some(memory));
-            return;
-        }
+        let result = EmptyClipboard()
+            .and_then(|()| SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0))));
         let _ = CloseClipboard();
+        if let Err(error) = result {
+            // The system owns the allocation only after SetClipboardData succeeds.
+            let _ = GlobalFree(Some(memory));
+            return Err(format!(
+                "No se pudo copiar el texto al portapapeles: {error}"
+            ));
+        }
     }
+    Ok(())
 }
 
 pub fn read_text(hwnd: HWND) -> Option<String> {

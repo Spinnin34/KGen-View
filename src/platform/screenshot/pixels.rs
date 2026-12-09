@@ -13,6 +13,9 @@ use windows::Win32::{
 use super::DESKTOP_SHADE_ALPHA;
 use crate::resources::{CPU_LIMIT, Reservation, cpu_budget};
 
+#[path = "dxgi.rs"]
+mod dxgi;
+
 pub(super) fn intersect(a: RECT, b: RECT) -> RECT {
     RECT {
         left: a.left.max(b.left),
@@ -48,6 +51,10 @@ pub(super) struct CapturePixels {
     _memory: Reservation,
 }
 
+pub(super) fn color_hex(bgra: [u8; 4]) -> String {
+    format!("#{:02X}{:02X}{:02X}", bgra[2], bgra[1], bgra[0])
+}
+
 pub(super) struct DesktopFrame {
     screen: Dib,
     desktop: RECT,
@@ -57,25 +64,36 @@ pub(super) struct DesktopFrame {
 impl DesktopFrame {
     pub(super) fn grab(desktop: RECT, frozen: bool) -> Result<Self, String> {
         let (width, height) = dimensions(desktop);
-        let bitmap = Dib::new(width, height)?;
-        unsafe {
-            let screen = GetDC(None);
-            if screen.is_invalid() {
-                return Err("No se pudo acceder al escritorio para capturar la selección.".into());
+        let mut bitmap = Dib::new(width, height)?;
+        if let Err(dxgi_error) = dxgi::capture(desktop, bitmap.pixels_mut()) {
+            if crate::diagnostics::enabled() {
+                eprintln!(
+                    "KGen View capture: DXGI unavailable, falling back to BitBlt ({dxgi_error})"
+                );
             }
-            let result = BitBlt(
-                bitmap.dc,
-                0,
-                0,
-                width,
-                height,
-                Some(screen),
-                desktop.left,
-                desktop.top,
-                SRCCOPY | CAPTUREBLT,
-            );
-            let _ = ReleaseDC(None, screen);
-            result.map_err(|error| format!("No se pudo leer la imagen de la pantalla: {error}"))?;
+            unsafe {
+                let screen = GetDC(None);
+                if screen.is_invalid() {
+                    return Err(
+                        "No se pudo acceder al escritorio para capturar la selección.".into(),
+                    );
+                }
+                let result = BitBlt(
+                    bitmap.dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(screen),
+                    desktop.left,
+                    desktop.top,
+                    SRCCOPY | CAPTUREBLT,
+                );
+                let _ = ReleaseDC(None, screen);
+                result.map_err(|error| {
+                    format!("No se pudo leer la imagen de la pantalla: {error}; DXGI: {dxgi_error}")
+                })?;
+            }
         }
         let shade = if frozen {
             let shade = Dib::new(1, 1)?;
@@ -226,6 +244,11 @@ impl Dib {
             })
         }
     }
+
+    fn pixels_mut(&mut self) -> &mut [u8] {
+        // The DIB section owns a stable, uniquely accessed buffer for its lifetime.
+        unsafe { slice::from_raw_parts_mut(self.pixels.cast_mut(), self.length) }
+    }
 }
 
 impl Drop for Dib {
@@ -291,5 +314,10 @@ mod tests {
         assert!(pixel_length(0, 3840).is_err());
         assert!(pixel_length(16384, 16384).is_err());
         assert_eq!(pixel_length(3840, 2160).unwrap(), 33_177_600);
+    }
+
+    #[test]
+    fn sampled_bgra_pixel_formats_as_rgb_hex() {
+        assert_eq!(color_hex([0x33, 0x22, 0x11, 0xff]), "#112233");
     }
 }
