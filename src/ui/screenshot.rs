@@ -3,8 +3,8 @@ use windows::{
         Foundation::{HWND, LPARAM, POINT, RECT, SIZE},
         Graphics::{
             Direct2D::{
-                D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
-                ID2D1DCRenderTarget, ID2D1Factory,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_MEASURING_MODE_NATURAL,
@@ -259,12 +259,29 @@ impl ToolbarPainter<'_> {
             PALETTE.surface,
         );
         fill(rect(12.0, 15.0, 42.0, 45.0), 6.0, PALETTE.selected);
-        draw_text(
-            &[0xe7a8],
-            rect(12.0, 15.0, 42.0, 45.0),
-            self.icons,
-            PALETTE.accent,
-        );
+        unsafe {
+            brush.SetColor(&rgb(PALETTE.accent));
+            target.DrawRoundedRectangle(
+                &rect(18.0, 23.0, 36.0, 36.0)
+                    .scaled(scale)
+                    .as_rounded(2.0 * scale),
+                &brush,
+                1.5 * scale,
+                None,
+            );
+            target.FillRoundedRectangle(
+                &rect(22.0, 21.0, 28.0, 24.0).scaled(scale).as_rounded(scale),
+                &brush,
+            );
+            let mut lens = D2D1_ELLIPSE {
+                radiusX: 3.0 * scale,
+                radiusY: 3.0 * scale,
+                ..Default::default()
+            };
+            lens.point.X = 27.0 * scale;
+            lens.point.Y = 29.5 * scale;
+            target.DrawEllipse(&lens, &brush, 1.5 * scale, None);
+        }
         let heading = match (self.spanish, self.frozen) {
             (true, true) => "Captura congelada",
             (false, true) => "Frozen screenshot",

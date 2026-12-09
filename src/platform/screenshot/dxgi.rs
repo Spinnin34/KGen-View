@@ -193,6 +193,11 @@ impl<'a> AcquiredFrame<'a> {
         let mut resource = None;
         unsafe { duplication.AcquireNextFrame(250, &mut info, &mut resource) }
             .map_err(|error| format!("DXGI no pudo obtener la imagen de la pantalla: {error}"))?;
+        if info.AccumulatedFrames == 0 {
+            // A pointer-only update does not establish a desktop image.
+            let _ = unsafe { duplication.ReleaseFrame() };
+            return Err("DXGI no proporcionó un fotograma del escritorio.".into());
+        }
         Ok(Self {
             duplication,
             resource,
@@ -272,6 +277,22 @@ fn copy_rotated_pixels(
     }
 
     let clipped = intersect(desktop, output);
+    if matches!(
+        rotation,
+        DXGI_MODE_ROTATION_UNSPECIFIED | DXGI_MODE_ROTATION_IDENTITY
+    ) {
+        let row_bytes = (clipped.right - clipped.left) as usize * 4;
+        for screen_y in clipped.top..clipped.bottom {
+            let source_offset = (screen_y - output.top) as usize * source_stride
+                + (clipped.left - output.left) as usize * 4;
+            let destination_offset = ((screen_y - desktop.top) as usize * desktop_width
+                + (clipped.left - desktop.left) as usize)
+                * 4;
+            destination[destination_offset..destination_offset + row_bytes]
+                .copy_from_slice(&source[source_offset..source_offset + row_bytes]);
+        }
+        return Ok(());
+    }
     for screen_y in clipped.top..clipped.bottom {
         for screen_x in clipped.left..clipped.right {
             let x = (screen_x - output.left) as usize;

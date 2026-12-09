@@ -35,13 +35,16 @@ impl Playhead {
         rate: f32,
         now: Instant,
     ) {
-        if let Some((id, _, _)) = self.seek_preview {
+        if let Some((id, _, target)) = self.seek_preview {
             if next.completed_seek == id
                 || matches!(next.phase, Phase::MissingEngine | Phase::Failed)
             {
                 self.anchor = now;
                 self.correction_ms = 0.0;
                 self.seek_preview = None;
+                if next.phase == Phase::Paused {
+                    self.frozen_ms = Some(target);
+                }
             }
             return;
         }
@@ -71,7 +74,11 @@ impl Playhead {
             0.0
         };
         if next.phase == Phase::Paused {
-            self.frozen_ms = Some(shown);
+            self.frozen_ms = Some(if previous.phase == Phase::Paused {
+                shown.max(next.elapsed_ms)
+            } else {
+                shown
+            });
             self.resume_floor_ms = None;
         } else if previous.phase == Phase::Paused && next.phase == Phase::Playing {
             self.frozen_ms = None;
@@ -144,6 +151,31 @@ impl Playhead {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn paused_seek_and_frame_step_keep_the_new_position() {
+        let now = Instant::now();
+        let mut clock = Playhead::new(now);
+        let paused = PlaybackStatus {
+            elapsed_ms: 1000,
+            duration_ms: 5000,
+            ..PlaybackStatus::new(Phase::Paused)
+        };
+        let id = clock.seek(3000, now);
+        let completed = PlaybackStatus {
+            completed_seek: id,
+            elapsed_ms: 2800,
+            ..paused
+        };
+        clock.sample(paused, completed, 1.0, now);
+        assert_eq!(clock.position(completed, 1.0, now), 3000);
+        let stepped = PlaybackStatus {
+            elapsed_ms: 3040,
+            ..completed
+        };
+        clock.sample(completed, stepped, 1.0, now);
+        assert_eq!(clock.position(stepped, 1.0, now), 3040);
+    }
 
     #[test]
     fn interpolates_at_playback_rate_and_stops_projecting_stale_samples() {

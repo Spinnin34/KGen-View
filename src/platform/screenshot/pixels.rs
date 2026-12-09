@@ -65,7 +65,22 @@ impl DesktopFrame {
     pub(super) fn grab(desktop: RECT, frozen: bool) -> Result<Self, String> {
         let (width, height) = dimensions(desktop);
         let mut bitmap = Dib::new(width, height)?;
-        if let Err(dxgi_error) = dxgi::capture(desktop, bitmap.pixels_mut()) {
+        // Flush GDI before accessing the shared DIB bits directly.
+        let _ = unsafe { GdiFlush() };
+        let dxgi_result = dxgi::capture(desktop, bitmap.pixels_mut()).and_then(|()| {
+            if bitmap
+                .pixels_mut()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3] != [0, 0, 0])
+            {
+                Ok(())
+            } else {
+                Err("DXGI devolvió una imagen completamente negra.".to_owned())
+            }
+        });
+        if let Err(dxgi_error) = dxgi_result {
             if crate::diagnostics::enabled() {
                 eprintln!(
                     "KGen View capture: DXGI unavailable, falling back to BitBlt ({dxgi_error})"

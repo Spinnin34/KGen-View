@@ -63,6 +63,7 @@ struct OverlayState {
     eyedropper: Cell<bool>,
     eyedropper_click: Cell<bool>,
     sample_requested: Cell<Option<POINT>>,
+    hiding_for_capture: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -134,6 +135,7 @@ impl CaptureSession {
             eyedropper: Cell::new(false),
             eyedropper_click: Cell::new(false),
             sample_requested: Cell::new(None),
+            hiding_for_capture: Cell::new(false),
         });
         let mut style = WS_EX_TOOLWINDOW;
         if !freeze {
@@ -308,6 +310,7 @@ impl CaptureSession {
         if toolbar_was_visible && let Some(toolbar) = &mut self.toolbar {
             toolbar.hide();
         }
+        self.state.hiding_for_capture.set(true);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             let _ = windows::Win32::Graphics::Dwm::DwmFlush();
@@ -316,6 +319,7 @@ impl CaptureSession {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
+        self.state.hiding_for_capture.set(false);
         if toolbar_was_visible && let Some(toolbar) = &mut self.toolbar {
             toolbar.show().map_err(|error| error.to_string())?;
         }
@@ -601,7 +605,9 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED if state.eyedropper_click.replace(false) => LRESULT(0),
-        WM_ACTIVATE if wparam.0 & 0xffff == WA_INACTIVE as usize => {
+        WM_ACTIVATE
+            if wparam.0 & 0xffff == WA_INACTIVE as usize && !state.hiding_for_capture.get() =>
+        {
             state.finish(hwnd, Completion::Cancel);
             LRESULT(0)
         }
