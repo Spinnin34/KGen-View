@@ -1019,10 +1019,15 @@ pub fn benchmark_video(path: &Path) -> Result<(), String> {
             let output_ready = video_output_ready_ms
                 .map(|milliseconds: f64| format!("{milliseconds:.3}"))
                 .unwrap_or_else(|| "null".to_owned());
+            let completed_at = Instant::now();
+            let memory = crate::diagnostics::process_memory_snapshot()?;
             println!(
-                "{{\"startup_to_first_decoded_frame_ms\":{:.3},\"play_to_first_decoded_frame_ms\":{:.3},\"video_output_ready_ms\":{output_ready}}}",
-                started.elapsed().as_secs_f64() * 1000.0,
-                playback_started.elapsed().as_secs_f64() * 1000.0,
+                "{{\"startup_to_first_decoded_frame_ms\":{:.3},\"play_to_first_decoded_frame_ms\":{:.3},\"video_output_ready_ms\":{output_ready},\"private_bytes\":{},\"peak_private_bytes\":{},\"peak_working_set_bytes\":{}}}",
+                completed_at.duration_since(started).as_secs_f64() * 1000.0,
+                completed_at.duration_since(playback_started).as_secs_f64() * 1000.0,
+                memory.private_bytes,
+                memory.peak_private_bytes,
+                memory.peak_working_set_bytes,
             );
             // This probe is a one-shot subprocess. Releasing LibVLC's dummy
             // output while its native worker is draining can fault on Windows;

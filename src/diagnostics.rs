@@ -4,6 +4,37 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) struct ProcessMemorySnapshot {
+    pub(crate) private_bytes: usize,
+    pub(crate) peak_private_bytes: usize,
+    pub(crate) peak_working_set_bytes: usize,
+}
+
+pub(crate) fn process_memory_snapshot() -> Result<ProcessMemorySnapshot, String> {
+    use windows::Win32::System::{
+        ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        },
+        Threading::GetCurrentProcess,
+    };
+
+    let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+    memory.cb = std::mem::size_of_val(&memory) as u32;
+    unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&mut memory as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
+            std::mem::size_of_val(&memory) as u32,
+        )
+    }
+    .map_err(|error| error.to_string())?;
+    Ok(ProcessMemorySnapshot {
+        private_bytes: memory.PrivateUsage,
+        peak_private_bytes: memory.PeakPagefileUsage,
+        peak_working_set_bytes: memory.PeakWorkingSetSize,
+    })
+}
+
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("KGEN_PERF").is_some_and(|value| value != "0"))
@@ -83,17 +114,19 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
             | "--benchmark-catalog"
             | "--benchmark-video"
             | "--benchmark-archive"
+            | "--benchmark-capture"
     ) {
         return None;
     }
     Some((|| {
-        use windows::Win32::System::{
-            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
-            ProcessStatus::{
-                GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
-            },
-            Threading::GetCurrentProcess,
-        };
+        if mode == "--benchmark-capture" {
+            let backend = arguments
+                .get(2)
+                .and_then(|value| value.to_str())
+                .ok_or("Specify a capture backend: dxgi or bitblt.")?;
+            return crate::platform::screenshot::benchmark_capture(backend);
+        }
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
         let path = arguments
             .get(2)
             .map(std::path::PathBuf::from)
@@ -136,19 +169,9 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
                     crate::app::benchmark_archive(&path, member_name, original)?;
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let frame = document.current_frame();
-                let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
-                memory.cb = std::mem::size_of_val(&memory) as u32;
-                unsafe {
-                    GetProcessMemoryInfo(
-                        GetCurrentProcess(),
-                        (&mut memory as *mut PROCESS_MEMORY_COUNTERS_EX)
-                            .cast::<PROCESS_MEMORY_COUNTERS>(),
-                        std::mem::size_of_val(&memory) as u32,
-                    )
-                }
-                .map_err(|e| e.to_string())?;
+                let memory = process_memory_snapshot()?;
                 println!(
-                    "{{\"elapsed_ms\":{elapsed_ms:.3},\"archive_index_ms\":{:.3},\"archive_extract_ms\":{:.3},\"decode_ms\":{:.3},\"member_count\":{member_count},\"member_bytes\":{member_bytes},\"width\":{},\"height\":{},\"original_width\":{},\"original_height\":{},\"pixel_bytes\":{},\"private_bytes\":{},\"peak_working_set_bytes\":{},\"managed_peak_bytes\":{}}}",
+                    "{{\"elapsed_ms\":{elapsed_ms:.3},\"archive_index_ms\":{:.3},\"archive_extract_ms\":{:.3},\"decode_ms\":{:.3},\"member_count\":{member_count},\"member_bytes\":{member_bytes},\"width\":{},\"height\":{},\"original_width\":{},\"original_height\":{},\"pixel_bytes\":{},\"private_bytes\":{},\"peak_private_bytes\":{},\"peak_working_set_bytes\":{},\"managed_peak_bytes\":{}}}",
                     index.as_secs_f64() * 1000.0,
                     extraction.as_secs_f64() * 1000.0,
                     decode.as_secs_f64() * 1000.0,
@@ -157,15 +180,23 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
                     document.original_size.0,
                     document.original_size.1,
                     frame.pixels.len(),
-                    memory.PrivateUsage,
-                    memory.PeakWorkingSetSize,
+                    memory.private_bytes,
+                    memory.peak_private_bytes,
+                    memory.peak_working_set_bytes,
                     crate::resources::cpu_budget().peak()
                 );
                 return Ok(());
             }
-            let (width, height, original_width, original_height, pixel_bytes, files) = if mode
-                == "--benchmark-image"
-            {
+            let (
+                width,
+                height,
+                original_width,
+                original_height,
+                pixel_bytes,
+                files,
+                milliseconds,
+                memory,
+            ) = if mode == "--benchmark-image" {
                 let request = if arguments.iter().any(|arg| arg == "--original") {
                     crate::imaging::DecodeRequest::original(0)
                 } else {
@@ -175,6 +206,8 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
                     crate::imaging::ImageDocument::decode_request(&path, &|| false, None, &request)
                         .map_err(|e| e.to_string())?;
                 let frame = document.current_frame();
+                let milliseconds = start.elapsed().as_secs_f64() * 1000.0;
+                let memory = process_memory_snapshot()?;
                 (
                     frame.width,
                     frame.height,
@@ -182,27 +215,20 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
                     document.original_size.1,
                     frame.pixels.len(),
                     0,
+                    milliseconds,
+                    memory,
                 )
             } else {
                 let catalog = crate::catalog::FolderCatalog::scan_cancellable(&path, 0, &|| false);
-                (0, 0, 0, 0, 0, catalog.files.len())
+                let milliseconds = start.elapsed().as_secs_f64() * 1000.0;
+                let memory = process_memory_snapshot()?;
+                (0, 0, 0, 0, 0, catalog.files.len(), milliseconds, memory)
             };
-            let milliseconds = start.elapsed().as_secs_f64() * 1000.0;
-            let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
-            memory.cb = std::mem::size_of_val(&memory) as u32;
-            unsafe {
-                GetProcessMemoryInfo(
-                    GetCurrentProcess(),
-                    (&mut memory as *mut PROCESS_MEMORY_COUNTERS_EX)
-                        .cast::<PROCESS_MEMORY_COUNTERS>(),
-                    std::mem::size_of_val(&memory) as u32,
-                )
-            }
-            .map_err(|e| e.to_string())?;
             println!(
-                "{{\"elapsed_ms\":{milliseconds:.3},\"width\":{width},\"height\":{height},\"original_width\":{original_width},\"original_height\":{original_height},\"pixel_bytes\":{pixel_bytes},\"files\":{files},\"private_bytes\":{},\"peak_working_set_bytes\":{},\"managed_peak_bytes\":{}}}",
-                memory.PrivateUsage,
-                memory.PeakWorkingSetSize,
+                "{{\"elapsed_ms\":{milliseconds:.3},\"width\":{width},\"height\":{height},\"original_width\":{original_width},\"original_height\":{original_height},\"pixel_bytes\":{pixel_bytes},\"files\":{files},\"private_bytes\":{},\"peak_private_bytes\":{},\"peak_working_set_bytes\":{},\"managed_peak_bytes\":{}}}",
+                memory.private_bytes,
+                memory.peak_private_bytes,
+                memory.peak_working_set_bytes,
                 crate::resources::cpu_budget().peak()
             );
             Ok(())

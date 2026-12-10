@@ -8,6 +8,10 @@ use windows::Win32::{
         DeleteObject, ExcludeClipRect, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, PatBlt, ReleaseDC,
         RestoreDC, SRCCOPY, SaveDC, SelectObject,
     },
+    UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    },
 };
 
 use super::DESKTOP_SHADE_ALPHA;
@@ -42,6 +46,77 @@ fn pixel_length(width: i32, height: i32) -> Result<usize, String> {
         .filter(|&bytes| bytes <= CPU_LIMIT / 2)
         .ok_or("El área seleccionada supera el límite de memoria de captura (256 MiB).")?;
     Ok(length)
+}
+
+/// Captures the virtual desktop into a temporary DIB and discards it on exit.
+pub(super) fn benchmark_capture(backend: &str) -> Result<(), String> {
+    use std::time::Instant;
+
+    let backend = match backend {
+        "dxgi" | "bitblt" => backend,
+        _ => return Err("El backend de captura debe ser dxgi o bitblt.".into()),
+    };
+    let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    let desktop = RECT {
+        left,
+        top,
+        right: left.saturating_add(width),
+        bottom: top.saturating_add(height),
+    };
+    let started = Instant::now();
+    let mut bitmap = Dib::new(width, height)?;
+    let _ = unsafe { GdiFlush() };
+    if backend == "dxgi" {
+        dxgi::capture(desktop, bitmap.pixels_mut())?;
+        if !bitmap
+            .pixels_mut()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[..3] != [0, 0, 0])
+        {
+            return Err("DXGI returned a completely black image.".into());
+        }
+    } else {
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return Err("The desktop DC is unavailable for capture.".into());
+            }
+            let result = BitBlt(
+                bitmap.dc,
+                0,
+                0,
+                width,
+                height,
+                Some(screen),
+                desktop.left,
+                desktop.top,
+                SRCCOPY | CAPTUREBLT,
+            );
+            let _ = ReleaseDC(None, screen);
+            result.map_err(|error| format!("The desktop could not be read: {error}"))?;
+            if !GdiFlush().as_bool() {
+                return Err("The desktop blit did not finish successfully.".into());
+            }
+        }
+    }
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let memory = crate::diagnostics::process_memory_snapshot()?;
+    println!(
+        "{{\"backend\":\"{backend}\",\"elapsed_ms\":{elapsed_ms:.3},\"width\":{},\"height\":{},\"pixel_bytes\":{},\"private_bytes\":{},\"peak_private_bytes\":{},\"peak_working_set_bytes\":{},\"managed_peak_bytes\":{}}}",
+        width,
+        height,
+        bitmap.length,
+        memory.private_bytes,
+        memory.peak_private_bytes,
+        memory.peak_working_set_bytes,
+        cpu_budget().peak()
+    );
+    Ok(())
 }
 
 pub(super) struct CapturePixels {

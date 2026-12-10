@@ -36,7 +36,7 @@ try {
 
                 while ([DateTime]::UtcNow -lt $Deadline) {
                     try {
-                        $Log = [IO.File]::ReadAllText($ErrorPath)
+                        $Log = [string](Get-Content -LiteralPath $ErrorPath -Raw -ErrorAction Stop)
                     } catch {
                         $Log = ''
                     }
@@ -54,7 +54,7 @@ try {
                     Start-Sleep -Milliseconds 25
                 }
                 if (-not $Ready) {
-                    try { $Log = [IO.File]::ReadAllText($ErrorPath) } catch { $Log = '' }
+                    try { $Log = [string](Get-Content -LiteralPath $ErrorPath -Raw -ErrorAction Stop) } catch { $Log = '' }
                     $ExitCode = if ($Process.HasExited) { $Process.ExitCode } else { 'still running' }
                     throw "No se recibio final_preview_ready para $($Image.FullName); exit=$ExitCode; stderr=$Log"
                 }
@@ -64,7 +64,7 @@ try {
                     $Process.Kill()
                     [void]$Process.WaitForExit()
                 }
-                try { $Log = [IO.File]::ReadAllText($ErrorPath) } catch { $Log = '' }
+                try { $Log = [string](Get-Content -LiteralPath $ErrorPath -Raw -ErrorAction Stop) } catch { $Log = '' }
                 $StageMatches = [regex]::Matches($Log, 'KGEN_PERF stage=([a-z0-9_]+) ms=([0-9.]+)')
                 for ($MatchIndex = $SeenMatches; $MatchIndex -lt $StageMatches.Count; $MatchIndex++) {
                     $Match = $StageMatches[$MatchIndex]

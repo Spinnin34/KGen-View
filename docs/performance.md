@@ -4,6 +4,8 @@
 
 Visor generalista para equipos de 4–8 GB, con fotografía de hasta 60 MP como carga habitual. La presentación es progresiva; la copia al portapapeles y la exportación conservan los píxeles originales y las operaciones aplicadas.
 
+La [auditoría de rendimiento y seguridad del 9–10 de diciembre de 2026](auditoria-rendimiento-seguridad-2026-12-09.md) registra las últimas mediciones y sus límites.
+
 ## Responsabilidades
 
 La primera carga de JPEG, TIFF y JPEG-XR de más de 4 MiB intenta obtener una miniatura WIC existente. Si no hay miniatura, solo JPEG-XR prueba la reducción nativa; en el fixture JPEG de 60 MP, la reducción WIC tardó 296 ms, por lo que añadirla antes de la vista normal no era una ruta rápida. Los demás archivos continúan directamente con la decodificación actual; PNG frío no se decodifica dos veces. La miniatura temporal se limita a 512 × 512 píxeles BGRA (1 MiB), vive fuera de `ImageDocument` y se libera cuando llega la vista refinada. El trabajador espera hasta 100 ms a que Direct2D la pinte y cancela esa espera al cambiar la generación o aparecer otra petición.
@@ -83,7 +85,7 @@ Las sondas también pueden ejecutarse individualmente:
 .\target\release\kgen-view.exe --benchmark-catalog target\performance-fixtures\folder-100000\image000000.png | Out-String
 ```
 
-Cada muestra de `benchmark.ps1` abre un proceso nuevo y registra duración, resolución presentada/original, bytes de píxeles, memoria privada y máximo de memoria residente. La caché del sistema operativo no se vacía. `benchmark-visible-preview.ps1` abre la imagen en la ventana nativa y resume `fast_preview_visible`, `final_preview_ready` y `decode` con mediana y p95; los tiempos empiezan al encolar la carga, después de crear la ventana. `-ImagePath` permite comparar JPEG con y sin miniatura incrustada. Comparar siempre el mismo archivo, perfil de compilación y equipo. La vista previa y el original hacen trabajos distintos; el informe distingue su calidad.
+Cada muestra de `benchmark.ps1` abre un proceso nuevo y registra duración, resolución presentada/original y bytes de píxeles. `private_bytes` es el commit privado actual mientras el documento decodificado sigue vivo; `peak_private_bytes` es el máximo de commit privado durante la vida del proceso y `peak_working_set_bytes` el máximo residente. Los sondeos de imagen, archivo, catálogo y vídeo usan `GetProcessMemoryInfo`. Los scripts guardan también el PID y `process_cpu_ms`, CPU acumulada para toda la vida del proceso; ese valor no mide CPU en reposo ni equivale al porcentaje de un núcleo durante la etapa de decodificación. La caché del sistema operativo no se vacía. `benchmark-visible-preview.ps1` abre la imagen en la ventana nativa y resume `fast_preview_visible`, `final_preview_ready` y `decode` con mediana y p95; los tiempos empiezan al encolar la carga, después de crear la ventana. `-ImagePath` permite comparar JPEG con y sin miniatura incrustada. Comparar siempre el mismo archivo, perfil de compilación y equipo. La vista previa y el original hacen trabajos distintos; el informe distingue su calidad.
 
 Para observar los tiempos de carga visibles desde una consola con captura de salida:
 
@@ -98,6 +100,8 @@ El diagnóstico es local y optativo. Registra etapas y consumo reservado, sin ru
 Para vídeo, el diagnóstico separa `video_queue`, `video_libvlc_load`, `video_instance_create`, `video_media_open`, `video_output_ready` y `video_first_frame`. La salida confirma que LibVLC creó la superficie; el primer fotograma usa el contador de fotogramas presentados por LibVLC. `scripts/benchmark-video.ps1` inicia cada muestra en un proceso nuevo con salidas dummy, sin ventana ni audio. Mide hasta el primer fotograma decodificado y resume mediana y p95 de las etapas. Así se compara el coste del motor sin interferir con el escritorio; la carga visible se mide con `video_output_ready` y `video_first_frame`. Las reservas de imágenes de `KGEN_PERF` no contabilizan las asignaciones internas de LibVLC.
 
 Para medir apertura y navegación de un archivo, repite la captura con un `.zip` o `.cbz` representativo y compara `archive_index`, `archive_extract`, `decode`, `first_visible_cache_hit` y `first_visible_cold` entre ejecuciones.
+
+Para medir la ruta de captura en el escritorio actual sin guardar una imagen, ejecuta `scripts/benchmark-capture.ps1`. Cada muestra inicia un proceso nuevo y compara DXGI con BitBlt; incluye la reserva del DIB temporal y no mide la selección, el sombreado, la exportación ni la subida posterior a la GPU. Usa una sesión de escritorio interactiva y registra resolución, monitores y estado de bloqueo al comparar equipos.
 
 ### Perfiles sintéticos ZIP/CBZ
 

@@ -51,6 +51,8 @@ $Cases = foreach ($ArchiveInput in $ArchivePath) {
                     throw "Error midiendo $($Archive.Name) ($Member): $ErrorText"
                 }
                 $Measurement = $OutputText | ConvertFrom-Json
+                $Measurement | Add-Member -NotePropertyName process_id -NotePropertyValue $Process.Id
+                $Measurement | Add-Member -NotePropertyName process_cpu_ms -NotePropertyValue $Process.TotalProcessorTime.TotalMilliseconds
                 $Stages = @([regex]::Matches($ErrorText, 'KGEN_PERF stage=([a-z0-9_]+) ms=([0-9.]+)') | ForEach-Object {
                     [pscustomobject]@{ stage = $_.Groups[1].Value; ms = [double]$_.Groups[2].Value }
                 })
@@ -72,7 +74,9 @@ $Cases = foreach ($ArchiveInput in $ArchivePath) {
         }
         $Elapsed = @($Samples | ForEach-Object { $_.result.elapsed_ms })
         $Private = @($Samples | ForEach-Object { $_.result.private_bytes })
+        $PeakPrivate = @($Samples | ForEach-Object { $_.result.peak_private_bytes })
         $WorkingSet = @($Samples | ForEach-Object { $_.result.peak_working_set_bytes })
+        $CpuTimes = @($Samples | ForEach-Object { $_.result.process_cpu_ms })
         [pscustomobject]@{
             archive = $Archive.FullName
             member = $Member
@@ -81,8 +85,12 @@ $Cases = foreach ($ArchiveInput in $ArchivePath) {
             elapsed_p95_ms = Get-Percentile $Elapsed 0.95
             private_bytes_median = Get-Percentile $Private 0.50
             private_bytes_p95 = Get-Percentile $Private 0.95
+            peak_private_bytes_median = Get-Percentile $PeakPrivate 0.50
+            peak_private_bytes_p95 = Get-Percentile $PeakPrivate 0.95
             peak_working_set_median = Get-Percentile $WorkingSet 0.50
             peak_working_set_p95 = Get-Percentile $WorkingSet 0.95
+            process_cpu_ms_median = Get-Percentile $CpuTimes 0.50
+            process_cpu_ms_p95 = Get-Percentile $CpuTimes 0.95
             stages = @($StageSummary)
             samples = @($Samples)
         }
@@ -100,7 +108,7 @@ $Report = [pscustomobject]@{
 $Report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
 foreach ($Case in $Cases) {
     Write-Output ("{0} :: {1}" -f $Case.archive, $Case.member)
-    $Case | Select-Object iterations, elapsed_median_ms, elapsed_p95_ms, private_bytes_median, private_bytes_p95, peak_working_set_median, peak_working_set_p95 | Format-List
+    $Case | Select-Object iterations, elapsed_median_ms, elapsed_p95_ms, process_cpu_ms_median, process_cpu_ms_p95, private_bytes_median, private_bytes_p95, peak_private_bytes_median, peak_private_bytes_p95, peak_working_set_median, peak_working_set_p95 | Format-List
     $Case.stages | Format-Table stage, samples, median_ms, p95_ms -AutoSize
 }
 Write-Output "Informe: $OutputPath"

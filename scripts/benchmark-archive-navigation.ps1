@@ -25,7 +25,7 @@ public static class KGenBenchmarkWindow {
 
 function Read-PerfLog {
     param([string]$LogPath)
-    try { [IO.File]::ReadAllText($LogPath) } catch { '' }
+    try { [string](Get-Content -LiteralPath $LogPath -Raw -ErrorAction Stop) } catch { '' }
 }
 
 function Get-PerfRecords {
@@ -67,6 +67,9 @@ try {
             $EventValues = [Collections.Generic.List[string]]::new()
             $PrivatePeak = 0L
             $WorkingSetPeak = 0L
+            $ProcessId = 0
+            $ProcessCpuMs = 0.0
+            $BaselineMemory = $null
             $Deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
             $VisibleCount = 0
             $PrefetchCount = 0
@@ -74,6 +77,7 @@ try {
                 $Process = Start-Process -FilePath $Executable `
                     -ArgumentList ('"' + $Target.FullName + '"') `
                     -PassThru -WindowStyle Normal -RedirectStandardError $ErrorPath
+                $ProcessId = $Process.Id
 
                 while ([DateTime]::UtcNow -lt $Deadline) {
                     Update-PeakMemory $Process ([ref]$PrivatePeak) ([ref]$WorkingSetPeak)
@@ -107,6 +111,13 @@ try {
                     if ($PrefetchCount -lt 1) { throw "No se completo una precarga para $($Target.FullName); eventos=$($EventValues -join ',')" }
                 }
 
+                $Process.Refresh()
+                $BaselineMemory = [pscustomobject]@{
+                    private_bytes = $Process.PrivateMemorySize64
+                    working_set_bytes = $Process.WorkingSet64
+                    handle_count = $Process.HandleCount
+                    thread_count = $Process.Threads.Count
+                }
                 $NavigationResults = [Collections.Generic.List[object]]::new()
                 for ($Navigation = 1; $Navigation -le $Navigations; $Navigation++) {
                     $StageCountBefore = $StageValues.Count
@@ -156,15 +167,22 @@ try {
                         if ($PrefetchCount -le $PrefetchBefore) { throw "No se completo la precarga posterior a la navegacion: $($Target.FullName)" }
                     }
                     $VisibleStage = $StageValues | Where-Object { $_.stage -in @('first_visible_cold', 'first_visible_cache_hit') } | Select-Object -Last 1
+                    $Process.Refresh()
                     $NavigationResults.Add([pscustomobject]@{
                         navigation = $Navigation
                         first_visible_stage = $VisibleStage.stage
                         first_visible_ms = $VisibleStage.ms
+                        private_bytes = $Process.PrivateMemorySize64
+                        working_set_bytes = $Process.WorkingSet64
+                        handle_count = $Process.HandleCount
+                        thread_count = $Process.Threads.Count
                         events = @($EventValues)
                         stages = @($StageValues | Select-Object -Skip $StageCountBefore)
                     })
                 }
 
+                $Process.Refresh()
+                $ProcessCpuMs = $Process.TotalProcessorTime.TotalMilliseconds
                 [void]$Process.CloseMainWindow()
                 if (-not $Process.WaitForExit(5000)) { $Process.Kill(); [void]$Process.WaitForExit() }
                 Update-PeakMemory $Process ([ref]$PrivatePeak) ([ref]$WorkingSetPeak)
@@ -175,6 +193,9 @@ try {
                     navigation = @($NavigationResults)
                     stages = @($StageValues)
                     events = @($EventValues)
+                    process_id = $ProcessId
+                    process_cpu_ms = $ProcessCpuMs
+                    baseline_memory = $BaselineMemory
                     peak_private_bytes_sampled = $PrivatePeak
                     peak_working_set_bytes = $WorkingSetPeak
                 }
@@ -206,6 +227,13 @@ try {
         $VisibleTimes = @($Samples | ForEach-Object { $_.navigation | ForEach-Object first_visible_ms } | Sort-Object)
         $PrivatePeaks = @($Samples | ForEach-Object peak_private_bytes_sampled | Sort-Object)
         $WorkingSetPeaks = @($Samples | ForEach-Object peak_working_set_bytes | Sort-Object)
+        $CpuTimes = @($Samples | ForEach-Object process_cpu_ms | Sort-Object)
+        $BaselinePrivate = @($Samples | ForEach-Object { $_.baseline_memory.private_bytes })
+        $LastNavigationPrivate = @($Samples | ForEach-Object { $_.navigation[-1].private_bytes })
+        $BaselineHandles = @($Samples | ForEach-Object { $_.baseline_memory.handle_count })
+        $LastNavigationHandles = @($Samples | ForEach-Object { $_.navigation[-1].handle_count })
+        $BaselineThreads = @($Samples | ForEach-Object { $_.baseline_memory.thread_count })
+        $LastNavigationThreads = @($Samples | ForEach-Object { $_.navigation[-1].thread_count })
         [pscustomobject]@{
             path = $Target.FullName
             mode = $Mode
@@ -217,6 +245,14 @@ try {
             peak_private_p95_bytes = Get-Percentile $PrivatePeaks 0.95
             peak_working_set_median_bytes = Get-Percentile $WorkingSetPeaks 0.50
             peak_working_set_p95_bytes = Get-Percentile $WorkingSetPeaks 0.95
+            process_cpu_ms_median = Get-Percentile $CpuTimes 0.50
+            process_cpu_ms_p95 = Get-Percentile $CpuTimes 0.95
+            baseline_private_bytes_median = Get-Percentile $BaselinePrivate 0.50
+            last_navigation_private_bytes_median = Get-Percentile $LastNavigationPrivate 0.50
+            baseline_handle_count_median = Get-Percentile $BaselineHandles 0.50
+            last_navigation_handle_count_median = Get-Percentile $LastNavigationHandles 0.50
+            baseline_thread_count_median = Get-Percentile $BaselineThreads 0.50
+            last_navigation_thread_count_median = Get-Percentile $LastNavigationThreads 0.50
             stages = @($StageSummary)
             samples = @($Samples)
         }
@@ -232,13 +268,13 @@ $Report = [pscustomobject]@{
     mode = $Mode
     iterations = $Iterations
     navigations_per_iteration = $Navigations
-    note = 'Cada muestra inicia una instancia nueva; la cache del sistema operativo permanece activa. La memoria privada se sondea durante la ejecucion y el maximo residente es el del proceso.'
+    note = 'Cada muestra inicia una instancia nueva; la cache del sistema operativo permanece activa. La memoria privada se sondea durante la ejecucion; los valores de inicio y final son muestras, no contadores de pico del sistema.'
     results = @($Results)
 }
 $Report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
 foreach ($Result in $Results) {
     Write-Output $Result.path
-    $Result | Select-Object mode, first_visible_median_ms, first_visible_p95_ms, peak_private_median_bytes, peak_working_set_median_bytes | Format-List
+    $Result | Select-Object mode, iterations, navigations_per_iteration, first_visible_median_ms, first_visible_p95_ms, process_cpu_ms_median, process_cpu_ms_p95, baseline_private_bytes_median, last_navigation_private_bytes_median, peak_private_median_bytes, peak_private_p95_bytes, baseline_handle_count_median, last_navigation_handle_count_median, baseline_thread_count_median, last_navigation_thread_count_median, peak_working_set_median_bytes, peak_working_set_p95_bytes | Format-List
     $Result.stages | Format-Table stage, samples, median_ms, p95_ms -AutoSize
 }
 Write-Output "Informe: $OutputPath"

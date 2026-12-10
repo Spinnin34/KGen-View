@@ -51,6 +51,8 @@ $Results = foreach ($Image in $Images) {
             $ErrorText = $ErrorRead.GetAwaiter().GetResult()
             if ($Process.ExitCode -ne 0) { throw "Error midiendo $($Image.Name): $ErrorText" }
             $Measurement = $OutputText | ConvertFrom-Json
+            $Measurement | Add-Member -NotePropertyName process_id -NotePropertyValue $Process.Id
+            $Measurement | Add-Member -NotePropertyName process_cpu_ms -NotePropertyValue $Process.TotalProcessorTime.TotalMilliseconds
             $Measurement | Add-Member -NotePropertyName stages -NotePropertyValue @(
                 [regex]::Matches($ErrorText, 'KGEN_PERF stage=([a-z0-9_]+) ms=([0-9.]+)') | ForEach-Object {
                     [pscustomobject]@{ stage = $_.Groups[1].Value; ms = [double]$_.Groups[2].Value }
@@ -61,7 +63,9 @@ $Results = foreach ($Image in $Images) {
     }
     $Times = @($Samples.elapsed_ms)
     $PrivateBytes = @($Samples.private_bytes)
+    $PeakPrivateBytes = @($Samples.peak_private_bytes)
     $WorkingSets = @($Samples.peak_working_set_bytes)
+    $CpuTimes = @($Samples.process_cpu_ms)
     $StageNames = @($Samples | ForEach-Object { $_.stages | ForEach-Object stage } | Sort-Object -Unique)
     $StageSummary = foreach ($Name in $StageNames) {
         $StageTimes = @($Samples | ForEach-Object {
@@ -82,8 +86,12 @@ $Results = foreach ($Image in $Images) {
         p95_ms = Get-Percentile $Times 0.95
         private_bytes_median = Get-Percentile $PrivateBytes 0.50
         private_bytes_p95 = Get-Percentile $PrivateBytes 0.95
+        peak_private_bytes_median = Get-Percentile $PeakPrivateBytes 0.50
+        peak_private_bytes_p95 = Get-Percentile $PeakPrivateBytes 0.95
         peak_working_set_median = Get-Percentile $WorkingSets 0.50
         peak_working_set_p95 = Get-Percentile $WorkingSets 0.95
+        process_cpu_ms_median = Get-Percentile $CpuTimes 0.50
+        process_cpu_ms_p95 = Get-Percentile $CpuTimes 0.95
         peak_working_set_bytes = ($Samples.peak_working_set_bytes | Measure-Object -Maximum).Maximum
         managed_peak_bytes = ($Samples.managed_peak_bytes | Measure-Object -Maximum).Maximum
         stages = @($StageSummary)
@@ -98,7 +106,7 @@ $Report = [pscustomobject]@{
     results = @($Results)
 }
 $Report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
-$Results | Select-Object image, quality, median_ms, p95_ms, private_bytes_median, peak_working_set_median, peak_working_set_p95, managed_peak_bytes | Format-Table -AutoSize
+$Results | Select-Object image, quality, median_ms, p95_ms, process_cpu_ms_median, process_cpu_ms_p95, private_bytes_median, peak_private_bytes_median, peak_private_bytes_p95, peak_working_set_median, peak_working_set_p95, managed_peak_bytes | Format-Table -AutoSize
 Write-Output "Informe: $OutputPath"
 foreach ($Result in $Results) {
     Write-Output $Result.image

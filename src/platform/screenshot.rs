@@ -60,6 +60,11 @@ mod pixels;
 use overlay::{CaptureSession, Completion};
 use pixels::CapturePixels;
 
+/// Runs an opt-in developer probe against a specific screen-capture backend.
+pub(crate) fn benchmark_capture(backend: &str) -> Result<(), String> {
+    pixels::benchmark_capture(backend)
+}
+
 const HOST_CLASS: PCWSTR = w!("KGenView.CaptureHost");
 const HOST_TITLE: PCWSTR = w!("KGen View Capture Background");
 const HOTKEY_DIALOG_CLASS: PCWSTR = w!("KGenView.CaptureHotkeyDialog");

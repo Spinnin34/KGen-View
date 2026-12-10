@@ -43,12 +43,20 @@ $Samples = for ($SampleIndex = 0; $SampleIndex -lt $Iterations; $SampleIndex++) 
             startup_to_first_decoded_frame_ms = $Measurement.startup_to_first_decoded_frame_ms
             play_to_first_decoded_frame_ms = $Measurement.play_to_first_decoded_frame_ms
             video_output_ready_ms = $Measurement.video_output_ready_ms
+            private_bytes = $Measurement.private_bytes
+            peak_private_bytes = $Measurement.peak_private_bytes
+            peak_working_set_bytes = $Measurement.peak_working_set_bytes
+            process_id = $Process.Id
+            process_cpu_ms = $Process.TotalProcessorTime.TotalMilliseconds
             stages = @($Stages)
         }
     } finally { $Process.Dispose() }
 }
 $Times = @($Samples.startup_to_first_decoded_frame_ms | Sort-Object)
 $PlayTimes = @($Samples.play_to_first_decoded_frame_ms | Sort-Object)
+$PeakPrivateTimes = @($Samples.peak_private_bytes | Sort-Object)
+$PeakWorkingSetTimes = @($Samples.peak_working_set_bytes | Sort-Object)
+$CpuTimes = @($Samples.process_cpu_ms | Sort-Object)
 $OutputTimes = @($Samples.video_output_ready_ms | Where-Object { $null -ne $_ } | Sort-Object)
 $OutputMedian = $null
 $OutputP95 = $null
@@ -79,6 +87,12 @@ $Report = [pscustomobject]@{
     samples = @($Samples)
     median_play_to_first_decoded_frame_ms = $PlayTimes[[Math]::Floor($PlayTimes.Count / 2)]
     p95_play_to_first_decoded_frame_ms = $PlayTimes[[Math]::Max(0, [Math]::Ceiling($PlayTimes.Count * 0.95) - 1)]
+    median_peak_private_bytes = $PeakPrivateTimes[[Math]::Floor($PeakPrivateTimes.Count / 2)]
+    p95_peak_private_bytes = $PeakPrivateTimes[[Math]::Max(0, [Math]::Ceiling($PeakPrivateTimes.Count * 0.95) - 1)]
+    median_peak_working_set_bytes = $PeakWorkingSetTimes[[Math]::Floor($PeakWorkingSetTimes.Count / 2)]
+    p95_peak_working_set_bytes = $PeakWorkingSetTimes[[Math]::Max(0, [Math]::Ceiling($PeakWorkingSetTimes.Count * 0.95) - 1)]
+    median_process_cpu_ms = $CpuTimes[[Math]::Floor($CpuTimes.Count / 2)]
+    p95_process_cpu_ms = $CpuTimes[[Math]::Max(0, [Math]::Ceiling($CpuTimes.Count * 0.95) - 1)]
     median_video_output_ready_ms = $OutputMedian
     p95_video_output_ready_ms = $OutputP95
 }
@@ -92,6 +106,12 @@ $StageSummary | Format-Table -AutoSize
     p95_startup_to_first_decoded_frame_ms = $Report.p95_startup_to_first_decoded_frame_ms
     median_play_to_first_decoded_frame_ms = $Report.median_play_to_first_decoded_frame_ms
     p95_play_to_first_decoded_frame_ms = $Report.p95_play_to_first_decoded_frame_ms
+    median_peak_private_bytes = $Report.median_peak_private_bytes
+    p95_peak_private_bytes = $Report.p95_peak_private_bytes
+    median_peak_working_set_bytes = $Report.median_peak_working_set_bytes
+    p95_peak_working_set_bytes = $Report.p95_peak_working_set_bytes
+    median_process_cpu_ms = $Report.median_process_cpu_ms
+    p95_process_cpu_ms = $Report.p95_process_cpu_ms
     median_video_output_ready_ms = $Report.median_video_output_ready_ms
     p95_video_output_ready_ms = $Report.p95_video_output_ready_ms
 } | Format-List
