@@ -5,7 +5,7 @@ use resvg::{tiny_skia, usvg};
 
 use crate::{
     encode_scaled_icon,
-    formats::{ARCHIVE_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS},
+    formats::{ARCHIVE_EXTENSIONS, IMAGE_EXTENSIONS, PDF_EXTENSIONS, VIDEO_EXTENSIONS},
 };
 
 pub fn build_filetype_icons(pack: &Path, output: &Path) {
@@ -14,6 +14,7 @@ pub fn build_filetype_icons(pack: &Path, output: &Path) {
         (IMAGE_EXTENSIONS, "Imagen", (BLUE, PHOTO)),
         (VIDEO_EXTENSIONS, "Vídeo", (PURPLE, PLAY)),
         (ARCHIVE_EXTENSIONS, "Archivo de imágenes", (ORANGE, ZIPPER)),
+        (PDF_EXTENSIONS, "Documento", (RED, PDF_PAGE)),
     ] {
         for extension in extensions {
             let label = extension.to_ascii_uppercase();
@@ -133,6 +134,7 @@ const PLAY: &str =
     r##"<circle cx="30" cy="43" r="13" fill="#d7e6ef"/><path d="m37 43-11 6.5v-13Z"/>"##;
 const FILM: &str = r#"<path fill-rule="evenodd" d="M17 32h26a2 2 0 0 1 2 2v18a2 2 0 0 1-2 2H17a2 2 0 0 1-2-2V34a2 2 0 0 1 2-2Zm5 3h-4v4h4Zm0 6h-4v4h4Zm0 6h-4v4h4Zm20-12h-4v4h4Zm0 6h-4v4h4Zm0 6h-4v4h4Zm-7-4-9-5v10Z"/>"#;
 const ZIPPER: &str = r#"<path d="M27 31h6m-4 3h4m-6 3h4m-2 3h4m-6 3h4m-1 0v6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M28 48h4l1.2 8h-6.4Z"/>"#;
+const PDF_PAGE: &str = r#"<path d="M21 29h14l8 8v17H21z"/><path d="M35 29v8h8M25 42h14M25 46h14M25 50h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#;
 
 fn artwork(extension: &str, default: (Palette, &'static str)) -> (Palette, &'static str) {
     match extension {
@@ -143,6 +145,7 @@ fn artwork(extension: &str, default: (Palette, &'static str)) -> (Palette, &'sta
         "webp" => (BLUE, PHOTO),
         "jxl" => (PINK, PHOTO),
         "svg" => (PURPLE, VECTOR),
+        "pdf" => (RED, PDF_PAGE),
         "dds" => (TEAL, CUBE),
         "hdp" | "jxr" | "wdp" => (BLUE, PHOTO),
         "3g2" | "3gp" | "3gpp" | "f4v" | "flv" => (ORANGE, PLAY),

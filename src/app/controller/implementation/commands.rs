@@ -60,6 +60,17 @@ impl AppState {
             cmd::SAVE_AS => {
                 self.save_as_dialog();
             }
+            cmd::PDF_SEARCH => self.pdf_search(),
+            cmd::PDF_COPY_TEXT => self.pdf_copy_text(),
+            cmd::PDF_EDIT_FORM => self.pdf_edit_form(),
+            cmd::PDF_SINGLE_PAGE => self.pdf_set_facing(false),
+            cmd::PDF_DOUBLE_PAGE => self.pdf_set_facing(true),
+            cmd::PDF_GOTO_PAGE => self.pdf_go_to_dialog(),
+            cmd::PDF_BOOKMARKS => self.pdf_bookmarks(),
+            cmd::PDF_THUMBNAILS => self.pdf_toggle_thumbnails(),
+            cmd::PDF_PRINT => self.pdf_print(),
+            cmd::PDF_ROTATE_LEFT => self.pdf_rotate(-90),
+            cmd::PDF_ROTATE_RIGHT => self.pdf_rotate(90),
             cmd::CONVERT_IMAGE => self.convert_dialog(),
             cmd::ALWAYS_ON_TOP => {
                 self.settings.always_on_top = !self.settings.always_on_top;
@@ -118,6 +129,7 @@ impl AppState {
             cmd::REDO => self.edit(|doc| {
                 doc.redo();
             }),
+            cmd::COPY if self.pdf_is_active() => self.pdf_copy_text(),
             cmd::COPY => self.copy_image(),
             cmd::COPY_URL => self.open_remote_link(),
             cmd::CROP => self.crop(),
@@ -125,12 +137,23 @@ impl AppState {
             cmd::CANVAS_SIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Canvas),
             cmd::RESIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Resize),
             cmd::DELETE => self.delete_current(),
+            cmd::ROTATE_LEFT if self.pdf_is_active() => self.pdf_rotate(-90),
+            cmd::ROTATE_RIGHT if self.pdf_is_active() => self.pdf_rotate(90),
             cmd::ROTATE_LEFT => self.edit(ImageDocument::rotate_left),
             cmd::ROTATE_RIGHT => self.edit(ImageDocument::rotate_right),
             cmd::FLIP_H => self.edit(ImageDocument::flip_horizontal),
             cmd::FLIP_V => self.edit(ImageDocument::flip_vertical),
             cmd::PREVIOUS => self.navigate(-1),
             cmd::NEXT => self.navigate(1),
+            cmd::ACTUAL if self.pdf_is_active() => {
+                self.pdf_set_zoom_mode(super::pdf::PdfZoomMode::Actual)
+            }
+            cmd::FIT if self.pdf_is_active() => {
+                self.pdf_set_zoom_mode(super::pdf::PdfZoomMode::FitPage)
+            }
+            cmd::FIT_WIDTH if self.pdf_is_active() => {
+                self.pdf_set_zoom_mode(super::pdf::PdfZoomMode::FitWidth)
+            }
             cmd::ACTUAL => self.set_zoom(ZoomMode::Actual),
             cmd::FIT => self.set_zoom(ZoomMode::Fit),
             cmd::FIT_WIDTH => self.set_zoom(ZoomMode::FitWidth),
@@ -161,9 +184,12 @@ impl AppState {
                     self.request_leave(PendingAction::Load(path));
                 }
             }
+            cmd::INFO if self.pdf_is_active() => self.pdf_info(),
             cmd::INFO => self.info(),
             cmd::OPEN_FOLDER => self.open_folder(),
             cmd::COPY_PATH => self.copy_path(),
+            cmd::PREVIOUS_FRAME if self.pdf_is_active() => self.pdf_navigate_page(-1),
+            cmd::NEXT_FRAME if self.pdf_is_active() => self.pdf_navigate_page(1),
             cmd::PREVIOUS_FRAME => self.change_frame(-1),
             cmd::NEXT_FRAME => self.change_frame(1),
             cmd::LANGUAGE => {

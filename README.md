@@ -29,6 +29,8 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Navegación circular por las imágenes en el orden de la vista de la carpeta en el Explorador de archivos. Si la vista no está disponible, las imágenes se ordenan por nombre de forma natural (`imagen2.png` antes de `imagen10.png`). Los vídeos usan su propia lista por nombre.
 - Reproducción de vídeos locales con sonido y controles flotantes, bucle, búsqueda por arrastre, velocidad y pantalla completa.
 - Apertura de archivos ZIP y CBZ: indexado rápido y extracción bajo demanda mientras se navega por las imágenes.
+- Visor PDF con desplazamiento continuo o páginas enfrentadas, miniaturas, marcadores, búsqueda, copia de texto, enlaces y metadatos.
+- Edición de campos de texto y casillas de formularios PDF, guardado y envío a impresoras de Windows.
 - Al abrir desde el Explorador una imagen dentro de un ZIP, carga el archivo completo y se sitúa en esa imagen.
 - Redimensionado automático de la ventana para aprovechar el espacio disponible.
 - Zoom con rueda, zoom libre, tamaño real, ajuste a ventana y ajuste al ancho.
@@ -75,6 +77,7 @@ KGen View abre directamente los siguientes formatos:
 | SVG | `.svg` |
 | Otros codecs WIC | `.wdp`, `.jxr`, `.hdp`, `.dds`, si el codec está disponible en Windows |
 | Archivos de imágenes | `.zip`, `.cbz` (imágenes compatibles dentro del archivo) |
+| PDF | `.pdf` (renderizado, búsqueda de texto, enlaces y formularios habituales) |
 
 TGA, PBM/PAM/PGM/PPM/PNM, QOI, Radiance HDR, OpenEXR, Farbfeld y WebP tienen lectura y escritura integradas en KGen View. HDR y OpenEXR se adaptan al espacio de visualización de 8 bits de la aplicación; al guardarlos desde KGen no se conserva toda la profundidad ni el rango HDR de origen. AVIF, HEIF/HEIC, JPEG XR y DDS dependen de los códecs WIC disponibles en Windows. JPEG XL se decodifica dentro de KGen View, sin necesitar un códec adicional del sistema.
 
@@ -83,6 +86,10 @@ TGA, PBM/PAM/PGM/PPM/PNM, QOI, Radiance HDR, OpenEXR, Farbfeld y WebP tienen lec
 El instalador y el ZIP portátil incluyen LibVLC 3 para reproducir archivos locales como MP4, MKV, WebM, MOV, AVI, WMV, MPEG, M2TS, FLV, OGV y 3GP. La compatibilidad depende del códec de las pistas y del contenedor. LibVLC usa decodificación por hardware cuando el códec, la GPU y el controlador son compatibles, y puede decodificar por software en los demás casos. La carpeta `vlc` incluye los avisos de licencia y enlaces al código fuente de VideoLAN.
 
 Al encadenar saltos, la barra conserva el último destino y muestra «Buscando…» si tarda en llegar la imagen.
+
+### PDF
+
+El instalador y el ZIP portátil incluyen PDFium para Windows x64 junto con sus licencias y avisos de terceros. La copia portable necesita la carpeta `pdfium` junto a `KGenView.exe`. Los formularios de texto y casillas se pueden editar; los tipos de campo PDF más especializados se muestran como parte de la página, pero no se editan.
 
 Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo o dejarlo quieto queda una línea naranja con la posición del vídeo. La línea de tiempo muestra la posición con milisegundos junto al puntero. Haz clic o arrastra para buscar, o selecciona una marca para saltar a un capítulo. El lateral derecho muestra el volumen vertical de 0 a 200 %, con una marca en el 100 %. Usa la rueda en ese lateral para ajustar el volumen. Los botones **Más opciones**, **Velocidad** y **Pistas y capítulos** abren un panel del reproductor. Desde ahí puedes ajustar la velocidad, elegir el audio o los subtítulos, ir a un capítulo, avanzar un fotograma o volver al punto anterior tras un salto. Usa la rueda o las flechas para recorrer la lista y Escape para cerrarla. El ajuste automático adapta la ventana al tamaño y orientación del vídeo dentro del monitor. Las flechas, la rueda sobre el vídeo, Inicio y Fin recorren el tipo de archivo abierto.
 
@@ -101,6 +108,11 @@ KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**.
 | Acción | Atajo |
 |---|---|
 | Abrir archivo | `Ctrl + O` |
+| Buscar texto en el PDF | `Ctrl + F` |
+| Copiar texto de la página PDF | `Ctrl + C` |
+| Guardar cambios PDF | `Ctrl + S` |
+| Imprimir PDF | `Ctrl + P` |
+| Página PDF anterior / siguiente | `←` / `→` o `RePág` / `AvPág` |
 | Abrir el menú principal | `Alt` o `F10` |
 | Guardar como | `Ctrl + Shift + S` |
 | Archivo anterior / siguiente | `←` / `→` |
@@ -149,7 +161,7 @@ dist\KGenView-Portable-x64.zip
 dist\KGenView-Setup-x64.exe
 ```
 
-Para usar el vídeo sin instalar la aplicación, extrae `KGenView-Portable-x64.zip` y abre `KGenView.exe` con la carpeta `vlc` a su lado. El ejecutable suelto sigue disponible para abrir imágenes.
+Para usar la aplicación sin instalarla, extrae `KGenView-Portable-x64.zip` y abre `KGenView.exe` con las carpetas `vlc` y `pdfium` a su lado. El ejecutable suelto sigue disponible para abrir imágenes; la lectura PDF requiere la carpeta `pdfium`.
 
 ## Compilación desde el código fuente
 
@@ -161,6 +173,8 @@ Para usar el vídeo sin instalar la aplicación, extrae `KGenView-Portable-x64.z
 - Inno Setup 6 para generar el instalador.
 
 La compilación de desarrollo solo necesita Rust y las herramientas de compilación de Windows. Inno Setup es necesario únicamente para crear el instalador.
+
+Para probar la apertura de PDF en desarrollo, ejecuta `.\scripts\prepare-pdf-runtime.ps1`. El ejecutable de Cargo detecta el runtime verificado en `target\pdfium-deps\pdfium`.
 
 ### Ejecutar en desarrollo
 

@@ -2,6 +2,7 @@ use super::*;
 
 impl AppState {
     pub(super) unsafe fn create_controls(&mut self) {
+        self.pdf_service.start(self.hwnd);
         self.file_service.start(self.hwnd);
         self.folder_watcher.start(self.hwnd);
         unsafe { DragAcceptFiles(self.hwnd, true) };
@@ -246,7 +247,9 @@ impl AppState {
         let layout = self.chrome_layout();
         let mut fast_preview_drawn = false;
         let mut document_drawn = false;
-        if self.fast_preview.is_some() {
+        if self.pdf.is_some() {
+            document_drawn = self.draw_pdf(&target, layout.image);
+        } else if self.fast_preview.is_some() {
             if let (Some(preview), Some(bitmap)) = (
                 self.fast_preview.as_ref(),
                 self.fast_preview_bitmap.as_ref(),
@@ -341,6 +344,9 @@ impl AppState {
             self.target = None;
             self.bitmaps.clear();
             self.fast_preview_bitmap = None;
+            if let Some(view) = self.pdf.as_mut() {
+                view.device_lost();
+            }
             self.chrome.reset_render_resources();
         } else {
             if fast_preview_drawn {
@@ -374,6 +380,9 @@ impl AppState {
             }
             unsafe {
                 crate::ui::status::draw(hdc, &layout, &status, self.settings.is_dark());
+                if self.pdf.is_some() {
+                    self.draw_pdf_sidebar_labels(hdc, layout.image);
+                }
             }
         }
     }

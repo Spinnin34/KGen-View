@@ -18,9 +18,13 @@ impl AppState {
     pub(super) fn open_dialog(&mut self) {
         let mut buffer = vec![0u16; 32768];
         let (media, video, all) = if self.lang() == Language::Spanish {
-            ("Imágenes, vídeos y ZIP", "Vídeos", "Todos los archivos")
+            (
+                "Imágenes, vídeos, PDF y ZIP",
+                "Vídeos",
+                "Todos los archivos",
+            )
         } else {
-            ("Images, videos and ZIP", "Videos", "All files")
+            ("Images, videos, PDF and ZIP", "Videos", "All files")
         };
         let images = crate::formats::IMAGE_EXTENSIONS
             .iter()
@@ -33,8 +37,13 @@ impl AppState {
             .map(|extension| format!("*.{extension}"))
             .collect::<Vec<_>>()
             .join(";");
+        let pdfs = crate::formats::PDF_EXTENSIONS
+            .iter()
+            .map(|extension| format!("*.{extension}"))
+            .collect::<Vec<_>>()
+            .join(";");
         let filter = wide_with_nuls(&format!(
-            "{media}\0{images};{videos}\0{video}\0{videos}\0{all}\0*.*\0\0"
+            "{media}\0{images};{videos};{pdfs}\0{video}\0{videos}\0{all}\0*.*\0\0"
         ));
         let mut dialog = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -52,6 +61,9 @@ impl AppState {
     }
 
     pub(super) fn save_as_dialog(&mut self) -> bool {
+        if self.pdf.is_some() {
+            return self.pdf_save_as();
+        }
         if self.document.is_none() || self.file_busy {
             return false;
         }

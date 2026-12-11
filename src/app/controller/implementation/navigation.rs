@@ -176,6 +176,10 @@ impl AppState {
             self.render_video_panel();
             return;
         }
+        if self.pdf.is_some() {
+            self.update_pdf_status(None);
+            return;
+        }
         self.update_status(None);
         if self.prefetch_enabled {
             self.start_prefetch();
@@ -306,6 +310,11 @@ impl AppState {
                 }
             },
         );
+        let title = if self.pdf.as_ref().is_some_and(|view| view.dirty) {
+            format!("* {title}")
+        } else {
+            title
+        };
         let wide = wide(&title);
         unsafe {
             let _ = SetWindowTextW(self.hwnd, PCWSTR(wide.as_ptr()));
@@ -423,6 +432,10 @@ impl AppState {
     pub(super) fn request_leave(&mut self, action: PendingAction) {
         self.cancel_wheel_navigation();
         let is_remote_result = matches!(&action, PendingAction::AcceptRemoteResult);
+        if self.pdf.as_ref().is_some_and(|view| view.saving) {
+            self.pending_action = Some(action);
+            return;
+        }
         if self.file_busy {
             self.pending_action = Some(action);
             return;
@@ -431,6 +444,7 @@ impl AppState {
             .document
             .as_ref()
             .is_some_and(|doc| doc.dirty || doc.metadata_dirty)
+            && !self.pdf.as_ref().is_some_and(|view| view.dirty)
         {
             self.perform_action(action);
             return;
@@ -445,6 +459,18 @@ impl AppState {
                 MB_YESNOCANCEL | MB_ICONQUESTION,
             )
         };
+        if self.pdf.as_ref().is_some_and(|view| view.dirty) {
+            match answer.0 {
+                6 => {
+                    self.pending_action = Some(action);
+                    self.pdf_save();
+                }
+                7 => self.perform_action(action),
+                _ if is_remote_result => self.discard_pending_remote_result(),
+                _ => {}
+            }
+            return;
+        }
         match answer.0 {
             6 => {
                 if self.save_as_dialog() {

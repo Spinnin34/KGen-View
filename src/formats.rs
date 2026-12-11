@@ -12,3 +12,5 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
 ];
 
 pub const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cbz"];
+
+pub const PDF_EXTENSIONS: &[&str] = &["pdf"];

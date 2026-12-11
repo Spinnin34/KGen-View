@@ -74,6 +74,9 @@ pub(super) unsafe extern "system" fn window_proc(
                 state.fast_preview_bitmap = None;
                 state.target = None;
                 state.chrome.reset_render_resources();
+                if let Some(view) = state.pdf.as_mut() {
+                    view.device_lost();
+                }
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_SLIDESHOW);
                     let _ = KillTimer(Some(hwnd), TIMER_AUTO_ADVANCE);
@@ -115,6 +118,9 @@ pub(super) unsafe extern "system" fn window_proc(
                     state.bitmaps.clear();
                     state.fast_preview_bitmap = None;
                     state.chrome.reset_render_resources();
+                    if let Some(view) = state.pdf.as_mut() {
+                        view.device_lost();
+                    }
                 }
             }
             LRESULT(0)
@@ -249,6 +255,18 @@ pub(super) unsafe extern "system" fn window_proc(
             if state.video_wheel_at(point_from_lparam(lparam), delta) {
                 return LRESULT(0);
             }
+            if state.pdf_is_active() {
+                if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+                    state.pdf_zoom(if delta > 0 { 1.15 } else { 1.0 / 1.15 });
+                } else {
+                    let mut point = point_from_lparam(lparam);
+                    unsafe {
+                        let _ = ScreenToClient(hwnd, &mut point);
+                    }
+                    state.pdf_scroll_at(point, if delta > 0 { -420.0 } else { 420.0 });
+                }
+                return LRESULT(0);
+            }
             if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
                 if state.video().is_some() {
                     state.video_audio(if delta > 0 { 5 } else { -5 }, false);
@@ -280,7 +298,10 @@ pub(super) unsafe extern "system" fn window_proc(
                     SetCapture(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-            } else if point.y >= state.image_area().top && point.y < state.image_area().bottom {
+            } else if state.pdf.is_none()
+                && point.y >= state.image_area().top
+                && point.y < state.image_area().bottom
+            {
                 state.selection_start = Some(point);
                 state.selection_end = Some(point);
                 unsafe {
@@ -343,6 +364,12 @@ pub(super) unsafe extern "system" fn window_proc(
             let toolbar_interaction = state.chrome.toolbar.pressed.is_some();
             let menu_index = state.chrome.menu.release(&layout, point);
             let command = state.chrome.toolbar.release(&layout, point);
+            if !menu_interaction && !toolbar_interaction && state.pdf_click(point) {
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
             if !menu_interaction && !toolbar_interaction && state.selection_start.is_some() {
                 state.selection_end = Some(point);
                 state.finish_selection();
@@ -550,6 +577,10 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_UPDATE_DONE => {
             state.accept_update_event();
+            LRESULT(0)
+        }
+        WM_PDF_DONE => {
+            state.accept_pdf_results();
             LRESULT(0)
         }
         WM_MCP_REQUEST => {
@@ -802,6 +833,48 @@ fn menu_anchor(hwnd: HWND, layout: &ChromeLayout, rect: crate::ui::layout::PxRec
 fn handle_key(state: &mut AppState, key: u32) {
     let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    if state.pdf_is_active() {
+        if ctrl {
+            match key {
+                0x46 => return state.pdf_search(),
+                0x42 => return state.pdf_bookmarks(),
+                0x53 if shift => return state.handle_command(cmd::SAVE_AS),
+                0x53 => return state.pdf_save(),
+                0x43 => return state.pdf_copy_text(),
+                0x4F => return state.open_dialog(),
+                0x47 => return state.pdf_go_to_dialog(),
+                0x50 => return state.handle_command(cmd::PDF_PRINT),
+                _ => {}
+            }
+        }
+        match key {
+            k if k == VK_LEFT.0 as u32 || k == VK_UP.0 as u32 || k == VK_PRIOR.0 as u32 => {
+                return state.pdf_navigate_page(-1);
+            }
+            k if k == VK_RIGHT.0 as u32 || k == VK_DOWN.0 as u32 || k == VK_NEXT.0 as u32 => {
+                return state.pdf_navigate_page(1);
+            }
+            k if k == VK_HOME.0 as u32 => return state.pdf_go_to_index(0),
+            k if k == VK_END.0 as u32 => return state.pdf_go_to_last(),
+            k if k == VK_F11.0 as u32 => return state.toggle_fullscreen(),
+            k if k == VK_F9.0 as u32 => return state.handle_command(cmd::RELOAD),
+            k if k == VK_ESCAPE.0 as u32 => {
+                if state.fullscreen {
+                    state.toggle_fullscreen();
+                }
+                return;
+            }
+            k if k == VK_ADD.0 as u32 || k == VK_OEM_PLUS.0 as u32 => return state.pdf_zoom(1.15),
+            k if k == VK_SUBTRACT.0 as u32 || k == VK_OEM_MINUS.0 as u32 => {
+                return state.pdf_zoom(1.0 / 1.15);
+            }
+            0x31 => return state.handle_command(cmd::ACTUAL),
+            0x46 => return state.handle_command(cmd::FIT),
+            0x49 => return state.pdf_info(),
+            0x50 => return state.handle_command(cmd::PDF_PRINT),
+            _ => return,
+        }
+    }
     if state.video().is_some() && !ctrl {
         if state.video_menu_key(key, shift) {
             return;

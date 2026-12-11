@@ -17,6 +17,7 @@ image = {
 }
 jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
 png = "0.18.1"
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "image_latest", "thread_safe"] }
 resvg = "0.45.0"
 roxmltree = "0.20.0"
 serde_json = "1.0"
@@ -46,6 +47,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_IO",
     "Win32_System_Memory",
+    "Win32_Storage_Xps",
     "Win32_System_ProcessStatus",
     "Win32_System_Ole",
     "Win32_System_Registry",

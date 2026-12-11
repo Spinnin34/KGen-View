@@ -151,10 +151,18 @@ impl AppState {
             }
         }
         if !opening_archive && !is_archive_member && kind == MediaKind::Video {
+            self.pdf = None;
+            self.pdf_service.close(generation);
             self.start_video(path);
             return;
         }
         self.stop_video();
+        if !opening_archive && !is_archive_member && kind == MediaKind::Pdf {
+            self.start_pdf(path, generation);
+            return;
+        }
+        self.pdf = None;
+        self.pdf_service.close(generation);
 
         let cached_remote_preview = self.remote_catalog.as_ref().and_then(|catalog| {
             let index = catalog.index_of(&path)?;

@@ -10,6 +10,7 @@ pub mod playback;
 pub mod remote;
 pub mod screenshot;
 pub mod text;
+pub mod text_prompt;
 pub mod theme;
 pub mod tray;
 pub mod updater;

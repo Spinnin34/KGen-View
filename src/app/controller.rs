@@ -15,7 +15,9 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{FILETIME, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM},
+        Foundation::{
+            FILETIME, GlobalFree, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM,
+        },
         Graphics::{
             Direct2D::{
                 Common::{
@@ -42,6 +44,7 @@ use windows::{
             Controls::Dialogs::{
                 GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
                 OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+                PD_PAGENUMS, PD_RETURNDC, PRINTDLGW, PrintDlgW,
             },
             Input::KeyboardAndMouse::{
                 GetKeyState, ReleaseCapture, SetCapture, VK_ADD, VK_CONTROL, VK_DELETE, VK_END,
@@ -80,6 +83,7 @@ use crate::{
     i18n::{Language, Text, tr},
     imaging::{DecodeRequest, DocumentId, FastPreview, ImageDocument, ImageError},
     mailbox::Mailbox,
+    pdf::PdfService,
     platform::{
         clipboard::{copy_text, read_text},
         image_tools::{PropertiesData, PropertiesEdit},
@@ -157,6 +161,7 @@ const WM_FOLDER_CHANGED: u32 = WM_APP + 7;
 const WM_MCP_REQUEST: u32 = WM_APP + 8;
 const WM_UPDATE_DONE: u32 = updater::WM_UPDATE_EVENT;
 const WM_REMOTE_DONE: u32 = WM_APP + 10;
+const WM_PDF_DONE: u32 = WM_APP + 19;
 const WM_REMOTE_CATALOG_DONE: u32 = WM_APP + 16;
 const WM_OPEN_APPLICATION_MENU: u32 = WM_APP + 17;
 const MENU_AT_CURSOR: usize = usize::MAX - 1;
@@ -267,6 +272,7 @@ struct AppState {
     fast_preview_bitmap: Option<FastPreviewBitmap>,
     fast_preview_ack_pending: bool,
     video: Option<Box<implementation::VideoView>>,
+    pdf: Option<implementation::PdfView>,
     export_formats: Option<Vec<crate::imaging::ExportFormat>>,
     selected_export_format: usize,
     active_path: Option<PathBuf>,
@@ -283,6 +289,7 @@ struct AppState {
     navigation_direction: isize,
     alive: Arc<AtomicBool>,
     loader: DecodeService,
+    pdf_service: PdfService,
     file_service: FileService,
     file_busy: bool,
     histogram_window: HWND,

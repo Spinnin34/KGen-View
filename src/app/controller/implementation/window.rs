@@ -237,6 +237,7 @@ impl Drop for AppState {
             catalog.cancel();
         }
         self.file_service.shutdown();
+        self.pdf_service.shutdown();
         self.loader.shutdown();
         self.catalog_loader.shutdown();
         self.folder_watcher.shutdown();

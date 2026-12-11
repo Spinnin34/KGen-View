@@ -7,8 +7,8 @@ use std::{
     sync::Arc,
 };
 
-use crate::formats::IMAGE_EXTENSIONS;
 pub use crate::formats::VIDEO_EXTENSIONS;
+use crate::formats::{IMAGE_EXTENSIONS, PDF_EXTENSIONS};
 
 #[derive(Default, Debug, Clone)]
 pub struct FolderCatalog {
@@ -23,11 +23,14 @@ pub enum MediaKind {
     #[default]
     Image,
     Video,
+    Pdf,
 }
 
 impl MediaKind {
     pub fn of(path: &Path) -> Self {
-        if is_video(path) {
+        if is_pdf(path) {
+            Self::Pdf
+        } else if is_video(path) {
             Self::Video
         } else {
             Self::Image
@@ -51,6 +54,7 @@ impl FolderCatalog {
         let supported = match kind {
             MediaKind::Image => is_supported,
             MediaKind::Video => is_video,
+            MediaKind::Pdf => is_pdf,
         };
         let mut entries = Vec::new();
         for entry in read_dir {
@@ -197,6 +201,16 @@ pub fn is_video(path: &Path) -> bool {
         .and_then(|value| value.to_str())
         .is_some_and(|value| {
             VIDEO_EXTENSIONS
+                .iter()
+                .any(|extension| value.eq_ignore_ascii_case(extension))
+        })
+}
+
+pub fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| {
+            PDF_EXTENSIONS
                 .iter()
                 .any(|extension| value.eq_ignore_ascii_case(extension))
         })
@@ -380,5 +394,25 @@ mod tests {
         assert_eq!(photos.first(), Some(folder.join(names[0])));
         assert_eq!(videos.first(), Some(folder.join(names[1])));
         assert!(!photos.matches(&folder.join(names[1]), MediaKind::Video));
+    }
+
+    #[test]
+    fn pdf_files_have_separate_folder_navigation() {
+        let folder = std::env::temp_dir().join(format!("kgen-pdf-catalog-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let names = ["01.pdf", "02.PDF", "03.png"];
+        for name in names {
+            fs::write(folder.join(name), []).unwrap();
+        }
+        let catalog = FolderCatalog::scan_cancellable(&folder.join(names[1]), 0, &|| false);
+        for name in names {
+            fs::remove_file(folder.join(name)).unwrap();
+        }
+        fs::remove_dir(&folder).unwrap();
+        assert_eq!(catalog.files.len(), 2);
+        assert_eq!(catalog.first(), Some(folder.join(names[0])));
+        assert_eq!(catalog.adjacent_wrapped(1), Some(folder.join(names[0])));
+        assert_eq!(MediaKind::of(Path::new("REPORT.PDF")), MediaKind::Pdf);
+        assert!(!is_supported(Path::new("REPORT.PDF")));
     }
 }

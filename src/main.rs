@@ -9,6 +9,7 @@ mod i18n;
 mod imaging;
 mod mailbox;
 mod mcp;
+mod pdf;
 mod platform;
 mod resources;
 mod settings;

@@ -167,6 +167,15 @@ impl ThemedMenu {
             },
         )?;
         self.item(file, cmd::SAVE_AS, tr(language, Text::SaveAs))?;
+        self.item(
+            file,
+            cmd::PDF_PRINT,
+            if language == Language::Spanish {
+                "Imprimir PDF..."
+            } else {
+                "Print PDF..."
+            },
+        )?;
         self.separator(file)?;
         self.item(file, cmd::OPEN_FOLDER, tr(language, Text::OpenFolder))?;
         self.item(file, cmd::COPY_PATH, tr(language, Text::CopyPath))?;
@@ -178,6 +187,33 @@ impl ThemedMenu {
         self.item(edit, cmd::UNDO, tr(language, Text::Undo))?;
         self.item(edit, cmd::REDO, tr(language, Text::Redo))?;
         self.item(edit, cmd::COPY, tr(language, Text::Copy))?;
+        self.item(
+            edit,
+            cmd::PDF_COPY_TEXT,
+            if language == Language::Spanish {
+                "Copiar texto del PDF"
+            } else {
+                "Copy PDF text"
+            },
+        )?;
+        self.item(
+            edit,
+            cmd::PDF_EDIT_FORM,
+            if language == Language::Spanish {
+                "Editar campo del formulario PDF..."
+            } else {
+                "Edit PDF form field..."
+            },
+        )?;
+        self.item(
+            edit,
+            cmd::PDF_SEARCH,
+            if language == Language::Spanish {
+                "Buscar en el PDF..."
+            } else {
+                "Find in PDF..."
+            },
+        )?;
         self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
         self.separator(edit)?;
         self.item(edit, cmd::HISTOGRAM, tr(language, Text::Histogram))?;
@@ -200,6 +236,33 @@ impl ThemedMenu {
         self.item(image, cmd::FLIP_H, tr(language, Text::FlipHorizontal))?;
         self.item(image, cmd::FLIP_V, tr(language, Text::FlipVertical))?;
         self.item(image, cmd::INFO, tr(language, Text::Information))?;
+        self.item(
+            image,
+            cmd::PDF_BOOKMARKS,
+            if language == Language::Spanish {
+                "Mostrar marcadores del PDF"
+            } else {
+                "Show PDF bookmarks"
+            },
+        )?;
+        self.item(
+            image,
+            cmd::PDF_THUMBNAILS,
+            if language == Language::Spanish {
+                "Mostrar miniaturas del PDF"
+            } else {
+                "Show PDF thumbnails"
+            },
+        )?;
+        self.item(
+            image,
+            cmd::PDF_GOTO_PAGE,
+            if language == Language::Spanish {
+                "Ir a la página del PDF..."
+            } else {
+                "Go to PDF page..."
+            },
+        )?;
 
         let view = self.popup(self.root.0, tr(language, Text::View))?;
         self.item(view, cmd::PREVIOUS, tr(language, Text::Previous))?;
@@ -248,6 +311,25 @@ impl ThemedMenu {
         )?;
         self.item(view, cmd::PREVIOUS_FRAME, tr(language, Text::PreviousPage))?;
         self.item(view, cmd::NEXT_FRAME, tr(language, Text::NextPage))?;
+        self.separator(view)?;
+        self.item(
+            view,
+            cmd::PDF_SINGLE_PAGE,
+            if language == Language::Spanish {
+                "Páginas PDF individuales"
+            } else {
+                "PDF single pages"
+            },
+        )?;
+        self.item(
+            view,
+            cmd::PDF_DOUBLE_PAGE,
+            if language == Language::Spanish {
+                "Páginas PDF enfrentadas"
+            } else {
+                "PDF facing pages"
+            },
+        )?;
         self.item(view, cmd::RELOAD, tr(language, Text::Reload))?;
         self.toggle(
             view,
