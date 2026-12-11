@@ -72,6 +72,7 @@ impl ThemedMenu {
         auto_advance: bool,
         auto_advance_ms: u32,
         update_available: bool,
+        pdf_mode: bool,
         index: usize,
         anchor: RECT,
     ) -> Result<Self, WinError> {
@@ -99,6 +100,7 @@ impl ThemedMenu {
             auto_advance,
             auto_advance_ms,
             update_available,
+            pdf_mode,
         )?;
         let mut info = MENUINFO {
             cbSize: size_of::<MENUINFO>() as u32,
@@ -154,6 +156,7 @@ impl ThemedMenu {
         auto_advance: bool,
         auto_advance_ms: u32,
         update_available: bool,
+        pdf_mode: bool,
     ) -> Result<(), WinError> {
         let file = self.popup(self.root.0, tr(language, Text::File))?;
         self.item(file, cmd::OPEN, tr(language, Text::Open))?;
@@ -233,36 +236,40 @@ impl ThemedMenu {
         let image = self.popup(self.root.0, tr(language, Text::Image))?;
         self.item(image, cmd::ROTATE_LEFT, tr(language, Text::RotateLeft))?;
         self.item(image, cmd::ROTATE_RIGHT, tr(language, Text::RotateRight))?;
-        self.item(image, cmd::FLIP_H, tr(language, Text::FlipHorizontal))?;
-        self.item(image, cmd::FLIP_V, tr(language, Text::FlipVertical))?;
+        if !pdf_mode {
+            self.item(image, cmd::FLIP_H, tr(language, Text::FlipHorizontal))?;
+            self.item(image, cmd::FLIP_V, tr(language, Text::FlipVertical))?;
+        }
         self.item(image, cmd::INFO, tr(language, Text::Information))?;
-        self.item(
-            image,
-            cmd::PDF_BOOKMARKS,
-            if language == Language::Spanish {
-                "Mostrar marcadores del PDF"
-            } else {
-                "Show PDF bookmarks"
-            },
-        )?;
-        self.item(
-            image,
-            cmd::PDF_THUMBNAILS,
-            if language == Language::Spanish {
-                "Mostrar miniaturas del PDF"
-            } else {
-                "Show PDF thumbnails"
-            },
-        )?;
-        self.item(
-            image,
-            cmd::PDF_GOTO_PAGE,
-            if language == Language::Spanish {
-                "Ir a la página del PDF..."
-            } else {
-                "Go to PDF page..."
-            },
-        )?;
+        if pdf_mode {
+            self.item(
+                image,
+                cmd::PDF_BOOKMARKS,
+                if language == Language::Spanish {
+                    "Mostrar marcadores del PDF"
+                } else {
+                    "Show PDF bookmarks"
+                },
+            )?;
+            self.item(
+                image,
+                cmd::PDF_THUMBNAILS,
+                if language == Language::Spanish {
+                    "Mostrar miniaturas del PDF"
+                } else {
+                    "Show PDF thumbnails"
+                },
+            )?;
+            self.item(
+                image,
+                cmd::PDF_GOTO_PAGE,
+                if language == Language::Spanish {
+                    "Ir a la página del PDF..."
+                } else {
+                    "Go to PDF page..."
+                },
+            )?;
+        }
 
         let view = self.popup(self.root.0, tr(language, Text::View))?;
         self.item(view, cmd::PREVIOUS, tr(language, Text::Previous))?;

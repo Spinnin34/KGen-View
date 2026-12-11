@@ -626,99 +626,76 @@ impl AppState {
                     target.FillRoundedRectangle(&bar.as_rounded(1.0), &accent_brush);
                 }
             }
-        }
-    }
 
-    pub(super) fn draw_pdf_chrome_text(&self, hdc: windows::Win32::Graphics::Gdi::HDC) {
-        use windows::Win32::Graphics::Gdi::{
-            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-            DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
-            FF_DONTCARE, FW_MEDIUM, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor,
-            TRANSPARENT,
-        };
-        let layout = self.pdf_toolbar_layout();
-        if layout.toolbar.bottom <= layout.toolbar.top {
-            return;
-        }
-        let dark = self.settings.is_dark();
-        let font_height = -((layout.toolbar.bottom - layout.toolbar.top) * 0.38)
-            .round()
-            .max(11.0) as i32;
-        let font = unsafe {
-            CreateFontW(
-                font_height,
-                0,
-                0,
-                0,
-                FW_MEDIUM.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
-                windows::core::w!("Segoe UI"),
-            )
-        };
-        let old_font = unsafe { SelectObject(hdc, font.into()) };
-        unsafe {
-            SetBkMode(hdc, TRANSPARENT);
-        }
-        let page_text = self.pdf.as_ref().map(|view| {
-            let total = view.info.pages.len().max(1);
-            format!("{} / {}", view.current_page + 1, total)
-        });
-        for (action, rect) in layout.buttons {
-            let toggled = self.pdf.as_ref().is_some_and(|view| {
-                (action == crate::ui::pdf::Action::Thumbnails
-                    && view.sidebar == PdfSidebar::Thumbnails)
-                    || (action == crate::ui::pdf::Action::Bookmarks
-                        && view.sidebar == PdfSidebar::Outline)
-                    || (action == crate::ui::pdf::Action::Facing && view.facing)
-                    || (action == crate::ui::pdf::Action::FitWidth
-                        && view.zoom_mode == PdfZoomMode::FitWidth)
-                    || (action == crate::ui::pdf::Action::FitPage
-                        && view.zoom_mode == PdfZoomMode::FitPage)
-                    || (action == crate::ui::pdf::Action::Actual
-                        && view.zoom_mode == PdfZoomMode::Actual)
-            });
-            let text_color = if toggled {
-                if dark { 0x0089BBFF } else { 0x0015388C }
-            } else if dark {
-                0x00F4F4F4
-            } else {
-                0x00212127
-            };
-            unsafe {
-                SetTextColor(hdc, windows::Win32::Foundation::COLORREF(text_color));
+            if let Ok(dwrite) =
+                windows::Win32::Graphics::DirectWrite::DWriteCreateFactory::<
+                    windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+                >(windows::Win32::Graphics::DirectWrite::DWRITE_FACTORY_TYPE_SHARED)
+            {
+                let font_size =
+                    ((layout.toolbar.bottom - layout.toolbar.top) * 0.37).clamp(11.0, 15.0);
+                if let Ok(format) = dwrite.CreateTextFormat(
+                    windows::core::w!("Segoe UI"),
+                    None,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_FONT_STYLE_NORMAL,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_FONT_STRETCH_NORMAL,
+                    font_size,
+                    windows::core::w!(""),
+                ) {
+                    let _ = format.SetTextAlignment(
+                        windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER,
+                    );
+                    let _ = format.SetParagraphAlignment(
+                        windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    );
+                    let _ = format.SetWordWrapping(
+                        windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
+                    );
+                    let ink_color = if dark { rgb(0xF4F4F4) } else { rgb(0x212127) };
+                    let active_ink = if dark { rgb(0xFFBB89) } else { rgb(0x8C3815) };
+                    if let (Ok(ink_brush), Ok(active_ink_brush)) = (
+                        target.CreateSolidColorBrush(&ink_color, None),
+                        target.CreateSolidColorBrush(&active_ink, None),
+                    ) {
+                        let page_text = self.pdf.as_ref().map(|view| {
+                            let total = view.info.pages.len().max(1);
+                            format!("{} / {}", view.current_page + 1, total)
+                        });
+                        for (action, rect) in &layout.buttons {
+                            let toggled = self.pdf.as_ref().is_some_and(|view| {
+                                (*action == crate::ui::pdf::Action::Thumbnails
+                                    && view.sidebar == PdfSidebar::Thumbnails)
+                                    || (*action == crate::ui::pdf::Action::Bookmarks
+                                        && view.sidebar == PdfSidebar::Outline)
+                                    || (*action == crate::ui::pdf::Action::Facing && view.facing)
+                                    || (*action == crate::ui::pdf::Action::FitWidth
+                                        && view.zoom_mode == PdfZoomMode::FitWidth)
+                                    || (*action == crate::ui::pdf::Action::FitPage
+                                        && view.zoom_mode == PdfZoomMode::FitPage)
+                                    || (*action == crate::ui::pdf::Action::Actual
+                                        && view.zoom_mode == PdfZoomMode::Actual)
+                            });
+                            let label_str = if *action == crate::ui::pdf::Action::Page {
+                                page_text.as_deref().unwrap_or("1 / 1")
+                            } else if *action == crate::ui::pdf::Action::Actual {
+                                self.status_model.zoom.as_deref().unwrap_or("100 %")
+                            } else {
+                                action.label(self.lang() == Language::Spanish)
+                            };
+                            let wide_label: Vec<u16> = label_str.encode_utf16().collect();
+                            target.DrawText(
+                                &wide_label,
+                                &format,
+                                &rect.as_d2d(),
+                                if toggled { &active_ink_brush } else { &ink_brush },
+                                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                    }
+                }
             }
-            let mut label = if action == crate::ui::pdf::Action::Page {
-                wide(page_text.as_deref().unwrap_or("1 / 1"))
-            } else if action == crate::ui::pdf::Action::Actual {
-                wide(self.status_model.zoom.as_deref().unwrap_or("100 %"))
-            } else {
-                wide(action.label(self.lang() == Language::Spanish))
-            };
-            let mut bounds = RECT {
-                left: rect.left as i32,
-                top: rect.top as i32,
-                right: rect.right as i32,
-                bottom: rect.bottom as i32,
-            };
-            unsafe {
-                DrawTextW(
-                    hdc,
-                    &mut label,
-                    &mut bounds,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-            }
-        }
-        unsafe {
-            SelectObject(hdc, old_font);
-            let _ = DeleteObject(font.into());
         }
     }
 
@@ -829,6 +806,14 @@ impl AppState {
     }
 
     pub(super) fn start_pdf(&mut self, path: PathBuf, generation: u64) {
+        if !self.fullscreen && !unsafe { IsZoomed(self.hwnd).as_bool() } {
+            unsafe {
+                let _ = ShowWindow(
+                    self.hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_MAXIMIZE,
+                );
+            }
+        }
         self.document = None;
         self.fast_preview = None;
         self.fast_preview_bitmap = None;
@@ -1205,7 +1190,7 @@ impl AppState {
         if let Some(view) = self.pdf.as_mut() {
             view.scroll_remaining = (view.scroll_remaining + delta).clamp(-1600.0, 1600.0);
             unsafe {
-                SetTimer(Some(self.hwnd), TIMER_PDF_SCROLL, 16, None);
+                SetTimer(Some(self.hwnd), TIMER_PDF_SCROLL, 8, None);
             }
         }
     }

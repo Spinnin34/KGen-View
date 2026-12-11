@@ -107,9 +107,9 @@ pub struct Layout {
 impl Layout {
     pub fn from_chrome(toolbar: PxRect, scale: f32, has_update: bool) -> Self {
         let scale = scale.max(1.0);
-        let pad_x = 8.0 * scale;
-        let gap = 3.0 * scale;
-        let group_gap = 10.0 * scale;
+        let pad_x = 12.0 * scale;
+        let gap = 4.0 * scale;
+        let group_gap = 14.0 * scale;
         let btn_h = (24.0 * scale).min((toolbar.bottom - toolbar.top - 4.0 * scale).max(18.0));
         let top = toolbar.top + ((toolbar.bottom - toolbar.top - btn_h) * 0.5).max(0.0);
 

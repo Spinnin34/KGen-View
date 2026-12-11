@@ -30,6 +30,7 @@ impl AppState {
             self.auto_advance,
             self.settings.auto_advance_ms,
             self.update_available.is_some(),
+            self.pdf.is_some(),
             index,
             anchor,
         )

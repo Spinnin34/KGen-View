@@ -393,7 +393,6 @@ impl AppState {
             }
             unsafe {
                 if self.pdf.is_some() {
-                    self.draw_pdf_chrome_text(hdc);
                     self.draw_pdf_sidebar_labels(hdc, layout.image);
                 }
                 crate::ui::status::draw(hdc, &layout, &status, self.settings.is_dark());
