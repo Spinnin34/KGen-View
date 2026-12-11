@@ -89,6 +89,8 @@ Al encadenar saltos, la barra conserva el último destino y muestra «Buscando�
 
 ### PDF
 
+El lector PDF dispone de controles propios para navegar, buscar, cambiar el zoom y acceder a las herramientas del documento. Arrastra sobre el texto incorporado para seleccionarlo y pulsa `Ctrl + C` para copiarlo; sin selección se copia el texto de la página actual. Los PDF escaneados sin capa de texto no permiten seleccionar su contenido. La rueda desplaza el documento de forma gradual y permite recorrer los paneles de miniaturas e índice.
+
 El instalador y el ZIP portátil incluyen PDFium para Windows x64 junto con sus licencias y avisos de terceros. La copia portable necesita la carpeta `pdfium` junto a `KGenView.exe`. Los formularios de texto y casillas se pueden editar; los tipos de campo PDF más especializados se muestran como parte de la página, pero no se editan.
 
 Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo o dejarlo quieto queda una línea naranja con la posición del vídeo. La línea de tiempo muestra la posición con milisegundos junto al puntero. Haz clic o arrastra para buscar, o selecciona una marca para saltar a un capítulo. El lateral derecho muestra el volumen vertical de 0 a 200 %, con una marca en el 100 %. Usa la rueda en ese lateral para ajustar el volumen. Los botones **Más opciones**, **Velocidad** y **Pistas y capítulos** abren un panel del reproductor. Desde ahí puedes ajustar la velocidad, elegir el audio o los subtítulos, ir a un capítulo, avanzar un fotograma o volver al punto anterior tras un salto. Usa la rueda o las flechas para recorrer la lista y Escape para cerrarla. El ajuste automático adapta la ventana al tamaño y orientación del vídeo dentro del monitor. Las flechas, la rueda sobre el vídeo, Inicio y Fin recorren el tipo de archivo abierto.
@@ -109,7 +111,7 @@ KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**.
 |---|---|
 | Abrir archivo | `Ctrl + O` |
 | Buscar texto en el PDF | `Ctrl + F` |
-| Copiar texto de la página PDF | `Ctrl + C` |
+| Copiar selección o texto de la página PDF | `Ctrl + C` |
 | Guardar cambios PDF | `Ctrl + S` |
 | Imprimir PDF | `Ctrl + P` |
 | Página PDF anterior / siguiente | `←` / `→` o `RePág` / `AvPág` |

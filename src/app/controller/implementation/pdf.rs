@@ -1,5 +1,8 @@
 use super::*;
-use std::collections::{HashMap, VecDeque};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+};
 use windows::Win32::Graphics::Direct2D::{
     Common::{D2D_RECT_F, D2D1_COLOR_F},
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, ID2D1HwndRenderTarget,
@@ -9,6 +12,7 @@ const PDF_GUTTER: f32 = 18.0;
 const PDF_SPREAD_GAP: f32 = 14.0;
 const PDF_CACHE_LIMIT: usize = 8;
 const PDF_CACHE_BYTES: usize = 256 * 1024 * 1024;
+pub(super) const TIMER_PDF_SCROLL: usize = 11;
 
 fn rotate_page_point(x: f32, y: f32, width: f32, height: f32, rotation: u16) -> (f32, f32) {
     match rotation % 360 {
@@ -102,6 +106,38 @@ struct PdfRaster {
     memory: Option<crate::resources::Reservation>,
 }
 
+type PlacementKey = (crate::ui::layout::PxRect, u16, bool, u32, u8, usize);
+struct PlacementCache {
+    key: PlacementKey,
+    pages: Vec<(usize, D2D_RECT_F)>,
+}
+
+fn selection_text(
+    pages: &HashMap<usize, Vec<crate::pdf::PdfTextChar>>,
+    a: (usize, usize),
+    b: (usize, usize),
+) -> Option<String> {
+    let (start, end) = if a <= b { (a, b) } else { (b, a) };
+    let mut selected = String::new();
+    for page in start.0..=end.0 {
+        let chars = pages.get(&page)?;
+        let first = if page == start.0 { start.1 } else { 0 };
+        let last = if page == end.0 {
+            end.1.saturating_add(1)
+        } else {
+            chars.len()
+        };
+        if first > last || last > chars.len() {
+            return None;
+        }
+        if page != start.0 {
+            selected.push('\n');
+        }
+        selected.extend(chars[first..last].iter().map(|ch| ch.value));
+    }
+    Some(selected)
+}
+
 pub(crate) struct PdfView {
     info: crate::pdf::PdfOpenInfo,
     generation: u64,
@@ -113,6 +149,7 @@ pub(crate) struct PdfView {
     facing: bool,
     sidebar: PdfSidebar,
     outline_offset: usize,
+    thumbnail_offset: Option<usize>,
     pub(super) dirty: bool,
     pub(super) saving: bool,
     pending: HashSet<usize>,
@@ -120,6 +157,16 @@ pub(crate) struct PdfView {
     rasters: HashMap<usize, PdfRaster>,
     raster_order: VecDeque<usize>,
     search: Option<crate::pdf::PdfSearchMatch>,
+    text_pages: HashMap<usize, Vec<crate::pdf::PdfTextChar>>,
+    text_pending: HashSet<usize>,
+    text_failed: HashSet<usize>,
+    selection: Option<((usize, usize), (usize, usize))>,
+    selecting: bool,
+    toolbar_pressed: Option<crate::ui::pdf::Action>,
+    toolbar_hover: Option<crate::ui::pdf::Action>,
+    toolbar_focus: Option<crate::ui::pdf::Action>,
+    scroll_remaining: f32,
+    placement_cache: RefCell<Option<PlacementCache>>,
     error: Option<String>,
 }
 
@@ -144,6 +191,7 @@ impl PdfView {
             facing: false,
             sidebar: PdfSidebar::None,
             outline_offset: 0,
+            thumbnail_offset: None,
             dirty: false,
             saving: false,
             pending: HashSet::new(),
@@ -151,6 +199,16 @@ impl PdfView {
             rasters: HashMap::new(),
             raster_order: VecDeque::new(),
             search: None,
+            text_pages: HashMap::new(),
+            text_pending: HashSet::new(),
+            text_failed: HashSet::new(),
+            selection: None,
+            selecting: false,
+            toolbar_pressed: None,
+            toolbar_hover: None,
+            toolbar_focus: None,
+            scroll_remaining: 0.0,
+            placement_cache: RefCell::new(None),
             error: None,
         }
     }
@@ -181,7 +239,9 @@ impl PdfView {
         }
         let item_height = 136.0;
         let visible = ((rail.bottom - rail.top) / item_height).floor().max(1.0) as usize;
-        let start = self.current_page.saturating_sub(visible / 2);
+        let start = self
+            .thumbnail_offset
+            .unwrap_or_else(|| self.current_page.saturating_sub(visible / 2));
         let start = start.min(self.info.pages.len().saturating_sub(visible));
         (start..(start + visible).min(self.info.pages.len()))
             .enumerate()
@@ -246,6 +306,41 @@ impl PdfView {
         if !self.ready() {
             return Vec::new();
         }
+        let mode = match self.zoom_mode {
+            PdfZoomMode::FitPage => 0,
+            PdfZoomMode::FitWidth => 1,
+            PdfZoomMode::Actual => 2,
+            PdfZoomMode::Custom => 3,
+        };
+        let key = (
+            area,
+            self.rotation,
+            self.facing,
+            self.zoom.to_bits(),
+            mode,
+            self.info.pages.len(),
+        );
+        if let Some(cache) = self
+            .placement_cache
+            .borrow()
+            .as_ref()
+            .filter(|cache| cache.key == key)
+        {
+            return cache
+                .pages
+                .iter()
+                .map(|(page, rect)| {
+                    (
+                        *page,
+                        D2D_RECT_F {
+                            top: rect.top - self.scroll_y,
+                            bottom: rect.bottom - self.scroll_y,
+                            ..*rect
+                        },
+                    )
+                })
+                .collect();
+        }
         let columns = if self.facing { 2 } else { 1 };
         let max_width = self
             .info
@@ -270,7 +365,7 @@ impl PdfView {
         }
         .clamp(0.02, 8.0);
         let row_count = self.info.pages.len().div_ceil(columns);
-        let mut y = area.top - self.scroll_y;
+        let mut y = area.top;
         let mut placements = Vec::with_capacity(self.info.pages.len());
         for row in 0..row_count {
             let first = row * columns;
@@ -307,6 +402,14 @@ impl PdfView {
                 x += page_width + gap * scale;
             }
             y += row_height + PDF_GUTTER;
+        }
+        self.placement_cache.replace(Some(PlacementCache {
+            key,
+            pages: placements.clone(),
+        }));
+        for (_, rect) in &mut placements {
+            rect.top -= self.scroll_y;
+            rect.bottom -= self.scroll_y;
         }
         placements
     }
@@ -403,6 +506,7 @@ impl PdfView {
             return;
         }
         self.current_page = page.min(self.info.pages.len() - 1);
+        self.scroll_remaining = 0.0;
         if let Some(top) = self.page_top(self.current_page, area) {
             self.scroll_y = (self.scroll_y + top - area.top).max(0.0);
         }
@@ -410,6 +514,222 @@ impl PdfView {
 }
 
 impl AppState {
+    fn pdf_toolbar_layout(&self) -> crate::ui::pdf::Layout {
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        let scale =
+            unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0;
+        crate::ui::pdf::Layout::new(client, scale)
+    }
+
+    pub(super) fn draw_pdf_chrome(&self, target: &ID2D1HwndRenderTarget) {
+        use crate::ui::theme::rgb;
+        let layout = self.pdf_toolbar_layout();
+        let Ok(background) = (unsafe { target.CreateSolidColorBrush(&rgb(0x101012), None) }) else {
+            return;
+        };
+        let Ok(button) = (unsafe { target.CreateSolidColorBrush(&rgb(0x242428), None) }) else {
+            return;
+        };
+        let Ok(highlight) = (unsafe { target.CreateSolidColorBrush(&rgb(0x45454d), None) }) else {
+            return;
+        };
+        unsafe {
+            target.FillRectangle(
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: layout.content.right,
+                    bottom: layout.content.top,
+                },
+                &background,
+            );
+            target.FillRectangle(
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: layout.content.bottom,
+                    right: layout.content.right,
+                    bottom: layout.content.bottom + 100.0,
+                },
+                &background,
+            );
+            for (action, rect) in &layout.buttons {
+                let active = self.pdf.as_ref().is_some_and(|view| {
+                    view.toolbar_hover == Some(*action)
+                        || view.toolbar_focus == Some(*action)
+                        || view.toolbar_pressed == Some(*action)
+                        || (*action == crate::ui::pdf::Action::Thumbnails
+                            && view.sidebar == PdfSidebar::Thumbnails)
+                        || (*action == crate::ui::pdf::Action::Bookmarks
+                            && view.sidebar == PdfSidebar::Outline)
+                        || (*action == crate::ui::pdf::Action::Facing && view.facing)
+                });
+                target.FillRoundedRectangle(
+                    &rect.as_rounded(5.0),
+                    if active { &highlight } else { &button },
+                );
+            }
+        }
+    }
+
+    pub(super) fn draw_pdf_chrome_text(&self, hdc: windows::Win32::Graphics::Gdi::HDC) {
+        use windows::Win32::Graphics::Gdi::{
+            DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DrawTextW,
+            GetStockObject, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+        };
+        let layout = self.pdf_toolbar_layout();
+        let old_font = unsafe { SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT)) };
+        unsafe {
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0x00f4f4f4));
+        }
+        for (action, rect) in layout.buttons {
+            let mut label = wide(action.label(self.lang() == Language::Spanish));
+            let mut bounds = RECT {
+                left: rect.left as i32,
+                top: rect.top as i32,
+                right: rect.right as i32,
+                bottom: rect.bottom as i32,
+            };
+            unsafe {
+                DrawTextW(
+                    hdc,
+                    &mut label,
+                    &mut bounds,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
+        }
+        let mut status = wide(&format!(
+            "{}     {}     {}",
+            self.status_model.position.as_deref().unwrap_or("PDF"),
+            self.status_model.zoom.as_deref().unwrap_or(""),
+            self.status_model.message.as_deref().unwrap_or("")
+        ));
+        let mut bounds = RECT {
+            left: 8,
+            top: layout.content.bottom as i32,
+            right: layout.content.right as i32 - 8,
+            bottom: layout.content.bottom as i32 + 28,
+        };
+        unsafe {
+            DrawTextW(
+                hdc,
+                &mut status,
+                &mut bounds,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(hdc, old_font);
+        }
+    }
+
+    pub(super) fn pdf_toolbar_press(&mut self, point: POINT) -> bool {
+        let hit = self.pdf_toolbar_layout().hit(point);
+        if let Some(view) = self.pdf.as_mut() {
+            view.toolbar_pressed = hit;
+        }
+        hit.is_some()
+    }
+
+    pub(super) fn pdf_toolbar_hover(&mut self, point: POINT) {
+        let hit = self.pdf_toolbar_layout().hit(point);
+        if let Some(view) = self.pdf.as_mut()
+            && view.toolbar_hover != hit
+        {
+            view.toolbar_hover = hit;
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
+    pub(super) fn pdf_toolbar_focus(&mut self, reverse: bool) {
+        let layout = self.pdf_toolbar_layout();
+        if let Some(view) = self.pdf.as_mut() {
+            let current = view
+                .toolbar_focus
+                .and_then(|action| layout.buttons.iter().position(|(item, _)| *item == action));
+            let count = layout.buttons.len();
+            let next = match (current, reverse) {
+                (Some(index), true) => (index + count - 1) % count,
+                (Some(index), false) => (index + 1) % count,
+                (None, true) => count - 1,
+                (None, false) => 0,
+            };
+            view.toolbar_focus = Some(layout.buttons[next].0);
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
+    pub(super) fn pdf_toolbar_activate_focus(&mut self) -> bool {
+        let Some(action) = self.pdf.as_ref().and_then(|view| view.toolbar_focus) else {
+            return false;
+        };
+        let layout = self.pdf_toolbar_layout();
+        let Some((_, rect)) = layout.buttons.iter().find(|(item, _)| *item == action) else {
+            return false;
+        };
+        let point = POINT {
+            x: ((rect.left + rect.right) / 2.0) as i32,
+            y: ((rect.top + rect.bottom) / 2.0) as i32,
+        };
+        self.pdf_toolbar_press(point);
+        self.pdf_toolbar_release(point)
+    }
+
+    pub(super) fn pdf_toolbar_release(&mut self, point: POINT) -> bool {
+        let hit = self.pdf_toolbar_layout().hit(point);
+        let Some(pressed) = self
+            .pdf
+            .as_mut()
+            .and_then(|view| view.toolbar_pressed.take())
+        else {
+            return false;
+        };
+        if hit != Some(pressed) {
+            return true;
+        }
+        use crate::ui::pdf::Action;
+        match pressed {
+            Action::Open => self.open_dialog(),
+            Action::Thumbnails => self.pdf_toggle_thumbnails(),
+            Action::Bookmarks => self.pdf_bookmarks(),
+            Action::Search => self.pdf_search(),
+            Action::Previous => self.pdf_navigate_page(-1),
+            Action::Page => self.pdf_go_to_dialog(),
+            Action::Next => self.pdf_navigate_page(1),
+            Action::ZoomOut => self.pdf_zoom(1.0 / 1.15),
+            Action::ZoomIn => self.pdf_zoom(1.15),
+            Action::FitWidth => self.pdf_set_zoom_mode(PdfZoomMode::FitWidth),
+            Action::FitPage => self.pdf_set_zoom_mode(PdfZoomMode::FitPage),
+            Action::Facing => {
+                let facing = self.pdf.as_ref().is_some_and(|view| !view.facing);
+                self.pdf_set_facing(facing);
+            }
+            Action::Rotate => self.pdf_rotate(90),
+            Action::Save => self.pdf_save(),
+            Action::SaveAs => {
+                self.pdf_save_as();
+            }
+            Action::EditForm => self.pdf_edit_form(),
+            Action::Print => self.pdf_print(),
+            Action::Info => self.pdf_info(),
+            Action::Fullscreen => self.toggle_fullscreen(),
+            Action::Update => {
+                if self.update_available.is_some() {
+                    self.begin_update_install();
+                } else {
+                    self.begin_update_check(true);
+                }
+            }
+        }
+        true
+    }
+
     pub(super) fn start_pdf(&mut self, path: PathBuf, generation: u64) {
         self.document = None;
         self.fast_preview = None;
@@ -529,6 +849,52 @@ impl AppState {
                     })),
                     Err(error) => self.show_error(&error),
                 },
+                crate::pdf::PdfResult::TextGeometry {
+                    generation,
+                    page,
+                    result,
+                } if generation == self.generation => {
+                    if let Some(view) = self.pdf.as_mut() {
+                        view.text_pending.remove(&page);
+                        match result {
+                            Ok(chars) => {
+                                if view.text_pages.len() >= PDF_CACHE_LIMIT
+                                    && !view.text_pages.contains_key(&page)
+                                {
+                                    let protected =
+                                        view.selection.map(|(a, b)| (a.0.min(b.0), a.0.max(b.0)));
+                                    let evict = view
+                                        .text_pages
+                                        .keys()
+                                        .copied()
+                                        .filter(|candidate| {
+                                            protected.is_none_or(|(first, last)| {
+                                                !(*candidate >= first && *candidate <= last)
+                                            })
+                                        })
+                                        .max_by_key(|candidate| {
+                                            candidate.abs_diff(view.current_page)
+                                        });
+                                    if let Some(evict) = evict {
+                                        view.text_pages.remove(&evict);
+                                    }
+                                }
+                                if view.text_pages.len() < PDF_CACHE_LIMIT
+                                    || view.text_pages.contains_key(&page)
+                                {
+                                    view.text_pages.insert(page, chars);
+                                }
+                            }
+                            Err(error) => {
+                                view.text_failed.insert(page);
+                                view.error = Some(error);
+                            }
+                        }
+                    }
+                    unsafe {
+                        let _ = InvalidateRect(Some(self.hwnd), None, false);
+                    }
+                }
                 crate::pdf::PdfResult::Search {
                     generation,
                     query,
@@ -703,33 +1069,97 @@ impl AppState {
     pub(super) fn pdf_scroll_at(&mut self, point: POINT, delta: f32) {
         let area = self.chrome_layout().image;
         if let Some(view) = self.pdf.as_mut()
-            && view.sidebar == PdfSidebar::Outline
             && let Some(rail) = view.sidebar_area(area)
             && point.x as f32 >= rail.left
             && point.x as f32 <= rail.right
             && point.y as f32 >= rail.top
             && point.y as f32 <= rail.bottom
         {
-            let visible = ((rail.bottom - rail.top) / 34.0).floor().max(1.0) as usize;
-            let max_offset = view.info.bookmarks.len().saturating_sub(visible);
-            if delta < 0.0 {
-                view.outline_offset = (view.outline_offset + 3).min(max_offset);
-            } else {
-                view.outline_offset = view.outline_offset.saturating_sub(3);
+            match view.sidebar {
+                PdfSidebar::Outline => {
+                    let visible = ((rail.bottom - rail.top) / 34.0).floor().max(1.0) as usize;
+                    let max_offset = view.info.bookmarks.len().saturating_sub(visible);
+                    if delta > 0.0 {
+                        view.outline_offset = (view.outline_offset + 3).min(max_offset);
+                    } else {
+                        view.outline_offset = view.outline_offset.saturating_sub(3);
+                    }
+                }
+                PdfSidebar::Thumbnails => {
+                    let visible = ((rail.bottom - rail.top) / 136.0).floor().max(1.0) as usize;
+                    let max_offset = view.info.pages.len().saturating_sub(visible);
+                    let offset = view
+                        .thumbnail_offset
+                        .unwrap_or_else(|| view.current_page.saturating_sub(visible / 2));
+                    view.thumbnail_offset = Some(if delta > 0.0 {
+                        (offset + 2).min(max_offset)
+                    } else {
+                        offset.saturating_sub(2)
+                    });
+                }
+                PdfSidebar::None => {}
             }
             unsafe {
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
             return;
         }
-        self.pdf_scroll(delta);
+        if let Some(view) = self.pdf.as_mut() {
+            view.scroll_remaining = (view.scroll_remaining + delta).clamp(-1600.0, 1600.0);
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_PDF_SCROLL, 16, None);
+            }
+        }
+    }
+
+    pub(super) fn pdf_scroll_tick(&mut self) {
+        let Some(view) = self.pdf.as_mut() else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_PDF_SCROLL);
+            }
+            return;
+        };
+        let remaining = view.scroll_remaining;
+        let step = if remaining.abs() < 0.5 {
+            remaining
+        } else {
+            remaining * 0.28
+        };
+        view.scroll_remaining -= step;
+        if view.scroll_remaining.abs() < 0.5 {
+            view.scroll_remaining = 0.0;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_PDF_SCROLL);
+            }
+        }
+        self.pdf_scroll(step);
     }
 
     pub(super) fn pdf_zoom(&mut self, factor: f32) {
         let area = self.chrome_layout().image;
         if let Some(view) = self.pdf.as_mut() {
-            view.zoom = (view.current_scale(view.canvas_area(area)) * factor).clamp(0.02, 8.0);
+            let canvas = view.canvas_area(area);
+            let middle = (canvas.top + canvas.bottom) / 2.0;
+            let old = view
+                .placements(canvas)
+                .into_iter()
+                .find(|(page, _)| *page == view.current_page)
+                .map(|(_, rect)| {
+                    ((middle - rect.top) / (rect.bottom - rect.top).max(1.0)).clamp(0.0, 1.0)
+                });
+            view.zoom = (view.current_scale(canvas) * factor).clamp(0.02, 8.0);
             view.zoom_mode = PdfZoomMode::Custom;
+            if let Some(fraction) = old
+                && let Some((_, rect)) = view
+                    .placements(canvas)
+                    .into_iter()
+                    .find(|(page, _)| *page == view.current_page)
+            {
+                view.scroll_y = (view.scroll_y + rect.top + fraction * (rect.bottom - rect.top)
+                    - middle)
+                    .max(0.0);
+            }
+            view.scroll_remaining = 0.0;
             unsafe {
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
@@ -830,11 +1260,13 @@ impl AppState {
     }
 
     pub(super) fn pdf_set_facing(&mut self, facing: bool) {
+        let area = self.chrome_layout().image;
         if let Some(view) = self.pdf.as_mut() {
             if view.facing != facing {
+                let page = view.current_page;
                 view.facing = facing;
                 view.scroll_y = 0.0;
-                view.current_page = 0;
+                view.go_to_page(page, view.canvas_area(area));
                 view.device_lost();
                 view.pending.clear();
                 view.failed.clear();
@@ -940,8 +1372,143 @@ impl AppState {
 
     pub(super) fn pdf_copy_text(&mut self) {
         if let Some(view) = self.pdf.as_ref().filter(|view| view.ready()) {
+            if let Some((a, b)) = view.selection {
+                if let Some(selected) =
+                    selection_text(&view.text_pages, a, b).filter(|text| !text.is_empty())
+                {
+                    copy_text(self.hwnd, &selected);
+                }
+                return;
+            }
             self.pdf_service.text(view.generation, view.current_page);
         }
+    }
+
+    fn pdf_text_hit(&self, point: POINT) -> Option<(usize, usize)> {
+        let view = self.pdf.as_ref()?;
+        let area = view.canvas_area(self.chrome_layout().image);
+        let (page, rect) = view.placements(area).into_iter().find(|(_, rect)| {
+            (point.x as f32) >= rect.left
+                && (point.x as f32) <= rect.right
+                && (point.y as f32) >= rect.top
+                && (point.y as f32) <= rect.bottom
+        })?;
+        let size = view.page_size(page)?;
+        let scale = (rect.right - rect.left) / size.0;
+        let original = view.info.pages.get(page)?;
+        let (x, y) = unrotate_page_point(
+            (point.x as f32 - rect.left) / scale,
+            size.1 - (point.y as f32 - rect.top) / scale,
+            original.width,
+            original.height,
+            view.rotation,
+        );
+        let (index, distance) = view
+            .text_pages
+            .get(&page)?
+            .iter()
+            .enumerate()
+            .filter_map(|(index, ch)| {
+                let (left, bottom, right, top) = ch.bounds?;
+                let dx = (left - x).max(0.0).max(x - right);
+                let dy = (bottom - y).max(0.0).max(y - top);
+                Some((index, dx * dx + dy * dy))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (distance <= 144.0).then_some((page, index))
+    }
+
+    pub(super) fn pdf_selection_begin(&mut self, point: POINT) -> bool {
+        let hit = self.pdf_text_hit(point);
+        if let Some(view) = self.pdf.as_mut() {
+            view.selection = hit.map(|hit| (hit, hit));
+            view.selecting = hit.is_some();
+        }
+        hit.is_some()
+    }
+
+    pub(super) fn pdf_selection_move(&mut self, point: POINT) -> bool {
+        if !self.pdf.as_ref().is_some_and(|view| view.selecting) {
+            return false;
+        }
+        let hit = self.pdf_text_hit(point);
+        let Some(view) = self.pdf.as_mut().filter(|view| view.selecting) else {
+            return false;
+        };
+        if let (Some(hit), Some((start, _))) = (hit, view.selection) {
+            let first = start.0.min(hit.0);
+            let last = start.0.max(hit.0);
+            if (first..=last).all(|page| view.text_pages.contains_key(&page)) {
+                view.selection = Some((start, hit));
+            }
+        }
+        true
+    }
+
+    pub(super) fn pdf_selection_end(&mut self, point: POINT) -> bool {
+        if !self.pdf_selection_move(point) {
+            return false;
+        }
+        let single = if let Some(view) = self.pdf.as_mut() {
+            view.selecting = false;
+            if view.selection.is_some_and(|(a, b)| a == b) {
+                view.selection = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if single {
+            self.pdf_click(point);
+        }
+        true
+    }
+
+    pub(super) fn pdf_selection_cancel(&mut self) {
+        if let Some(view) = self.pdf.as_mut() {
+            view.selecting = false;
+            view.toolbar_pressed = None;
+        }
+    }
+
+    pub(super) fn pdf_selection_extend(&mut self, forward: bool) -> bool {
+        let Some(view) = self.pdf.as_mut() else {
+            return false;
+        };
+        let Some((start, end)) = view.selection else {
+            return false;
+        };
+        let next = if forward {
+            let Some(chars) = view.text_pages.get(&end.0) else {
+                return false;
+            };
+            if end.1 + 1 < chars.len() {
+                Some((end.0, end.1 + 1))
+            } else {
+                view.text_pages
+                    .get(&(end.0 + 1))
+                    .filter(|chars| !chars.is_empty())
+                    .map(|_| (end.0 + 1, 0))
+            }
+        } else if end.1 > 0 {
+            Some((end.0, end.1 - 1))
+        } else {
+            end.0.checked_sub(1).and_then(|page| {
+                view.text_pages
+                    .get(&page)
+                    .and_then(|chars| chars.len().checked_sub(1))
+                    .map(|last| (page, last))
+            })
+        };
+        if let Some(next) = next {
+            view.selection = Some((start, next));
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+        true
     }
 
     pub(super) fn pdf_click(&mut self, point: POINT) -> bool {
@@ -1348,6 +1915,14 @@ impl AppState {
                     .render(view.generation, *page, width, view.rotation);
             }
         }
+        for (page, _) in &visible {
+            if !view.text_pages.contains_key(page)
+                && !view.text_failed.contains(page)
+                && view.text_pending.insert(*page)
+            {
+                self.pdf_service.text_geometry(view.generation, *page);
+            }
+        }
         let thumbnails = rail
             .map(|rail| view.thumbnail_items(rail))
             .unwrap_or_default();
@@ -1389,6 +1964,11 @@ impl AppState {
             return false;
         };
         let Ok(search_brush) = (unsafe { target.CreateSolidColorBrush(&accent, None) }) else {
+            return false;
+        };
+        let selection_color = D2D1_COLOR_F { a: 0.35, ..accent };
+        let Ok(selection_brush) = (unsafe { target.CreateSolidColorBrush(&selection_color, None) })
+        else {
             return false;
         };
         let rail_color = if dark {
@@ -1502,6 +2082,39 @@ impl AppState {
                     }
                 }
             }
+            if let (Some((a, b)), Some(chars)) = (view.selection, view.text_pages.get(&page)) {
+                let (start, end) = if a <= b { (a, b) } else { (b, a) };
+                if (start.0..=end.0).contains(&page) {
+                    let first = if page == start.0 { start.1 } else { 0 };
+                    let last = if page == end.0 {
+                        end.1 + 1
+                    } else {
+                        chars.len()
+                    };
+                    let original = &view.info.pages[page];
+                    let size = view.page_size(page).unwrap_or((1.0, 1.0));
+                    let scale = (rect.right - rect.left) / size.0;
+                    for ch in &chars[first.min(chars.len())..last.min(chars.len())] {
+                        if let Some(bounds) = ch.bounds {
+                            let (left, bottom, right, top) = rotate_page_bounds(
+                                bounds,
+                                original.width,
+                                original.height,
+                                view.rotation,
+                            );
+                            let highlight = D2D_RECT_F {
+                                left: rect.left + left * scale,
+                                top: rect.top + (size.1 - top) * scale,
+                                right: rect.left + right * scale,
+                                bottom: rect.top + (size.1 - bottom) * scale,
+                            };
+                            unsafe {
+                                target.FillRectangle(&highlight, &selection_brush);
+                            }
+                        }
+                    }
+                }
+            }
         }
         !view.rasters.is_empty()
     }
@@ -1609,6 +2222,75 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual PDF layout benchmark"]
+    fn benchmark_pdf_layout() {
+        let mut view = sample_view();
+        view.info.pages = vec![
+            crate::pdf::PageSize {
+                width: 612.0,
+                height: 792.0
+            };
+            5000
+        ];
+        let area = crate::ui::layout::PxRect::new(0.0, 0.0, 1280.0, 720.0);
+        let measure = |cached: bool| {
+            let started = std::time::Instant::now();
+            for _ in 0..200 {
+                if !cached {
+                    view.placement_cache.replace(None);
+                }
+                std::hint::black_box(view.placements(area));
+            }
+            started.elapsed()
+        };
+        let before = measure(false);
+        let after = measure(true);
+        println!(
+            "pdf_layout_5000_pages iterations=200 uncached_ms={:.2} cached_ms={:.2}",
+            before.as_secs_f64() * 1000.0,
+            after.as_secs_f64() * 1000.0
+        );
+    }
+
+    #[test]
+    fn selection_preserves_unicode_order_across_pages_and_drag_direction() {
+        let chars = |text: &str| {
+            text.chars()
+                .map(|value| crate::pdf::PdfTextChar {
+                    value,
+                    bounds: None,
+                })
+                .collect()
+        };
+        let pages = HashMap::from([(0, chars("hola")), (1, chars("año"))]);
+        assert_eq!(
+            selection_text(&pages, (0, 1), (1, 1)).as_deref(),
+            Some("ola\nañ")
+        );
+        assert_eq!(
+            selection_text(&pages, (1, 1), (0, 1)).as_deref(),
+            Some("ola\nañ")
+        );
+        assert_eq!(selection_text(&pages, (0, 1), (2, 0)), None);
+    }
+
+    #[test]
+    fn cached_placements_follow_scroll_and_invalidate_on_rotation() {
+        let mut view = sample_view();
+        let area = crate::ui::layout::PxRect::new(0.0, 0.0, 800.0, 600.0);
+        let first = view.placements(area);
+        view.scroll_y = 40.0;
+        let scrolled = view.placements(area);
+        assert!((first[0].1.top - scrolled[0].1.top - 40.0).abs() < 0.01);
+        view.rotation = 90;
+        let rotated = view.placements(area);
+        assert_ne!(
+            scrolled[0].1.right - scrolled[0].1.left,
+            rotated[0].1.right - rotated[0].1.left
+        );
+    }
 
     fn sample_view() -> PdfView {
         let mut view = PdfView::loading(PathBuf::from("sample.pdf"), 1);

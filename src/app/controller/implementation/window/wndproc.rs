@@ -1,3 +1,4 @@
+use super::super::pdf::TIMER_PDF_SCROLL;
 use super::super::video::TIMER_VIDEO_PANEL;
 use super::*;
 use crate::platform::playback::{WM_PLAYBACK, WM_PLAYBACK_CLOSED};
@@ -239,6 +240,9 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_KEYDOWN => {
             if wparam.0 == VK_F10.0 as usize {
+                if state.pdf_is_active() {
+                    return LRESULT(0);
+                }
                 if lparam.0 & (1 << 30) == 0 {
                     post_menu(hwnd, KEYBOARD_MENU);
                 }
@@ -263,7 +267,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     unsafe {
                         let _ = ScreenToClient(hwnd, &mut point);
                     }
-                    state.pdf_scroll_at(point, if delta > 0 { -420.0 } else { 420.0 });
+                    state.pdf_scroll_at(point, -(delta as f32) * 1.15);
                 }
                 return LRESULT(0);
             }
@@ -291,7 +295,13 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             let layout = state.chrome_layout();
-            if state.chrome.menu.press(&layout, point).is_some()
+            if (state.pdf_is_active() && state.pdf_toolbar_press(point))
+                || state.pdf_selection_begin(point)
+            {
+                unsafe {
+                    SetCapture(hwnd);
+                }
+            } else if state.chrome.menu.press(&layout, point).is_some()
                 || state.chrome.toolbar.press(&layout, point).is_some()
             {
                 unsafe {
@@ -315,6 +325,15 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             let point = point_from_lparam(lparam);
+            if state.pdf_is_active() {
+                state.pdf_toolbar_hover(point);
+            }
+            if state.pdf_selection_move(point) {
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
             let layout = state.chrome_layout();
             let was_hovered =
                 state.chrome.menu.hovered.is_some() || state.chrome.toolbar.hovered.is_some();
@@ -359,6 +378,24 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             let point = point_from_lparam(lparam);
+            if state.pdf_is_active() && state.pdf_toolbar_release(point) {
+                unsafe {
+                    if GetCapture() == hwnd {
+                        let _ = ReleaseCapture();
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
+            if state.pdf_selection_end(point) {
+                unsafe {
+                    if GetCapture() == hwnd {
+                        let _ = ReleaseCapture();
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
             let layout = state.chrome_layout();
             let menu_interaction = state.chrome.menu.pressed.is_some();
             let toolbar_interaction = state.chrome.toolbar.pressed.is_some();
@@ -397,6 +434,7 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
+            state.pdf_selection_cancel();
             let menu = state.chrome.menu.pressed.take();
             let toolbar = state.chrome.toolbar.pressed.take();
             let selection = state.selection_start.take();
@@ -613,6 +651,8 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             if wparam.0 == TIMER_ANIMATION {
                 state.change_frame(1);
+            } else if wparam.0 == TIMER_PDF_SCROLL {
+                state.pdf_scroll_tick();
             } else if wparam.0 == TIMER_VIDEO_PANEL {
                 state.video_tick();
             } else if wparam.0 == TIMER_VIDEO_PREFERENCES {
@@ -834,6 +874,19 @@ fn handle_key(state: &mut AppState, key: u32) {
     let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
     if state.pdf_is_active() {
+        if shift
+            && !ctrl
+            && (key == VK_LEFT.0 as u32 || key == VK_RIGHT.0 as u32)
+            && state.pdf_selection_extend(key == VK_RIGHT.0 as u32)
+        {
+            return;
+        }
+        if !ctrl && key == VK_TAB.0 as u32 {
+            return state.pdf_toolbar_focus(shift);
+        }
+        if !ctrl && key == VK_RETURN.0 as u32 && state.pdf_toolbar_activate_focus() {
+            return;
+        }
         if ctrl {
             match key {
                 0x46 => return state.pdf_search(),

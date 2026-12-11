@@ -77,6 +77,12 @@ pub(crate) struct PdfLink {
 pub(crate) type PdfBounds = (f32, f32, f32, f32);
 
 #[derive(Clone, Debug)]
+pub(crate) struct PdfTextChar {
+    pub value: char,
+    pub bounds: Option<PdfBounds>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct PdfSearchMatch {
     pub page: usize,
     pub bounds: Vec<PdfBounds>,
@@ -123,6 +129,11 @@ pub(crate) enum PdfResult {
         page: usize,
         result: Result<String, String>,
     },
+    TextGeometry {
+        generation: u64,
+        page: usize,
+        result: Result<Vec<PdfTextChar>, String>,
+    },
     Search {
         generation: u64,
         query: String,
@@ -156,6 +167,10 @@ enum PdfCommand {
         rotation: u16,
     },
     Text {
+        generation: u64,
+        page: usize,
+    },
+    TextGeometry {
         generation: u64,
         page: usize,
     },
@@ -321,6 +336,26 @@ impl PdfService {
                                 );
                             }
                         }
+                        PdfCommand::TextGeometry { generation, page } => {
+                            if latest_generation.load(Ordering::Acquire) != generation {
+                                continue;
+                            }
+                            let result = document
+                                .as_ref()
+                                .ok_or_else(|| "No hay un PDF abierto.".to_owned())
+                                .and_then(|document| page_text_geometry(document, page));
+                            if latest_generation.load(Ordering::Acquire) == generation {
+                                publish_result(
+                                    hwnd,
+                                    &results,
+                                    PdfResult::TextGeometry {
+                                        generation,
+                                        page,
+                                        result,
+                                    },
+                                );
+                            }
+                        }
                         PdfCommand::Text { generation, page } => {
                             if latest_generation.load(Ordering::Acquire) != generation {
                                 continue;
@@ -472,6 +507,10 @@ impl PdfService {
 
     pub fn text(&self, generation: u64, page: usize) {
         self.send(PdfCommand::Text { generation, page });
+    }
+
+    pub fn text_geometry(&self, generation: u64, page: usize) {
+        self.send(PdfCommand::TextGeometry { generation, page });
     }
 
     pub fn search(&self, generation: u64, query: String, start_page: usize) {
@@ -846,6 +885,39 @@ fn page_text(document: &PdfDocument<'_>, page_index: usize) -> Result<String, St
         .map_err(|error| error.to_string())?;
     let text = page.text().map_err(|error| error.to_string())?;
     Ok(limit_string(text.all(), MAX_TEXT_BYTES))
+}
+
+fn page_text_geometry(
+    document: &PdfDocument<'_>,
+    page_index: usize,
+) -> Result<Vec<PdfTextChar>, String> {
+    let index = PdfPageIndex::try_from(page_index).map_err(|error| error.to_string())?;
+    let page = document
+        .pages()
+        .get(index)
+        .map_err(|error| error.to_string())?;
+    let text = page.text().map_err(|error| error.to_string())?;
+    let chars = text.chars();
+    if chars.len() > MAX_TEXT_BYTES / std::mem::size_of::<PdfTextChar>() {
+        return Err("El texto de la página supera el límite de memoria.".into());
+    }
+    Ok(chars
+        .iter()
+        .map(|ch| {
+            let bounds = ch.loose_bounds().ok().map(|rect| {
+                (
+                    rect.left().value,
+                    rect.bottom().value,
+                    rect.right().value,
+                    rect.top().value,
+                )
+            });
+            PdfTextChar {
+                value: ch.unicode_char().unwrap_or('\u{fffd}'),
+                bounds,
+            }
+        })
+        .collect())
 }
 
 fn search_document(

@@ -22,12 +22,16 @@ impl AppState {
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rect);
         }
-        ChromeLayout::calculate(
+        let mut layout = ChromeLayout::calculate(
             self.hwnd,
             rect,
-            self.fullscreen || self.video().is_some(),
+            self.fullscreen || self.video().is_some() || self.pdf.is_some(),
             self.update_available.is_some(),
-        )
+        );
+        if self.pdf.is_some() {
+            layout.image = crate::ui::pdf::Layout::new(rect, layout.scale).content;
+        }
+        layout
     }
 
     pub(super) fn keeps_window_size(&self) -> bool {
@@ -249,6 +253,7 @@ impl AppState {
         let mut document_drawn = false;
         if self.pdf.is_some() {
             document_drawn = self.draw_pdf(&target, layout.image);
+            self.draw_pdf_chrome(&target);
         } else if self.fast_preview.is_some() {
             if let (Some(preview), Some(bitmap)) = (
                 self.fast_preview.as_ref(),
@@ -319,15 +324,17 @@ impl AppState {
             ZoomMode::Actual => Some(cmd::ACTUAL),
             ZoomMode::Custom => None,
         };
-        unsafe {
-            self.chrome.draw(
-                &target,
-                &layout,
-                palette,
-                active_command,
-                self.lang(),
-                self.settings.is_dark(),
-            );
+        if self.pdf.is_none() {
+            unsafe {
+                self.chrome.draw(
+                    &target,
+                    &layout,
+                    palette,
+                    active_command,
+                    self.lang(),
+                    self.settings.is_dark(),
+                );
+            }
         }
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
             let rect = D2D_RECT_F {
@@ -379,9 +386,11 @@ impl AppState {
                 crate::diagnostics::elapsed(stage, started.elapsed());
             }
             unsafe {
-                crate::ui::status::draw(hdc, &layout, &status, self.settings.is_dark());
                 if self.pdf.is_some() {
+                    self.draw_pdf_chrome_text(hdc);
                     self.draw_pdf_sidebar_labels(hdc, layout.image);
+                } else {
+                    crate::ui::status::draw(hdc, &layout, &status, self.settings.is_dark());
                 }
             }
         }
