@@ -547,13 +547,16 @@ impl AppState {
         let Ok(hover_brush) = (unsafe { target.CreateSolidColorBrush(&hover_color, None) }) else {
             return;
         };
-        let Ok(active_brush) = (unsafe { target.CreateSolidColorBrush(&active_color, None) }) else {
+        let Ok(active_brush) = (unsafe { target.CreateSolidColorBrush(&active_color, None) })
+        else {
             return;
         };
-        let Ok(border_brush) = (unsafe { target.CreateSolidColorBrush(&border_color, None) }) else {
+        let Ok(border_brush) = (unsafe { target.CreateSolidColorBrush(&border_color, None) })
+        else {
             return;
         };
-        let Ok(accent_brush) = (unsafe { target.CreateSolidColorBrush(&accent_color, None) }) else {
+        let Ok(accent_brush) = (unsafe { target.CreateSolidColorBrush(&accent_color, None) })
+        else {
             return;
         };
 
@@ -606,7 +609,11 @@ impl AppState {
                 } else {
                     &button
                 };
-                let stroke = if toggled { &accent_brush } else { &border_brush };
+                let stroke = if toggled {
+                    &accent_brush
+                } else {
+                    &border_brush
+                };
                 let rounded = rect.as_rounded(5.0);
                 target.FillRoundedRectangle(&rounded, fill);
                 target.DrawRoundedRectangle(&rounded, stroke, 1.0, None);
@@ -625,17 +632,19 @@ impl AppState {
 
     pub(super) fn draw_pdf_chrome_text(&self, hdc: windows::Win32::Graphics::Gdi::HDC) {
         use windows::Win32::Graphics::Gdi::{
-            CLEARTYPE_QUALITY, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
-            DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FF_DONTCARE,
-            FW_MEDIUM, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, SelectObject, SetBkMode,
-            SetTextColor, TRANSPARENT,
+            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
+            DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
+            FF_DONTCARE, FW_MEDIUM, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor,
+            TRANSPARENT,
         };
         let layout = self.pdf_toolbar_layout();
         if layout.toolbar.bottom <= layout.toolbar.top {
             return;
         }
         let dark = self.settings.is_dark();
-        let font_height = -((layout.toolbar.bottom - layout.toolbar.top) * 0.38).round().max(11.0) as i32;
+        let font_height = -((layout.toolbar.bottom - layout.toolbar.top) * 0.38)
+            .round()
+            .max(11.0) as i32;
         let font = unsafe {
             CreateFontW(
                 font_height,
@@ -2055,7 +2064,8 @@ impl AppState {
             b: 0.0,
             a: if dark { 0.42 } else { 0.16 },
         };
-        let Ok(shadow_brush) = (unsafe { target.CreateSolidColorBrush(&shadow_color, None) }) else {
+        let Ok(shadow_brush) = (unsafe { target.CreateSolidColorBrush(&shadow_color, None) })
+        else {
             return false;
         };
         let Ok(edge_brush) = (unsafe { target.CreateSolidColorBrush(&edge, None) }) else {

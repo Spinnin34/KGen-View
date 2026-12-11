@@ -60,7 +60,15 @@ impl Chrome {
         dark: bool,
     ) {
         unsafe {
-            self.draw_inner(target, layout, palette, active_command, language, dark, true);
+            self.draw_inner(
+                target,
+                layout,
+                palette,
+                active_command,
+                language,
+                dark,
+                true,
+            );
         }
     }
 

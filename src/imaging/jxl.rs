@@ -103,7 +103,12 @@ pub(super) fn decode_jxl(
                         let t = u16::from(color) * u16::from(alpha) + 128;
                         ((t + (t >> 8)) >> 8) as u8
                     };
-                    *pixel = [premultiply(blue), premultiply(green), premultiply(red), alpha];
+                    *pixel = [
+                        premultiply(blue),
+                        premultiply(green),
+                        premultiply(red),
+                        alpha,
+                    ];
                 }
             }
         }

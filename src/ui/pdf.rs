@@ -158,7 +158,12 @@ impl Layout {
         let toolbar_h = 33.0 * scale;
         let status_h = 20.0 * scale;
         let toolbar = PxRect::new(0.0, 0.0, width, toolbar_h.min(height));
-        let content = PxRect::new(0.0, toolbar.bottom, width, (height - status_h).max(toolbar.bottom));
+        let content = PxRect::new(
+            0.0,
+            toolbar.bottom,
+            width,
+            (height - status_h).max(toolbar.bottom),
+        );
         Self::from_chrome(toolbar, content, scale, false)
     }
 
