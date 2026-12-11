@@ -15,7 +15,7 @@ struct GifSession {
     path: PathBuf,
     stamp: Option<SystemTime>,
     size_on_disk: u64,
-    decoder: gif::Decoder<fs::File>,
+    decoder: gif::Decoder<std::io::BufReader<fs::File>>,
     canvas: PixelBuffer,
     restore: Option<PixelBuffer>,
     previous_disposal: DisposalMethod,
@@ -36,7 +36,7 @@ impl GifSession {
         let mut info_options = DecodeOptions::new();
         info_options.skip_frame_decoding(true);
         let mut info = info_options
-            .read_info(fs::File::open(path)?)
+            .read_info(std::io::BufReader::new(fs::File::open(path)?))
             .map_err(|e| ImageError(e.to_string()))?;
         let mut count = 0;
         while count < MAX_FRAMES as usize
@@ -56,7 +56,7 @@ impl GifSession {
         let mut options = DecodeOptions::new();
         options.set_color_output(ColorOutput::RGBA);
         let decoder = options
-            .read_info(fs::File::open(path)?)
+            .read_info(std::io::BufReader::new(fs::File::open(path)?))
             .map_err(|e| ImageError(e.to_string()))?;
         let repeat = match decoder.repeat() {
             Repeat::Infinite => Some(0),

@@ -93,15 +93,18 @@ pub(super) fn decode_jxl(
                 return Err(ImageError("Carga cancelada.".into()));
             }
             for pixel in chunk.as_chunks_mut::<4>().0 {
-                let [red, green, blue, alpha] = [pixel[0], pixel[1], pixel[2], pixel[3]];
-                let premultiply =
-                    |color: u8| ((u16::from(color) * u16::from(alpha) + 127) / 255) as u8;
-                pixel.copy_from_slice(&[
-                    premultiply(blue),
-                    premultiply(green),
-                    premultiply(red),
-                    alpha,
-                ]);
+                let [red, green, blue, alpha] = *pixel;
+                if alpha == 255 {
+                    *pixel = [blue, green, red, 255];
+                } else if alpha == 0 {
+                    *pixel = [0, 0, 0, 0];
+                } else {
+                    let premultiply = |color: u8| {
+                        let t = u16::from(color) * u16::from(alpha) + 128;
+                        ((t + (t >> 8)) >> 8) as u8
+                    };
+                    *pixel = [premultiply(blue), premultiply(green), premultiply(red), alpha];
+                }
             }
         }
     } else {

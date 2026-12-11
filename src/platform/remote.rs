@@ -14,11 +14,13 @@ use std::{
 use serde_json::Value;
 use windows::{
     Win32::Networking::WinHttp::{
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_CONNECT_RETRIES,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DECOMPRESSION_FLAG_DEFLATE,
+        WINHTTP_DECOMPRESSION_FLAG_GZIP, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_CONNECT_RETRIES, WINHTTP_OPTION_DECOMPRESSION,
         WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
         WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
-        WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryHeaders,
         WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
         WinHttpSetTimeouts,
     },
@@ -1119,6 +1121,11 @@ impl WinHttpPool {
                 WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
                 Some(&WINHTTP_PROTOCOL_FLAG_HTTP2.to_ne_bytes()),
             );
+            let _ = WinHttpSetOption(
+                Some(session.0),
+                WINHTTP_OPTION_DECOMPRESSION,
+                Some(&(WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE).to_ne_bytes()),
+            );
         }
         Ok(Self {
             session,
@@ -1330,7 +1337,10 @@ fn get_with_connection(
     } else {
         MAX_MANIFEST_BYTES.min(max_bytes)
     };
-    let mut body = Vec::new();
+    let initial_capacity = query_content_length(request.0)
+        .unwrap_or(0)
+        .min(usize::try_from(effective_limit).unwrap_or(usize::MAX));
+    let mut body = Vec::with_capacity(initial_capacity);
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         if cancelled.load(Ordering::Acquire) {
@@ -1384,6 +1394,24 @@ fn request_headers_utf16(api_key: Option<&str>) -> Vec<u16> {
             .encode_utf16()
             .collect()
     })
+}
+
+fn query_content_length(request: *mut c_void) -> Option<usize> {
+    let mut length = 0u32;
+    let mut bytes = std::mem::size_of::<u32>() as u32;
+    let mut index = 0u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut length).cast()),
+            &mut bytes,
+            &mut index,
+        )
+    }
+    .ok()
+    .map(|()| length as usize)
 }
 
 fn response_content_type(request: *mut c_void) -> String {

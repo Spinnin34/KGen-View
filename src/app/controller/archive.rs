@@ -108,7 +108,7 @@ impl ArchiveSession {
             if should_cancel() {
                 return Err(ImageError("Carga cancelada.".into()));
             }
-            let Ok(file) = archive.by_index(index) else {
+            let Ok(file) = archive.by_index_raw(index) else {
                 continue;
             };
             if file.is_dir() {

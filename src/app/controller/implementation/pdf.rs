@@ -515,78 +515,184 @@ impl PdfView {
 
 impl AppState {
     fn pdf_toolbar_layout(&self) -> crate::ui::pdf::Layout {
-        let mut client = RECT::default();
-        unsafe {
-            let _ = GetClientRect(self.hwnd, &mut client);
-        }
-        let scale =
-            unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0;
-        crate::ui::pdf::Layout::new(client, scale)
+        let chrome = self.chrome_layout();
+        crate::ui::pdf::Layout::from_chrome(
+            chrome.toolbar,
+            chrome.image,
+            chrome.scale,
+            self.update_available.is_some(),
+        )
     }
 
     pub(super) fn draw_pdf_chrome(&self, target: &ID2D1HwndRenderTarget) {
         use crate::ui::theme::rgb;
         let layout = self.pdf_toolbar_layout();
-        let Ok(background) = (unsafe { target.CreateSolidColorBrush(&rgb(0x101012), None) }) else {
+        if layout.toolbar.bottom <= layout.toolbar.top {
+            return;
+        }
+        let dark = self.settings.is_dark();
+        let bg_color = if dark { rgb(0x0D0D10) } else { rgb(0xF5F6F8) };
+        let btn_color = if dark { rgb(0x1B1B20) } else { rgb(0xFFFFFF) };
+        let hover_color = if dark { rgb(0x2E2E36) } else { rgb(0xE6E8EE) };
+        let active_color = if dark { rgb(0x38281E) } else { rgb(0xF9E9DF) };
+        let border_color = if dark { rgb(0x2A2A32) } else { rgb(0xD2D6DE) };
+        let accent_color = if dark { rgb(0xFF8D42) } else { rgb(0xEA6716) };
+
+        let Ok(background) = (unsafe { target.CreateSolidColorBrush(&bg_color, None) }) else {
             return;
         };
-        let Ok(button) = (unsafe { target.CreateSolidColorBrush(&rgb(0x242428), None) }) else {
+        let Ok(button) = (unsafe { target.CreateSolidColorBrush(&btn_color, None) }) else {
             return;
         };
-        let Ok(highlight) = (unsafe { target.CreateSolidColorBrush(&rgb(0x45454d), None) }) else {
+        let Ok(hover_brush) = (unsafe { target.CreateSolidColorBrush(&hover_color, None) }) else {
             return;
         };
+        let Ok(active_brush) = (unsafe { target.CreateSolidColorBrush(&active_color, None) }) else {
+            return;
+        };
+        let Ok(border_brush) = (unsafe { target.CreateSolidColorBrush(&border_color, None) }) else {
+            return;
+        };
+        let Ok(accent_brush) = (unsafe { target.CreateSolidColorBrush(&accent_color, None) }) else {
+            return;
+        };
+
         unsafe {
-            target.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: layout.content.right,
-                    bottom: layout.content.top,
-                },
-                &background,
-            );
-            target.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: layout.content.bottom,
-                    right: layout.content.right,
-                    bottom: layout.content.bottom + 100.0,
-                },
-                &background,
-            );
+            target.FillRectangle(&layout.toolbar.as_d2d(), &background);
+
+            let sep_top = layout.toolbar.top + 6.0;
+            let sep_bottom = layout.toolbar.bottom - 6.0;
+            for &sep_x in &layout.separators {
+                target.FillRectangle(
+                    &D2D_RECT_F {
+                        left: sep_x - 0.5,
+                        top: sep_top,
+                        right: sep_x + 0.5,
+                        bottom: sep_bottom,
+                    },
+                    &border_brush,
+                );
+            }
+
             for (action, rect) in &layout.buttons {
-                let active = self.pdf.as_ref().is_some_and(|view| {
-                    view.toolbar_hover == Some(*action)
-                        || view.toolbar_focus == Some(*action)
-                        || view.toolbar_pressed == Some(*action)
-                        || (*action == crate::ui::pdf::Action::Thumbnails
-                            && view.sidebar == PdfSidebar::Thumbnails)
+                let toggled = self.pdf.as_ref().is_some_and(|view| {
+                    (*action == crate::ui::pdf::Action::Thumbnails
+                        && view.sidebar == PdfSidebar::Thumbnails)
                         || (*action == crate::ui::pdf::Action::Bookmarks
                             && view.sidebar == PdfSidebar::Outline)
                         || (*action == crate::ui::pdf::Action::Facing && view.facing)
+                        || (*action == crate::ui::pdf::Action::FitWidth
+                            && view.zoom_mode == PdfZoomMode::FitWidth)
+                        || (*action == crate::ui::pdf::Action::FitPage
+                            && view.zoom_mode == PdfZoomMode::FitPage)
+                        || (*action == crate::ui::pdf::Action::Actual
+                            && view.zoom_mode == PdfZoomMode::Actual)
                 });
-                target.FillRoundedRectangle(
-                    &rect.as_rounded(5.0),
-                    if active { &highlight } else { &button },
+                let hovered = self.pdf.as_ref().is_some_and(|view| {
+                    view.toolbar_hover == Some(*action)
+                        || view.toolbar_focus == Some(*action)
+                        || view.toolbar_pressed == Some(*action)
+                });
+                let is_pill = matches!(
+                    *action,
+                    crate::ui::pdf::Action::Page | crate::ui::pdf::Action::Actual
                 );
+                let fill = if toggled {
+                    &active_brush
+                } else if hovered {
+                    &hover_brush
+                } else if is_pill {
+                    &background
+                } else {
+                    &button
+                };
+                let stroke = if toggled { &accent_brush } else { &border_brush };
+                let rounded = rect.as_rounded(5.0);
+                target.FillRoundedRectangle(&rounded, fill);
+                target.DrawRoundedRectangle(&rounded, stroke, 1.0, None);
+                if toggled {
+                    let bar = crate::ui::layout::PxRect::new(
+                        rect.left + 8.0,
+                        rect.bottom - 2.5,
+                        rect.right - 8.0,
+                        rect.bottom - 0.5,
+                    );
+                    target.FillRoundedRectangle(&bar.as_rounded(1.0), &accent_brush);
+                }
             }
         }
     }
 
     pub(super) fn draw_pdf_chrome_text(&self, hdc: windows::Win32::Graphics::Gdi::HDC) {
         use windows::Win32::Graphics::Gdi::{
-            DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DrawTextW,
-            GetStockObject, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+            CLEARTYPE_QUALITY, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
+            DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FF_DONTCARE,
+            FW_MEDIUM, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, SelectObject, SetBkMode,
+            SetTextColor, TRANSPARENT,
         };
         let layout = self.pdf_toolbar_layout();
-        let old_font = unsafe { SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT)) };
+        if layout.toolbar.bottom <= layout.toolbar.top {
+            return;
+        }
+        let dark = self.settings.is_dark();
+        let font_height = -((layout.toolbar.bottom - layout.toolbar.top) * 0.38).round().max(11.0) as i32;
+        let font = unsafe {
+            CreateFontW(
+                font_height,
+                0,
+                0,
+                0,
+                FW_MEDIUM.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
+                windows::core::w!("Segoe UI"),
+            )
+        };
+        let old_font = unsafe { SelectObject(hdc, font.into()) };
         unsafe {
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0x00f4f4f4));
         }
+        let page_text = self.pdf.as_ref().map(|view| {
+            let total = view.info.pages.len().max(1);
+            format!("{} / {}", view.current_page + 1, total)
+        });
         for (action, rect) in layout.buttons {
-            let mut label = wide(action.label(self.lang() == Language::Spanish));
+            let toggled = self.pdf.as_ref().is_some_and(|view| {
+                (action == crate::ui::pdf::Action::Thumbnails
+                    && view.sidebar == PdfSidebar::Thumbnails)
+                    || (action == crate::ui::pdf::Action::Bookmarks
+                        && view.sidebar == PdfSidebar::Outline)
+                    || (action == crate::ui::pdf::Action::Facing && view.facing)
+                    || (action == crate::ui::pdf::Action::FitWidth
+                        && view.zoom_mode == PdfZoomMode::FitWidth)
+                    || (action == crate::ui::pdf::Action::FitPage
+                        && view.zoom_mode == PdfZoomMode::FitPage)
+                    || (action == crate::ui::pdf::Action::Actual
+                        && view.zoom_mode == PdfZoomMode::Actual)
+            });
+            let text_color = if toggled {
+                if dark { 0x0089BBFF } else { 0x0015388C }
+            } else if dark {
+                0x00F4F4F4
+            } else {
+                0x00212127
+            };
+            unsafe {
+                SetTextColor(hdc, windows::Win32::Foundation::COLORREF(text_color));
+            }
+            let mut label = if action == crate::ui::pdf::Action::Page {
+                wide(page_text.as_deref().unwrap_or("1 / 1"))
+            } else if action == crate::ui::pdf::Action::Actual {
+                wide(self.status_model.zoom.as_deref().unwrap_or("100 %"))
+            } else {
+                wide(action.label(self.lang() == Language::Spanish))
+            };
             let mut bounds = RECT {
                 left: rect.left as i32,
                 top: rect.top as i32,
@@ -602,26 +708,9 @@ impl AppState {
                 );
             }
         }
-        let mut status = wide(&format!(
-            "{}     {}     {}",
-            self.status_model.position.as_deref().unwrap_or("PDF"),
-            self.status_model.zoom.as_deref().unwrap_or(""),
-            self.status_model.message.as_deref().unwrap_or("")
-        ));
-        let mut bounds = RECT {
-            left: 8,
-            top: layout.content.bottom as i32,
-            right: layout.content.right as i32 - 8,
-            bottom: layout.content.bottom as i32 + 28,
-        };
         unsafe {
-            DrawTextW(
-                hdc,
-                &mut status,
-                &mut bounds,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
             SelectObject(hdc, old_font);
+            let _ = DeleteObject(font.into());
         }
     }
 
@@ -703,6 +792,7 @@ impl AppState {
             Action::Page => self.pdf_go_to_dialog(),
             Action::Next => self.pdf_navigate_page(1),
             Action::ZoomOut => self.pdf_zoom(1.0 / 1.15),
+            Action::Actual => self.pdf_set_zoom_mode(PdfZoomMode::Actual),
             Action::ZoomIn => self.pdf_zoom(1.15),
             Action::FitWidth => self.pdf_set_zoom_mode(PdfZoomMode::FitWidth),
             Action::FitPage => self.pdf_set_zoom_mode(PdfZoomMode::FitPage),
@@ -1951,13 +2041,21 @@ impl AppState {
             b: 0.25,
             a: 1.0,
         };
-        let accent = D2D1_COLOR_F {
-            r: 0.15,
-            g: 0.43,
-            b: 0.82,
-            a: 0.9,
+        let accent = if dark {
+            crate::ui::theme::rgb(0xFF8D42)
+        } else {
+            crate::ui::theme::rgb(0xEA6716)
         };
         let Ok(page_brush) = (unsafe { target.CreateSolidColorBrush(&white, None) }) else {
+            return false;
+        };
+        let shadow_color = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: if dark { 0.42 } else { 0.16 },
+        };
+        let Ok(shadow_brush) = (unsafe { target.CreateSolidColorBrush(&shadow_color, None) }) else {
             return false;
         };
         let Ok(edge_brush) = (unsafe { target.CreateSolidColorBrush(&edge, None) }) else {
@@ -1972,19 +2070,9 @@ impl AppState {
             return false;
         };
         let rail_color = if dark {
-            D2D1_COLOR_F {
-                r: 0.13,
-                g: 0.13,
-                b: 0.13,
-                a: 1.0,
-            }
+            crate::ui::theme::rgb(0x0D0D10)
         } else {
-            D2D1_COLOR_F {
-                r: 0.91,
-                g: 0.91,
-                b: 0.91,
-                a: 1.0,
-            }
+            crate::ui::theme::rgb(0xECEEF2)
         };
         let Ok(rail_brush) = (unsafe { target.CreateSolidColorBrush(&rail_color, None) }) else {
             return false;
@@ -2005,6 +2093,13 @@ impl AppState {
             }
             for (page, rect) in &thumbnails {
                 unsafe {
+                    let shadow_rect = D2D_RECT_F {
+                        left: rect.left + 3.0,
+                        top: rect.top + 4.0,
+                        right: rect.right + 3.0,
+                        bottom: rect.bottom + 4.0,
+                    };
+                    target.FillRectangle(&shadow_rect, &shadow_brush);
                     target.FillRectangle(rect, &page_brush);
                     target.DrawRectangle(rect, &edge_brush, 1.0, None);
                 }

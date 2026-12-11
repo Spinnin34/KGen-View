@@ -596,9 +596,9 @@ impl Player {
             c"--no-video-title-show".as_ptr(),
             c"--no-osd".as_ptr(),
             c"--no-sub-autodetect-file".as_ptr(),
-            // Google Drive and other virtual drives can stall when using a
-            // shorter cache. Match LibVLC's one-second file default.
-            c"--file-caching=1000".as_ptr(),
+            // Keep local file caching low so video opens in milliseconds while
+            // still absorbing minor I/O jitter.
+            c"--file-caching=150".as_ptr(),
             c"--avcodec-hw=any".as_ptr(),
             std::ptr::null(),
             std::ptr::null(),

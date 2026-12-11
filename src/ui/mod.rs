@@ -59,6 +59,34 @@ impl Chrome {
         language: crate::i18n::Language,
         dark: bool,
     ) {
+        unsafe {
+            self.draw_inner(target, layout, palette, active_command, language, dark, true);
+        }
+    }
+
+    pub unsafe fn draw_menu_only(
+        &mut self,
+        target: &ID2D1HwndRenderTarget,
+        layout: &ChromeLayout,
+        palette: Palette,
+        language: crate::i18n::Language,
+        dark: bool,
+    ) {
+        unsafe {
+            self.draw_inner(target, layout, palette, None, language, dark, false);
+        }
+    }
+
+    unsafe fn draw_inner(
+        &mut self,
+        target: &ID2D1HwndRenderTarget,
+        layout: &ChromeLayout,
+        palette: Palette,
+        active_command: Option<usize>,
+        language: crate::i18n::Language,
+        dark: bool,
+        include_toolbar: bool,
+    ) {
         if self.icon_atlas.is_none() {
             self.icon_atlas = unsafe { icons::create_atlas(target) }.ok();
         }
@@ -136,6 +164,10 @@ impl Chrome {
 
         unsafe {
             self.menu.draw_d2d(target, layout, language, dark);
+        }
+
+        if !include_toolbar {
+            return;
         }
 
         let mut previous_group = None;

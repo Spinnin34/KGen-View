@@ -22,16 +22,12 @@ impl AppState {
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rect);
         }
-        let mut layout = ChromeLayout::calculate(
+        ChromeLayout::calculate(
             self.hwnd,
             rect,
-            self.fullscreen || self.video().is_some() || self.pdf.is_some(),
+            self.fullscreen || self.video().is_some(),
             self.update_available.is_some(),
-        );
-        if self.pdf.is_some() {
-            layout.image = crate::ui::pdf::Layout::new(rect, layout.scale).content;
-        }
-        layout
+        )
     }
 
     pub(super) fn keeps_window_size(&self) -> bool {
@@ -335,6 +331,16 @@ impl AppState {
                     self.settings.is_dark(),
                 );
             }
+        } else {
+            unsafe {
+                self.chrome.draw_menu_only(
+                    &target,
+                    &layout,
+                    palette,
+                    self.lang(),
+                    self.settings.is_dark(),
+                );
+            }
         }
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
             let rect = D2D_RECT_F {
@@ -389,9 +395,8 @@ impl AppState {
                 if self.pdf.is_some() {
                     self.draw_pdf_chrome_text(hdc);
                     self.draw_pdf_sidebar_labels(hdc, layout.image);
-                } else {
-                    crate::ui::status::draw(hdc, &layout, &status, self.settings.is_dark());
                 }
+                crate::ui::status::draw(hdc, &layout, &status, self.settings.is_dark());
             }
         }
     }

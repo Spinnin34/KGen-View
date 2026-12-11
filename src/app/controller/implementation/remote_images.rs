@@ -305,7 +305,15 @@ impl AppState {
                         self.failed_paths.clear();
                         self.cache.clear();
                         self.cache_bytes = 0;
-                        self.start_load(first);
+                        self.start_load(first.clone());
+                        if let Some((index, _)) = self
+                            .remote_catalog
+                            .as_ref()
+                            .and_then(|catalog| catalog.entry_for(&first))
+                            && let Some(catalog) = self.remote_catalog.as_ref()
+                        {
+                            catalog.prefetch_around(index, self.navigation_direction);
+                        }
                         self.start_remote_manifest_download();
                     }
                     Err(error) => {

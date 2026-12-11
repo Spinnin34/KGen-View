@@ -64,11 +64,13 @@ pub(super) fn decode(
     }
 
     let image_source = ImageSource::open(path)?;
-    let dimensions = image::ImageReader::open(path)
+    let reader = image::ImageReader::open(path)
         .and_then(|reader| reader.with_guessed_format())
-        .map_err(|error| ImageError(error.to_string()))?
-        .into_dimensions()
         .map_err(|error| ImageError(error.to_string()))?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|error| ImageError(error.to_string()))?;
+    let dimensions = image::ImageDecoder::dimensions(&decoder);
     validate_dimensions(dimensions.0, dimensions.1)?;
 
     let pixels = u64::from(dimensions.0)
@@ -99,13 +101,9 @@ pub(super) fn decode(
     limits.max_image_width = Some(100_000);
     limits.max_image_height = Some(100_000);
     limits.max_alloc = Some(decoder_bytes as u64);
-    let reader = image::ImageReader::open(path)
-        .and_then(|reader| reader.with_guessed_format())
+    image::ImageDecoder::set_limits(&mut decoder, limits)
         .map_err(|error| ImageError(error.to_string()))?;
-    let mut reader = reader;
-    reader.limits(limits);
-    let decoded = reader
-        .decode()
+    let decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(|error| ImageError(error.to_string()))?;
     if should_cancel() {
         return Err(ImageError("Carga cancelada.".into()));
@@ -143,13 +141,22 @@ pub(super) fn decode(
     drop(decoder_memory);
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let [red, green, blue, alpha] = *pixel;
-        let premultiply = |channel: u8| ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8;
-        pixel.copy_from_slice(&[
-            premultiply(blue),
-            premultiply(green),
-            premultiply(red),
-            alpha,
-        ]);
+        if alpha == 255 {
+            *pixel = [blue, green, red, 255];
+        } else if alpha == 0 {
+            *pixel = [0, 0, 0, 0];
+        } else {
+            let premultiply = |channel: u8| {
+                let t = u16::from(channel) * u16::from(alpha) + 128;
+                ((t + (t >> 8)) >> 8) as u8
+            };
+            *pixel = [
+                premultiply(blue),
+                premultiply(green),
+                premultiply(red),
+                alpha,
+            ];
+        }
     }
     let pixels = PixelBuffer::with_reservation(rgba, frame_memory).map_err(ImageError::from)?;
     let source_frame = Frame {
