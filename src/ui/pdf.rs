@@ -1,5 +1,5 @@
 use super::layout::PxRect;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::POINT;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -102,11 +102,10 @@ pub struct Layout {
     pub toolbar: PxRect,
     pub buttons: Vec<(Action, PxRect)>,
     pub separators: Vec<f32>,
-    pub content: PxRect,
 }
 
 impl Layout {
-    pub fn from_chrome(toolbar: PxRect, content: PxRect, scale: f32, has_update: bool) -> Self {
+    pub fn from_chrome(toolbar: PxRect, scale: f32, has_update: bool) -> Self {
         let scale = scale.max(1.0);
         let pad_x = 8.0 * scale;
         let gap = 3.0 * scale;
@@ -147,24 +146,7 @@ impl Layout {
             toolbar,
             buttons,
             separators,
-            content,
         }
-    }
-
-    pub fn new(client: RECT, scale: f32) -> Self {
-        let width = client.right.max(1) as f32;
-        let height = client.bottom.max(1) as f32;
-        let scale = scale.max(1.0);
-        let toolbar_h = 33.0 * scale;
-        let status_h = 20.0 * scale;
-        let toolbar = PxRect::new(0.0, 0.0, width, toolbar_h.min(height));
-        let content = PxRect::new(
-            0.0,
-            toolbar.bottom,
-            width,
-            (height - status_h).max(toolbar.bottom),
-        );
-        Self::from_chrome(toolbar, content, scale, false)
     }
 
     pub fn hit(&self, point: POINT) -> Option<Action> {
@@ -179,20 +161,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toolbar_buttons_stay_within_toolbar_and_above_content() {
-        let layout = Layout::new(
-            RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 900,
-            },
-            1.0,
-        );
+    fn toolbar_buttons_stay_within_toolbar() {
+        let toolbar = PxRect::new(0.0, 0.0, 1920.0, 33.0);
+        let layout = Layout::from_chrome(toolbar, 1.0, false);
         assert!(!layout.buttons.is_empty());
         for (action, rect) in &layout.buttons {
             assert!(rect.right <= layout.toolbar.right);
-            assert!(rect.bottom <= layout.content.top);
+            assert!(rect.bottom <= layout.toolbar.bottom);
             let center = POINT {
                 x: ((rect.left + rect.right) / 2.0) as i32,
                 y: ((rect.top + rect.bottom) / 2.0) as i32,

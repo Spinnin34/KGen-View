@@ -518,7 +518,6 @@ impl AppState {
         let chrome = self.chrome_layout();
         crate::ui::pdf::Layout::from_chrome(
             chrome.toolbar,
-            chrome.image,
             chrome.scale,
             self.update_available.is_some(),
         )
