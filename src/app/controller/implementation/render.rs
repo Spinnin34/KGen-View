@@ -26,6 +26,7 @@ impl AppState {
             self.hwnd,
             rect,
             self.fullscreen || self.video().is_some(),
+            self.pdf.is_some(),
             self.update_available.is_some(),
         )
     }
@@ -239,7 +240,9 @@ impl AppState {
             eprintln!("KGen View Direct2D bitmap error: {error:?}");
         }
         let palette = Palette::for_dark(self.settings.is_dark());
-        let target = self.target.as_ref().unwrap().clone();
+        let Some(target) = self.target.clone() else {
+            return;
+        };
         unsafe {
             target.BeginDraw();
             target.Clear(Some(&palette.canvas));
@@ -249,7 +252,6 @@ impl AppState {
         let mut document_drawn = false;
         if self.pdf.is_some() {
             document_drawn = self.draw_pdf(&target, layout.image);
-            self.draw_pdf_chrome(&target);
         } else if self.fast_preview.is_some() {
             if let (Some(preview), Some(bitmap)) = (
                 self.fast_preview.as_ref(),
@@ -311,7 +313,12 @@ impl AppState {
             }
         }
         let mut status = self.status_model.clone();
-        if let Some(label) = self.chrome.label_for_hover(self.lang()) {
+        if let Some(label) = self.pdf_hover_label() {
+            status.primary = label.to_owned();
+        }
+        if self.pdf.is_none()
+            && let Some(label) = self.chrome.label_for_hover(self.lang())
+        {
             status.primary = label.to_string();
         }
         let active_command = match self.zoom_mode {
@@ -353,6 +360,13 @@ impl AppState {
                 unsafe { target.DrawRectangle(&rect, brush, 2.0, None) };
             }
         }
+        if let Some(fonts) = self.chrome.fonts(layout.scale) {
+            if self.pdf.is_some() {
+                self.draw_pdf_chrome(&target, &fonts);
+                self.draw_pdf_sidebar_labels(&target, layout.image, &fonts);
+            }
+            crate::ui::status::draw(&target, &layout, &status, self.settings.is_dark(), &fonts);
+        }
         if unsafe { target.EndDraw(None, None) }.is_err() {
             self.target = None;
             self.bitmaps.clear();
@@ -390,12 +404,6 @@ impl AppState {
                     "first_visible_cold"
                 };
                 crate::diagnostics::elapsed(stage, started.elapsed());
-            }
-            unsafe {
-                if self.pdf.is_some() {
-                    self.draw_pdf_sidebar_labels(hdc, layout.image);
-                }
-                crate::ui::status::draw(hdc, &layout, &status, self.settings.is_dark());
             }
         }
     }

@@ -51,6 +51,8 @@ fn toolbar_geometry(work: RECT, dpi: u32) -> (f32, POINT, SIZE) {
 pub(crate) struct CaptureToolbar {
     layer: Layer,
     origin: POINT,
+    opened: std::time::Instant,
+    offset: i32,
     size: SIZE,
     scale: f32,
     title: IDWriteTextFormat,
@@ -59,6 +61,7 @@ pub(crate) struct CaptureToolbar {
     icons: IDWriteTextFormat,
     spanish: bool,
     frozen: bool,
+    selection: Option<(i32, i32)>,
     eyedropper: bool,
     sampled_color: Option<String>,
     hovered: Option<Action>,
@@ -82,6 +85,8 @@ impl CaptureToolbar {
         let mut toolbar = Self {
             layer: Layer::new(owner, &factory, LayerKind::Capture)?,
             origin,
+            opened: std::time::Instant::now(),
+            offset: (-16.0 * scale).round() as i32,
             size,
             scale,
             title: text_format(&fonts, w!("Segoe UI Semibold"), 14.0 * scale, leading)?,
@@ -91,6 +96,7 @@ impl CaptureToolbar {
             spanish,
             frozen,
             eyedropper: false,
+            selection: None,
             sampled_color: None,
             hovered: None,
             pressed: None,
@@ -137,12 +143,32 @@ impl CaptureToolbar {
         Ok(clicked)
     }
 
-    pub(crate) fn set_selecting(&mut self, selecting: bool) -> Result<()> {
+    pub(crate) fn entering(&self) -> bool {
+        self.offset != 0
+    }
+
+    pub(crate) fn set_selecting(
+        &mut self,
+        selecting: bool,
+        selection: Option<(i32, i32)>,
+    ) -> Result<()> {
+        let changed = self.selection != selection;
+        self.selection = selection;
+        let progress = (self.opened.elapsed().as_secs_f32() / 0.18).min(1.0);
+        let offset = if selecting || self.offset == 0 {
+            0
+        } else if self.pressed.is_some() {
+            self.offset
+        } else {
+            (-16.0 * self.scale * (1.0 - progress).powi(3)).round() as i32
+        };
+        let moved = self.offset != offset;
+        self.offset = offset;
         if selecting && self.layer.visible {
             self.hovered = None;
             self.pressed = None;
             self.layer.hide();
-        } else if !selecting && !self.layer.visible {
+        } else if !selecting && (!self.layer.visible || changed || moved) {
             self.draw()?;
         }
         Ok(())
@@ -191,12 +217,19 @@ impl CaptureToolbar {
             spanish: self.spanish,
             frozen: self.frozen,
             eyedropper: self.eyedropper,
+            selection: self.selection,
             sampled_color: self.sampled_color.as_deref(),
             hovered: self.hovered,
             pressed: self.pressed,
         };
-        self.layer
-            .render(self.origin, self.size, |target| painter.draw(target))
+        self.layer.render(
+            POINT {
+                y: self.origin.y + self.offset,
+                ..self.origin
+            },
+            self.size,
+            |target| painter.draw(target),
+        )
     }
 }
 
@@ -217,6 +250,7 @@ struct ToolbarPainter<'a> {
     icons: &'a IDWriteTextFormat,
     spanish: bool,
     frozen: bool,
+    selection: Option<(i32, i32)>,
     eyedropper: bool,
     sampled_color: Option<&'a str>,
     hovered: Option<Action>,
@@ -250,12 +284,12 @@ impl ToolbarPainter<'_> {
 
         fill(
             rect(0.0, 0.0, TOOLBAR_WIDTH, TOOLBAR_HEIGHT),
-            9.0,
+            16.0,
             PALETTE.border,
         );
         fill(
             rect(1.0, 1.0, TOOLBAR_WIDTH - 1.0, TOOLBAR_HEIGHT - 1.0),
-            8.0,
+            15.0,
             PALETTE.surface,
         );
         fill(rect(12.0, 15.0, 42.0, 45.0), 6.0, PALETTE.selected);
@@ -289,7 +323,15 @@ impl ToolbarPainter<'_> {
             (false, false) => "Screenshot",
         };
         text(
-            heading,
+            if self.selection.is_some() {
+                if self.spanish {
+                    "Selección"
+                } else {
+                    "Selection"
+                }
+            } else {
+                heading
+            },
             rect(52.0, 8.0, 202.0, 31.0),
             self.title,
             PALETTE.text,
@@ -310,8 +352,9 @@ impl ToolbarPainter<'_> {
             },
             |color| color,
         );
+        let dimensions = self.selection.map(|(w, h)| format!("{w} × {h} px"));
         text(
-            detail,
+            dimensions.as_deref().unwrap_or(detail),
             rect(52.0, 30.0, 202.0, 50.0),
             self.detail,
             PALETTE.muted,
@@ -328,16 +371,24 @@ impl ToolbarPainter<'_> {
             let primary = action == Action::FullScreen;
             let selected = (action == Action::Freeze && self.frozen)
                 || (action == Action::Eyedropper && self.eyedropper);
-            let color = if active && self.pressed == Some(action) {
+            let color = if primary {
+                if self.pressed == Some(action) {
+                    0xe8742c
+                } else if active {
+                    0xffac69
+                } else {
+                    PALETTE.accent
+                }
+            } else if active && self.pressed == Some(action) {
                 PALETTE.border
             } else if active {
                 PALETTE.hover
-            } else if selected || primary {
+            } else if selected {
                 PALETTE.selected
             } else {
                 PALETTE.surface
             };
-            fill(area, 5.0, color);
+            fill(area, 10.0, color);
             let (glyph, label) = match (action, self.spanish, self.frozen) {
                 (Action::FullScreen, true, _) => (0xe740, "Pantalla"),
                 (Action::FullScreen, false, _) => (0xe740, "Full screen"),
@@ -350,12 +401,19 @@ impl ToolbarPainter<'_> {
                 (Action::Cancel, true, _) => (0xe711, "Cerrar"),
                 (Action::Cancel, false, _) => (0xe711, "Cancel"),
             };
+            let (glyph, label) = if primary && self.selection.is_some() {
+                (0xe73e, if self.spanish { "Guardar" } else { "Save" })
+            } else {
+                (glyph, label)
+            };
             let icon_right = area.left + 28.0;
             draw_text(
                 &[glyph],
                 rect(area.left + 4.0, area.top, icon_right, area.bottom),
                 self.icons,
-                if primary || selected {
+                if primary {
+                    0x211810
+                } else if selected {
                     PALETTE.accent
                 } else {
                     PALETTE.muted
@@ -372,7 +430,9 @@ impl ToolbarPainter<'_> {
                 label,
                 rect(icon_right - 1.0, area.top, key.left - 3.0, area.bottom),
                 self.button,
-                if primary || selected {
+                if primary {
+                    0x211810
+                } else if selected {
                     PALETTE.selected_text
                 } else {
                     PALETTE.text

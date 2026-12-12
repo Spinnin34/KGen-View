@@ -1,13 +1,19 @@
-use windows::Win32::{
-    Foundation::{COLORREF, RECT},
-    Graphics::Gdi::{
-        CreateSolidBrush, DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER,
-        DeleteObject, DrawTextW, FillRect, FrameRect, GetStockObject, HDC, HGDIOBJ, SelectObject,
-        SetBkMode, SetTextColor, TRANSPARENT,
-    },
+use super::{
+    layout::{ChromeLayout, PxRect},
+    theme::{MenuPalette, rgb},
+    video::text_format,
 };
-
-use super::layout::ChromeLayout;
+use windows::{
+    Win32::Graphics::{
+        Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1HwndRenderTarget},
+        DirectWrite::{
+            DWRITE_FACTORY_TYPE_SHARED, DWRITE_MEASURING_MODE_NATURAL,
+            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWriteCreateFactory,
+            IDWriteFactory, IDWriteTextFormat,
+        },
+    },
+    core::{Result, w},
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct StatusModel {
@@ -28,95 +34,87 @@ impl StatusModel {
     }
 }
 
-pub unsafe fn draw(hdc: HDC, layout: &ChromeLayout, model: &StatusModel, dark: bool) {
-    if layout.status.bottom <= layout.status.top {
+#[derive(Clone)]
+pub struct Fonts {
+    pub scale: f32,
+    pub label: IDWriteTextFormat,
+    pub icon: IDWriteTextFormat,
+    pub outline: IDWriteTextFormat,
+    pub value: IDWriteTextFormat,
+}
+
+impl Fonts {
+    pub fn new(scale: f32) -> Result<Self> {
+        let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let center = DWRITE_TEXT_ALIGNMENT_CENTER;
+        Ok(Self {
+            scale,
+            label: text_format(&factory, w!("Segoe UI Semibold"), 12.0 * scale, center)?,
+            icon: text_format(&factory, w!("Segoe MDL2 Assets"), 14.0 * scale, center)?,
+            outline: text_format(
+                &factory,
+                w!("Segoe UI"),
+                12.0 * scale,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            value: text_format(&factory, w!("Segoe UI"), 12.0 * scale, center)?,
+        })
+    }
+}
+
+pub fn draw(
+    target: &ID2D1HwndRenderTarget,
+    layout: &ChromeLayout,
+    model: &StatusModel,
+    dark: bool,
+    fonts: &Fonts,
+) {
+    let area = layout.status;
+    if area.bottom <= area.top {
         return;
     }
-    let status = layout.status;
-    let pad = 2.0 * layout.scale;
-
-    let cell_bg_color = if dark {
-        COLORREF(0x001A1A1A)
-    } else {
-        COLORREF(0x00ECECEC)
+    let colors = MenuPalette::for_dark(dark);
+    let scale = layout.scale;
+    let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(colors.text), None) }) else {
+        return;
     };
-    let border_color = if dark {
-        COLORREF(0x003A3A3A)
-    } else {
-        COLORREF(0x00B0B0B0)
-    };
-    let text_color = if dark {
-        COLORREF(0x00FFFFFF) // Pure white text as requested
-    } else {
-        COLORREF(0x00202020)
-    };
-    let muted_text = if dark {
-        COLORREF(0x00D0D0D0)
-    } else {
-        COLORREF(0x00404040)
-    };
-
-    let cell_bg = unsafe { CreateSolidBrush(cell_bg_color) };
-    let border_brush = unsafe { CreateSolidBrush(border_color) };
-    let old_font = unsafe { SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT)) };
-    unsafe { SetBkMode(hdc, TRANSPARENT) };
-
+    let mut x = area.left;
     let segments = [
-        (!model.primary.is_empty()).then_some((model.primary.as_str(), 145.0, text_color)),
-        model.position.as_deref().map(|val| (val, 65.0, text_color)),
-        model.zoom.as_deref().map(|val| (val, 55.0, text_color)),
-        model.size.as_deref().map(|val| (val, 140.0, text_color)),
-        model.date.as_deref().map(|val| (val, 145.0, text_color)),
-        model.message.as_deref().map(|val| (val, 120.0, muted_text)),
+        (!model.primary.is_empty()).then_some((model.primary.as_str(), 165.0)),
+        model.position.as_deref().map(|v| (v, 92.0)),
+        model.zoom.as_deref().map(|v| (v, 70.0)),
+        model.size.as_deref().map(|v| (v, 140.0)),
+        model.date.as_deref().map(|v| (v, 155.0)),
+        model.message.as_deref().map(|v| (v, 360.0)),
     ];
-
-    let mut x = status.left + pad;
-    let cell_top = (status.top + 1.0 * layout.scale).round() as i32;
-    let cell_bottom = (status.bottom - 1.0 * layout.scale).round() as i32;
-
-    for item in segments.iter().flatten() {
-        let (value, width_dip, color) = *item;
-        let cell_w = (width_dip * layout.scale).round();
-        if x + cell_w > status.right - pad {
+    for (value, width) in segments.into_iter().flatten() {
+        let right = (x + width * scale).min(area.right);
+        if right - x < 36.0 * scale {
             break;
         }
-
-        let cell_rect = RECT {
-            left: x.round() as i32,
-            top: cell_top,
-            right: (x + cell_w).round() as i32,
-            bottom: cell_bottom,
-        };
-
+        let rect = PxRect::new(x + 4.0 * scale, area.top, right - 4.0 * scale, area.bottom);
         unsafe {
-            FillRect(hdc, &cell_rect, cell_bg);
-            FrameRect(hdc, &cell_rect, border_brush);
-            SetTextColor(hdc, color);
-        }
-
-        let mut text_rect = RECT {
-            left: cell_rect.left + (4.0 * layout.scale).round() as i32,
-            top: cell_rect.top,
-            right: cell_rect.right - (4.0 * layout.scale).round() as i32,
-            bottom: cell_rect.bottom,
-        };
-
-        let mut utf16: Vec<u16> = value.encode_utf16().collect();
-        unsafe {
-            DrawTextW(
-                hdc,
-                &mut utf16,
-                &mut text_rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            brush.SetColor(&rgb(colors.muted));
+            target.DrawText(
+                &value.encode_utf16().collect::<Vec<_>>(),
+                &fonts.value,
+                &rect.as_d2d(),
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            brush.SetColor(&rgb(colors.border));
+            target.FillRectangle(
+                &PxRect::new(
+                    right - scale,
+                    area.top + 4.0 * scale,
+                    right,
+                    area.bottom - 4.0 * scale,
+                )
+                .as_d2d(),
+                &brush,
             );
         }
-
-        x += cell_w + 2.0 * layout.scale;
-    }
-
-    unsafe {
-        SelectObject(hdc, old_font);
-        let _ = DeleteObject(HGDIOBJ(cell_bg.0));
-        let _ = DeleteObject(HGDIOBJ(border_brush.0));
+        x = right;
     }
 }

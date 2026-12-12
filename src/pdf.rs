@@ -25,8 +25,8 @@ use windows::Win32::{
 };
 
 const WM_PDF_DONE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 19;
-const MAX_PAGE_WIDTH: u32 = 4096;
-const MAX_PAGE_HEIGHT: u32 = 8192;
+pub(crate) const MAX_PAGE_WIDTH: u32 = 4096;
+pub(crate) const MAX_PAGE_HEIGHT: u32 = 8192;
 const MAX_PENDING_RESULTS: usize = 32;
 const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_DOCUMENT_PAGES: usize = 20_000;
@@ -122,6 +122,7 @@ pub(crate) enum PdfResult {
         generation: u64,
         page: usize,
         rotation: u16,
+        requested_width: u32,
         result: Result<(u32, u32, Vec<u8>), String>,
     },
     Text {
@@ -331,6 +332,7 @@ impl PdfService {
                                         generation,
                                         page,
                                         rotation,
+                                        requested_width: width,
                                         result,
                                     },
                                 );

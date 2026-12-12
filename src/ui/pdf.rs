@@ -58,12 +58,18 @@ impl Action {
             (Self::Bookmarks, false) => "Outline",
             (Self::Search, true) => "Buscar",
             (Self::Search, false) => "Search",
-            (Self::Previous, _) => "‹",
-            (Self::Page, _) => "1 / 1",
-            (Self::Next, _) => "›",
-            (Self::ZoomOut, _) => "−",
-            (Self::Actual, _) => "100%",
-            (Self::ZoomIn, _) => "+",
+            (Self::Previous, true) => "Página anterior",
+            (Self::Previous, false) => "Previous page",
+            (Self::Page, true) => "Ir a la página",
+            (Self::Page, false) => "Go to page",
+            (Self::Next, true) => "Página siguiente",
+            (Self::Next, false) => "Next page",
+            (Self::ZoomOut, true) => "Alejar",
+            (Self::ZoomOut, false) => "Zoom out",
+            (Self::Actual, true) => "Tamaño real",
+            (Self::Actual, false) => "Actual size",
+            (Self::ZoomIn, true) => "Acercar",
+            (Self::ZoomIn, false) => "Zoom in",
             (Self::FitWidth, true) => "Ancho",
             (Self::FitWidth, false) => "Width",
             (Self::FitPage, true) => "Ajustar",
@@ -81,19 +87,52 @@ impl Action {
             (Self::Print, true) => "Imprimir",
             (Self::Print, false) => "Print",
             (Self::Info, _) => "Info",
-            (Self::Fullscreen, _) => "⛶",
+            (Self::Fullscreen, true) => "Pantalla completa",
+            (Self::Fullscreen, false) => "Fullscreen",
             (Self::Update, true) => "Actualizar",
             (Self::Update, false) => "Update",
         }
     }
 
-    fn width_dip(self) -> f32 {
+    pub fn icon(self) -> Option<u16> {
+        Some(match self {
+            Self::Open => 0xe8e5,
+            Self::Thumbnails => 0xe80a,
+            Self::Bookmarks => 0xe8a4,
+            Self::Search => 0xe721,
+            Self::Previous => 0xe76b,
+            Self::Next => 0xe76c,
+            Self::ZoomOut => 0xe738,
+            Self::ZoomIn => 0xe710,
+            Self::FitWidth => 0xe9a9,
+            Self::FitPage => 0xe8a5,
+            Self::Facing => 0xe736,
+            Self::Rotate => 0xe7ad,
+            Self::Save => 0xe74e,
+            Self::SaveAs => 0xe792,
+            Self::EditForm => 0xe70f,
+            Self::Print => 0xe749,
+            Self::Info => 0xe946,
+            Self::Fullscreen => 0xe740,
+            Self::Page | Self::Actual | Self::Update => return None,
+        })
+    }
+    fn width_dip(self, expanded: bool) -> f32 {
         match self {
-            Self::Previous | Self::Next | Self::ZoomOut | Self::ZoomIn | Self::Fullscreen => 26.0,
-            Self::Page | Self::Actual => 54.0,
-            Self::Info => 42.0,
-            Self::SaveAs | Self::Print | Self::Update => 64.0,
-            _ => 56.0,
+            Self::Page => 96.0,
+            Self::Actual => 62.0,
+            Self::Update => 86.0,
+            Self::Open
+            | Self::Search
+            | Self::Thumbnails
+            | Self::Bookmarks
+            | Self::Print
+            | Self::Save
+                if expanded =>
+            {
+                86.0
+            }
+            _ => 32.0,
         }
     }
 }
@@ -107,41 +146,46 @@ pub struct Layout {
 impl Layout {
     pub fn from_chrome(toolbar: PxRect, scale: f32, has_update: bool) -> Self {
         let scale = scale.max(1.0);
-        let pad_x = 12.0 * scale;
-        let gap = 4.0 * scale;
-        let group_gap = 14.0 * scale;
-        let btn_h = (24.0 * scale).min((toolbar.bottom - toolbar.top - 4.0 * scale).max(18.0));
-        let top = toolbar.top + ((toolbar.bottom - toolbar.top - btn_h) * 0.5).max(0.0);
-
-        let mut buttons = Vec::with_capacity(20);
+        let pad = 8.0 * scale;
+        let gap = 2.0 * scale;
+        let group_gap = 12.0 * scale;
+        let mut buttons = Vec::new();
         let mut separators = Vec::new();
-        let mut x = toolbar.left + pad_x;
-        let max_x = toolbar.right - pad_x;
-
-        for (group_idx, group) in GROUPS.iter().enumerate() {
-            if group_idx > 0 && x + group_gap < max_x {
-                separators.push(x + group_gap * 0.5);
-                x += group_gap;
+        let mut x = toolbar.left + pad;
+        let mut end = toolbar.right - pad;
+        let top = toolbar.top + 5.0 * scale;
+        let bottom = toolbar.bottom - 5.0 * scale;
+        if bottom > top {
+            let update = Action::Update.width_dip(false) * scale;
+            if has_update && end - x >= update {
+                buttons.push((Action::Update, PxRect::new(end - update, top, end, bottom)));
+                end -= update + group_gap;
             }
-            for &action in *group {
-                let w = action.width_dip() * scale;
-                if x + w > max_x {
-                    break;
+            let expanded = end - x >= 1250.0 * scale;
+            for group in GROUPS {
+                let start = x;
+                if !buttons.is_empty() && x > toolbar.left + pad {
+                    x += group_gap;
                 }
-                buttons.push((action, PxRect::new(x, top, x + w, top + btn_h)));
-                x += w + gap;
+                let before = buttons.len();
+                for &action in *group {
+                    let width = action.width_dip(expanded) * scale;
+                    if x + width > end {
+                        break;
+                    }
+                    buttons.push((action, PxRect::new(x, top, x + width, bottom)));
+                    x += width + gap;
+                }
+                if buttons.len() == before {
+                    x = start;
+                } else if start > toolbar.left + pad {
+                    separators.push(start + group_gap * 0.5);
+                }
+            }
+            if has_update && !buttons.is_empty() && buttons[0].0 == Action::Update {
+                buttons.rotate_left(1);
             }
         }
-
-        if has_update {
-            let w = Action::Update.width_dip() * scale;
-            if x + group_gap + w <= max_x {
-                separators.push(x + group_gap * 0.5);
-                x += group_gap;
-                buttons.push((Action::Update, PxRect::new(x, top, x + w, top + btn_h)));
-            }
-        }
-
         Self {
             toolbar,
             buttons,
@@ -160,6 +204,32 @@ impl Layout {
 mod tests {
     use super::*;
 
+    #[test]
+    fn compact_pdf_toolbar_reserves_update_and_hides_in_fullscreen() {
+        for scale in [1.0, 1.25, 2.0] {
+            let layout = Layout::from_chrome(
+                PxRect::new(0.0, 0.0, 960.0 * scale, 43.0 * scale),
+                scale,
+                true,
+            );
+            assert_eq!(layout.buttons.len(), 21);
+            assert_eq!(
+                layout.buttons.last().map(|item| item.0),
+                Some(Action::Update)
+            );
+            assert!(
+                layout
+                    .buttons
+                    .windows(2)
+                    .all(|pair| pair[0].1.right <= pair[1].1.left)
+            );
+            assert!(
+                Layout::from_chrome(PxRect::new(0.0, 0.0, 1920.0, 0.0), scale, true)
+                    .buttons
+                    .is_empty()
+            );
+        }
+    }
     #[test]
     fn toolbar_buttons_stay_within_toolbar() {
         let toolbar = PxRect::new(0.0, 0.0, 1920.0, 33.0);

@@ -28,6 +28,7 @@ pub struct Chrome {
     pub toolbar: ToolbarState,
     icon_atlas: Option<ID2D1Bitmap>,
     brushes: Option<ChromeBrushes>,
+    fonts: Option<status::Fonts>,
 }
 
 #[derive(Clone)]
@@ -47,7 +48,15 @@ impl Chrome {
             toolbar: ToolbarState::default(),
             icon_atlas: None,
             brushes: None,
+            fonts: None,
         }
+    }
+
+    pub fn fonts(&mut self, scale: f32) -> Option<status::Fonts> {
+        if self.fonts.as_ref().is_none_or(|fonts| fonts.scale != scale) {
+            self.fonts = status::Fonts::new(scale).ok();
+        }
+        self.fonts.clone()
     }
 
     pub unsafe fn draw(
@@ -134,11 +143,13 @@ impl Chrome {
         };
 
         unsafe {
-            target.FillRectangle(&layout.toolbar.as_d2d(), &brushes.chrome);
+            if include_toolbar {
+                target.FillRectangle(&layout.toolbar.as_d2d(), &brushes.chrome);
+                target.FillRectangle(&layout.toolbar_bottom_rule.as_d2d(), &brushes.divider);
+            }
             target.FillRectangle(&layout.menu.as_d2d(), &brushes.chrome);
             target.FillRectangle(&layout.status.as_d2d(), &brushes.chrome);
             target.FillRectangle(&layout.menu_bottom_rule.as_d2d(), &brushes.divider);
-            target.FillRectangle(&layout.toolbar_bottom_rule.as_d2d(), &brushes.divider);
             target.FillRectangle(&layout.status_top_rule.as_d2d(), &brushes.divider);
         }
 

@@ -38,7 +38,12 @@ pub fn run() -> Result<(), WinError> {
             .first()
             .and_then(|path| resolve_explorer_archive_selection(path, launch_window))
     });
-    let fit_on_startup = settings.auto_resize
+    let opening_pdf = initial_archive_selection.is_none()
+        && paths
+            .first()
+            .is_some_and(|path| MediaKind::of(path) == MediaKind::Pdf);
+    let fit_on_startup = !opening_pdf
+        && settings.auto_resize
         && (remote_url.is_some() || initial_archive_selection.is_some() || !paths.is_empty());
     let always_on_top = settings.always_on_top;
     let raw_state = Box::into_raw(Box::new(AppState::new(settings)?));
@@ -97,7 +102,7 @@ pub fn run() -> Result<(), WinError> {
         {
             eprintln!("KGen View could not start the periodic update check timer.");
         }
-        if !state.startup_window_pending {
+        if !state.startup_window_pending && !opening_pdf {
             show_main_window(hwnd);
         }
     }

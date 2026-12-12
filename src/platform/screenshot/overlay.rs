@@ -4,10 +4,10 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BLACK_BRUSH, BeginPaint, CombineRgn, CreateRectRgn, DeleteObject, EndPaint, FillRect,
-            FrameRect, GetMonitorInfoW, GetStockObject, HBRUSH, HGDIOBJ, HRGN, InvalidateRect,
-            InvalidateRgn, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT,
-            RGN_DIFF, RGN_ERROR, RGN_XOR, SetWindowRgn, UpdateWindow, WHITE_BRUSH,
+            BLACK_BRUSH, BeginPaint, CombineRgn, CreateRectRgn, DC_BRUSH, DeleteObject, EndPaint,
+            FillRect, FrameRect, GetMonitorInfoW, GetStockObject, HBRUSH, HGDIOBJ, HRGN,
+            InvalidateRect, InvalidateRgn, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+            PAINTSTRUCT, RGN_ERROR, RGN_XOR, SetDCBrushColor, UpdateWindow,
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -29,8 +29,8 @@ use crate::ui::screenshot::{Action, CaptureToolbar};
 
 const CLASS: PCWSTR = w!("KGenView.CaptureOverlay");
 const NON_FULLSCREEN: PCWSTR = w!("NonRudeHWND");
-const REDRAW_TIMER: usize = 0x4b48;
-const REDRAW_INTERVAL_MS: u32 = 16;
+const ENTRANCE_TIMER: usize = 0x4b48;
+const CLEAR_KEY: COLORREF = COLORREF(0x00ff00ff);
 
 #[derive(Clone, Copy)]
 struct Drag {
@@ -58,7 +58,7 @@ struct OverlayState {
     frame: Option<DesktopFrame>,
     drag: Cell<Option<Drag>>,
     displayed: Cell<Option<RECT>>,
-    timer_active: Cell<bool>,
+    pending: Cell<Option<RECT>>,
     completed: Cell<Option<Completion>>,
     eyedropper: Cell<bool>,
     eyedropper_click: Cell<bool>,
@@ -130,7 +130,7 @@ impl CaptureSession {
                 .transpose()?,
             drag: Cell::new(None),
             displayed: Cell::new(None),
-            timer_active: Cell::new(false),
+            pending: Cell::new(None),
             completed: Cell::new(None),
             eyedropper: Cell::new(false),
             eyedropper_click: Cell::new(false),
@@ -173,8 +173,13 @@ impl CaptureSession {
             )
             .map_err(|error| error.to_string())?;
             if !freeze {
-                SetLayeredWindowAttributes(hwnd, COLORREF(0), DESKTOP_SHADE_ALPHA, LWA_ALPHA)
-                    .map_err(|error| error.to_string())?;
+                SetLayeredWindowAttributes(
+                    hwnd,
+                    CLEAR_KEY,
+                    DESKTOP_SHADE_ALPHA,
+                    LWA_ALPHA | LWA_COLORKEY,
+                )
+                .map_err(|error| error.to_string())?;
             }
             SetWindowPos(
                 hwnd,
@@ -196,6 +201,9 @@ impl CaptureSession {
             CaptureToolbar::new(hwnd, info.rcWork, dpi, spanish, freeze)
                 .map_err(|error| format!("No se pudo abrir la barra de captura: {error}"))?,
         );
+        unsafe {
+            SetTimer(Some(hwnd), ENTRANCE_TIMER, 15, None);
+        }
         super::CAPTURE_SESSION_ACTIVE.set(true);
         Ok(session)
     }
@@ -210,15 +218,22 @@ impl CaptureSession {
 
     pub(super) fn sync_toolbar(&mut self) -> Result<(), String> {
         if let Some(toolbar) = &mut self.toolbar {
+            let entering = toolbar.entering();
             toolbar
-                .set_selecting(self.state.displayed.get().is_some())
+                .set_selecting(
+                    self.state.drag.get().is_some(),
+                    self.state.pending.get().map(dimensions),
+                )
                 .map_err(|error| error.to_string())?;
+            if entering && !toolbar.entering() {
+                let _ = unsafe { KillTimer(Some(self.hwnd), ENTRANCE_TIMER) };
+            }
         }
         Ok(())
     }
 
     pub(super) fn toolbar_input(&mut self, command: u32, point: LPARAM) -> Result<(), String> {
-        if self.completion().is_some() {
+        if self.completion().is_some() || self.state.drag.get().is_some() {
             return Ok(());
         }
         let action = self
@@ -229,12 +244,15 @@ impl CaptureSession {
             .map_err(|error| error.to_string())?
             .flatten();
         match action {
-            Some(Action::FullScreen) => self
-                .state
-                .finish(self.hwnd, Completion::Save(self.state.monitor)),
+            Some(Action::FullScreen) => self.state.finish(
+                self.hwnd,
+                Completion::Save(self.state.pending.get().unwrap_or(self.state.monitor)),
+            ),
             Some(Action::Cancel) => self.state.finish(self.hwnd, Completion::Cancel),
             Some(Action::Freeze) => self.toggle_frozen()?,
             Some(Action::Eyedropper) => {
+                self.state.pending.set(None);
+                self.state.visual_selection(self.hwnd, None);
                 let active = !self.state.eyedropper.get();
                 self.state.eyedropper.set(active);
                 if let Some(toolbar) = &mut self.toolbar {
@@ -338,9 +356,9 @@ impl CaptureSession {
             if !frozen {
                 let _ = SetLayeredWindowAttributes(
                     self.hwnd,
-                    COLORREF(0),
+                    CLEAR_KEY,
                     DESKTOP_SHADE_ALPHA,
-                    LWA_ALPHA,
+                    LWA_ALPHA | LWA_COLORKEY,
                 );
             }
             let _ = SetWindowPos(
@@ -413,17 +431,10 @@ impl OverlayState {
 
     fn stop_drag(&self, hwnd: HWND) {
         self.drag.set(None);
-        self.stop_timer(hwnd);
         unsafe {
             if GetCapture() == hwnd {
                 let _ = ReleaseCapture();
             }
-        }
-    }
-
-    fn stop_timer(&self, hwnd: HWND) {
-        if self.timer_active.replace(false) {
-            let _ = unsafe { KillTimer(Some(hwnd), REDRAW_TIMER) };
         }
     }
 
@@ -433,36 +444,19 @@ impl OverlayState {
         if previous == next {
             return;
         }
-        if self.frame.is_some() {
-            // Repaint the highlight change plus the old and new outlines.
-            if let (Some(a), Some(b)) = (previous, next) {
-                let a = Region::new(a);
-                let b = Region::new(b);
-                unsafe {
-                    if a.combine(&b, RGN_XOR) {
-                        let _ = InvalidateRgn(hwnd, Some(a.0), false);
-                    } else {
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
+        // Repaint the highlight change plus the old and new outlines.
+        if let (Some(a), Some(b)) = (previous, next) {
+            let a = Region::new(a);
+            let b = Region::new(b);
+            unsafe {
+                if a.combine(&b, RGN_XOR) {
+                    let _ = InvalidateRgn(hwnd, Some(a.0), false);
+                } else {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-            } else if let Some(rect) = previous.or(next) {
-                let _ = unsafe { InvalidateRect(Some(hwnd), Some(&rect), false) };
             }
-        } else {
-            let (width, height) = dimensions(self.desktop);
-            let region = Region::new(RECT {
-                right: width,
-                bottom: height,
-                ..RECT::default()
-            });
-            let changed = next.is_none_or(|rect| region.combine(&Region::new(rect), RGN_DIFF));
-            if changed
-                && !region.0.is_invalid()
-                && unsafe { SetWindowRgn(hwnd, Some(region.0), true) } != 0
-            {
-                // Windows owns the region after SetWindowRgn succeeds.
-                std::mem::forget(region);
-            }
+        } else if let Some(rect) = previous.or(next) {
+            let _ = unsafe { InvalidateRect(Some(hwnd), Some(&rect), false) };
         }
         for rect in [previous, next].into_iter().flatten() {
             invalidate_outline(hwnd, rect);
@@ -496,10 +490,18 @@ unsafe extern "system" fn window_proc(
                     frame.paint(hdc, paint.rcPaint, rect);
                 } else {
                     let _ = FillRect(hdc, &paint.rcPaint, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                    // A keyed area passes clicks through. Only use it while we own mouse capture.
+                    if state.drag.get().is_some()
+                        && let Some(area) = rect
+                    {
+                        SetDCBrushColor(hdc, CLEAR_KEY);
+                        FillRect(hdc, &area, HBRUSH(GetStockObject(DC_BRUSH).0));
+                    }
                 }
                 if let Some(rect) = rect {
                     let _ = FrameRect(hdc, &expand(rect, 2), HBRUSH(GetStockObject(BLACK_BRUSH).0));
-                    let _ = FrameRect(hdc, &expand(rect, 1), HBRUSH(GetStockObject(WHITE_BRUSH).0));
+                    SetDCBrushColor(hdc, COLORREF(0x00428dff));
+                    FrameRect(hdc, &expand(rect, 1), HBRUSH(GetStockObject(DC_BRUSH).0));
                 }
                 let _ = EndPaint(hwnd, &paint);
             }
@@ -521,6 +523,8 @@ unsafe extern "system" fn window_proc(
                 && state.drag.get().is_none()
                 && let Some(point) = state.event_point(lparam)
             {
+                state.pending.set(None);
+                state.visual_selection(hwnd, None);
                 state.drag.set(Some(Drag {
                     start: point,
                     end: point,
@@ -539,28 +543,11 @@ unsafe extern "system" fn window_proc(
             {
                 drag.end = point;
                 state.drag.set(Some(drag));
-                if !state.timer_active.get() {
-                    let timer =
-                        unsafe { SetTimer(Some(hwnd), REDRAW_TIMER, REDRAW_INTERVAL_MS, None) };
-                    state.timer_active.set(timer != 0);
-                    if timer == 0 {
-                        state.visual_selection(hwnd, selection(state.desktop, drag));
-                    }
-                }
+                state.visual_selection(hwnd, selection(state.desktop, drag));
             }
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == REDRAW_TIMER => {
-            state.stop_timer(hwnd);
-            state.visual_selection(
-                hwnd,
-                state
-                    .drag
-                    .get()
-                    .and_then(|drag| selection(state.desktop, drag)),
-            );
-            LRESULT(0)
-        }
+        WM_TIMER if wparam.0 == ENTRANCE_TIMER => LRESULT(0),
         WM_LBUTTONUP => {
             if state.eyedropper_click.replace(false) {
                 if let Some(point) = state.event_point(lparam) {
@@ -578,7 +565,13 @@ unsafe extern "system" fn window_proc(
                     drag.end = point;
                 }
                 if let Some(rect) = selection(state.desktop, drag) {
-                    state.finish(hwnd, Completion::Save(rect));
+                    state.pending.set(Some(rect));
+                    state.stop_drag(hwnd);
+                    state.visual_selection(hwnd, Some(rect));
+                    if state.frame.is_none() {
+                        let area = to_client(rect, state.desktop);
+                        let _ = unsafe { InvalidateRect(Some(hwnd), Some(&area), false) };
+                    }
                 } else {
                     state.stop_drag(hwnd);
                     state.visual_selection(hwnd, None);
@@ -587,8 +580,11 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
-            if state.drag.get().is_none() {
-                state.finish(hwnd, Completion::Save(state.monitor));
+            if state.drag.get().is_none() && lparam.0 & (1 << 30) == 0 && !state.eyedropper.get() {
+                state.finish(
+                    hwnd,
+                    Completion::Save(state.pending.get().unwrap_or(state.monitor)),
+                );
             }
             LRESULT(0)
         }
@@ -600,8 +596,8 @@ unsafe extern "system" fn window_proc(
             state.finish(hwnd, Completion::Cancel);
             LRESULT(0)
         }
-        WM_CAPTURECHANGED if state.drag.get().is_some() => {
-            state.finish(hwnd, Completion::Cancel);
+        WM_CAPTURECHANGED if state.drag.take().is_some() => {
+            state.visual_selection(hwnd, None);
             LRESULT(0)
         }
         WM_CAPTURECHANGED if state.eyedropper_click.replace(false) => LRESULT(0),
@@ -709,6 +705,40 @@ impl Drop for Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn live_drag_requires_confirmation() -> Result<(), String> {
+        let instance = HINSTANCE(
+            unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }
+                .map_err(|e| e.to_string())?
+                .0,
+        );
+        CaptureSession::register(instance)?;
+        let mut session = CaptureSession::new(HWND::default(), instance, true, false)?;
+        let hwnd = session.window();
+        let send = |msg, x: isize, y: isize| unsafe {
+            SendMessageW(hwnd, msg, Some(WPARAM(0)), Some(LPARAM((y << 16) | x)))
+        };
+        send(WM_LBUTTONDOWN, 10, 10);
+        session.sync_toolbar()?;
+        for n in 1..=100 {
+            send(WM_MOUSEMOVE, 10 + n, 10 + n);
+            assert!(session.state.displayed.get().is_some());
+        }
+        send(WM_LBUTTONUP, 110, 110);
+        session.sync_toolbar()?;
+        assert!(session.completion().is_none());
+        assert_eq!(
+            session.state.pending.get().map(dimensions),
+            Some((101, 101))
+        );
+        unsafe { SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), None) };
+        assert!(
+            matches!(session.completion(),Some(Completion::Save(rect)) if dimensions(rect)==(101,101))
+        );
+        Ok(())
+    }
 
     #[test]
     fn selection_includes_the_last_pixel_in_either_drag_direction() {

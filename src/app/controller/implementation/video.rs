@@ -54,6 +54,12 @@ fn canvas_click_action(point: POINT, edges: Option<EdgeLayout>) -> CanvasClick {
     }
 }
 
+fn scrub_due(last: Option<(Instant, i64)>, now: Instant, position: i64) -> bool {
+    last.is_none_or(|(at, ms)| {
+        ms != position && now.duration_since(at) >= Duration::from_millis(50)
+    })
+}
+
 fn panel_pointer_input(
     message: u32,
     hit: Option<Hit>,
@@ -170,6 +176,7 @@ struct VideoPanel {
     painted_activity: Option<Activity>,
     cursor_activity: Instant,
     seek_emphasis: f32,
+    scrub: Option<(Instant, i64)>,
     seek_animation_at: Instant,
     preview_frame: Option<PreviewFrame>,
 }
@@ -198,6 +205,7 @@ impl VideoPanel {
             painted_activity: None,
             cursor_activity: Instant::now(),
             seek_emphasis: 0.0,
+            scrub: None,
             seek_animation_at: Instant::now(),
             preview_frame: None,
         }
@@ -236,6 +244,7 @@ impl VideoPanel {
         self.cursor_activity = Instant::now();
         self.reveal = Reveal::default();
         self.seek_emphasis = 0.0;
+        self.scrub = None;
         self.seek_animation_at = Instant::now();
         if let Some(menu) = &mut self.menu {
             menu.close();
@@ -1021,6 +1030,20 @@ impl AppState {
             .drag
             .or(panel.seek_hover)
             .map(|fraction| (status.duration_ms as f64 * f64::from(fraction)) as i64);
+        // Only submit another decoder request once the previous frame has arrived.
+        if panel.drag.is_some()
+            && let Some(position) = target_preview
+            && !view.playhead.seeking()
+            && scrub_due(panel.scrub, now, position)
+            && let Some(playback) = &view.playback
+        {
+            if panel.scrub.is_none() {
+                view.previous_position = Some(status.elapsed_ms);
+            }
+            let id = view.playhead.seek(position, now);
+            playback.seek(self.generation, id, position, now);
+            panel.scrub = Some((now, position));
+        }
         let mut preview_changed = false;
         if let Some(preview) = &mut view.preview {
             if let Some(position) = target_preview {
@@ -1215,10 +1238,21 @@ impl AppState {
         if message != WM_CAPTURECHANGED {
             panel.reveal.pointer(true, true, Instant::now());
         }
+        if message == WM_CAPTURECHANGED {
+            panel.scrub = None;
+        }
         if let Some(fraction) = seek {
+            if self.settings.video_sounds {
+                crate::platform::sounds::play(crate::platform::sounds::Sound::Click);
+            }
+            let scrubbed = panel.scrub.take().is_some();
+            let previous = view.previous_position;
             let position = (view.status.duration_ms as f64 * f64::from(fraction)).round() as i64;
             self.close_video_menu();
             self.video_seek_to(position);
+            if scrubbed && let Some(view) = self.video.as_deref_mut() {
+                view.previous_position = previous;
+            }
             return;
         }
         if let Some(action) = click {
@@ -1513,6 +1547,9 @@ impl AppState {
     }
 
     fn video_action(&mut self, action: Action) {
+        if self.settings.video_sounds {
+            crate::platform::sounds::play(crate::platform::sounds::Sound::Click);
+        }
         if action != Action::More {
             self.close_video_menu();
         }
@@ -1529,6 +1566,16 @@ impl AppState {
 mod tests {
     use super::*;
 
+    #[test]
+    fn scrub_limits_decoder_work_and_skips_duplicate_frames() {
+        let now = Instant::now();
+        let last = Some((now, 20));
+        assert!(scrub_due(None, now, 20));
+        assert!(!scrub_due(last, now, 90));
+        let later = now + Duration::from_millis(55);
+        assert!(!scrub_due(last, later, 20));
+        assert!(scrub_due(last, later, 90));
+    }
     #[test]
     fn clicking_the_hidden_panel_zone_reveals_controls_without_toggling_playback() {
         let client = RECT {

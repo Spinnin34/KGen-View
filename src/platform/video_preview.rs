@@ -78,14 +78,17 @@ impl Preview {
                     let request = requests.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if let Some((id, position)) = request {
                         if reader.is_none() {
-                            reader = Reader::open(worker_path.clone()).ok();
+                            reader = Reader::open(worker_path.clone())
+                                .inspect_err(|error| eprintln!("Opening timeline preview: {error}"))
+                                .ok();
                         }
                         let frame_result = reader
                             .as_ref()
                             .map(|reader| reader.frame(position, id, &latest));
                         let frame = match frame_result {
                             Some(Ok(frame)) => frame,
-                            Some(Err(_)) => {
+                            Some(Err(error)) => {
+                                eprintln!("Decoding timeline preview: {error}");
                                 reader = None;
                                 None
                             }
@@ -103,6 +106,7 @@ impl Preview {
                         break;
                     }
                 }
+                drop(reader);
                 let _ = unsafe { MFShutdown() };
                 unsafe { CoUninitialize() };
             })?;
@@ -171,11 +175,20 @@ struct Reader {
 
 impl Reader {
     fn open(path: PathBuf) -> Result<Self> {
+        Self::with_scaling(&path, true).or_else(|_| Self::with_scaling(&path, false))
+    }
+
+    fn with_scaling(path: &std::path::Path, resize: bool) -> Result<Self> {
         unsafe {
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 1)?;
             let attrs = attrs.ok_or_else(windows::core::Error::from_thread)?;
-            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+            let processing = if resize {
+                MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING
+            } else {
+                MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING
+            };
+            attrs.SetUINT32(&processing, 1)?;
             let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
             let source = MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), &attrs)?;
             let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -184,13 +197,24 @@ impl Reader {
             let format = MFCreateMediaType()?;
             format.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             format.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            if resize {
+                // Scale in the decoder pipeline instead of copying a full RGB frame per sample.
+                let native = source.GetNativeMediaType(video, 0)?;
+                let size = native.GetUINT64(&MF_MT_FRAME_SIZE)?;
+                let (w, h) = (size >> 32, size & 0xffff_ffff);
+                if w > 0 && h > 0 {
+                    let scale = (192.0 / w as f64).min(108.0 / h as f64);
+                    let even = |v: u64| ((v as f64 * scale).round() as u64).max(2) & !1;
+                    format.SetUINT64(&MF_MT_FRAME_SIZE, (even(w) << 32) | even(h))?;
+                }
+            }
             source.SetCurrentMediaType(video, None, &format)?;
             let actual = source.GetCurrentMediaType(video)?;
             let size = actual.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (width, height) = ((size >> 32) as u32, size as u32);
             let stride = actual
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                .map_or((width * 4) as i32, |v| v as i32);
+                .map_or(width.saturating_mul(4) as i32, |v| v as i32);
             if width == 0
                 || height == 0
                 || width > 8192
@@ -223,9 +247,11 @@ impl Reader {
                 },
             };
             self.source.SetCurrentPosition(&GUID::zeroed(), &position)?;
-            let deadline = Instant::now() + Duration::from_millis(800);
+            // Long GOPs can require hundreds of frames after a seek (e.g. 16 s at 60 fps).
+            // New pointer positions still cancel the old request after each sample.
+            let deadline = Instant::now() + Duration::from_secs(4);
             let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-            for _ in 0..180 {
+            for _ in 0..1200 {
                 if latest.load(Ordering::Acquire) != id || Instant::now() >= deadline {
                     return Ok(None);
                 }

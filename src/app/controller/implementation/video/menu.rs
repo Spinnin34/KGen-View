@@ -112,6 +112,12 @@ impl AppState {
                     ),
                     MenuRow::new(tr("Repetir vídeo", "Loop video"), "", MenuCommand::Loop)
                         .selected(prefs.looping),
+                    MenuRow::new(
+                        tr("Sonidos de interfaz", "Interface sounds"),
+                        "",
+                        MenuCommand::Sounds,
+                    )
+                    .selected(self.settings.video_sounds),
                 ];
                 if self.catalog.files.len() > 1 {
                     rows.push(MenuRow::new(
@@ -380,7 +386,17 @@ impl AppState {
                 .and_then(|menu| menu.take_command_at(row)),
         };
         let Some(command) = command else { return };
+        if command != MenuCommand::Sounds && self.settings.video_sounds {
+            crate::platform::sounds::play(crate::platform::sounds::Sound::Click);
+        }
         match command {
+            MenuCommand::Sounds => {
+                self.settings.video_sounds = !self.settings.video_sounds;
+                self.settings.save_video_preferences();
+                if self.settings.video_sounds {
+                    crate::platform::sounds::play(crate::platform::sounds::Sound::Enable);
+                }
+            }
             MenuCommand::Page(page) => {
                 if let Some(menu) = self.video_menu_mut() {
                     menu.change_page(page);

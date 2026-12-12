@@ -20,10 +20,8 @@ use windows::{
             CloseHandle, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM,
             LRESULT, SYSTEMTIME, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
-        Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT},
         System::{
             Com::CoTaskMemFree,
-            Diagnostics::Debug::MessageBeep,
             LibraryLoader::GetModuleHandleW,
             Recovery::{RESTART_NO_REBOOT, RegisterApplicationRestart},
             SystemInformation::GetSystemTime,
@@ -726,7 +724,7 @@ fn notify_capture(spanish: bool, copied: bool) {
             ),
         };
         let xml = format!(
-            "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual></toast>"
+            "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual><audio silent=\"true\"/></toast>"
         );
         let document = XmlDocument::new()?;
         document.LoadXml(&windows::core::HSTRING::from(xml))?;
@@ -740,16 +738,7 @@ fn notify_capture(spanish: bool, copied: bool) {
 }
 
 fn play_capture_sound() {
-    unsafe {
-        let played = PlaySoundW(
-            w!("SystemAsterisk"),
-            None,
-            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
-        );
-        if !played.as_bool() {
-            let _ = MessageBeep(MB_ICONASTERISK);
-        }
-    }
+    super::sounds::play(super::sounds::Sound::Capture);
 }
 
 fn pictures_capture_dir() -> Result<PathBuf, String> {

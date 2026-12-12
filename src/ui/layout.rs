@@ -104,7 +104,13 @@ pub struct ChromeLayout {
 }
 
 impl ChromeLayout {
-    pub fn calculate(hwnd: HWND, client: RECT, fullscreen: bool, update_available: bool) -> Self {
+    pub fn calculate(
+        hwnd: HWND,
+        client: RECT,
+        fullscreen: bool,
+        pdf: bool,
+        update_available: bool,
+    ) -> Self {
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         let scale = dpi as f32 / 96.0;
         let width = client.right.max(1) as f32;
@@ -113,7 +119,7 @@ impl ChromeLayout {
         let toolbar_height = if fullscreen {
             0.0
         } else {
-            px(TOOLBAR_DIP, scale)
+            px(if pdf { 43.0 } else { TOOLBAR_DIP }, scale)
         };
         let status_height = if fullscreen {
             0.0
@@ -167,7 +173,7 @@ impl ChromeLayout {
         }
 
         let mut placed = Vec::new();
-        if !fullscreen {
+        if !fullscreen && !pdf {
             let button = px(BUTTON_DIP, scale);
             let gap = px(GROUP_GAP_DIP, scale);
             let edge = px(EDGE_DIP, scale);

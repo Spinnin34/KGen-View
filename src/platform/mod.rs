@@ -15,3 +15,5 @@ pub mod theme;
 pub mod tray;
 pub mod updater;
 pub mod video_preview;
+
+pub(crate) mod sounds;

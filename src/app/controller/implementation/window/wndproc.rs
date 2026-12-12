@@ -92,6 +92,9 @@ pub(super) unsafe extern "system" fn window_proc(
                     );
                 }
             }
+            if !minimized && state.pdf_is_active() {
+                state.pdf_resize();
+            }
             if !minimized && state.auto_advance {
                 unsafe {
                     let _ = SetTimer(
@@ -240,9 +243,6 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_KEYDOWN => {
             if wparam.0 == VK_F10.0 as usize {
-                if state.pdf_is_active() {
-                    return LRESULT(0);
-                }
                 if lparam.0 & (1 << 30) == 0 {
                     post_menu(hwnd, KEYBOARD_MENU);
                 }
@@ -299,10 +299,11 @@ pub(super) unsafe extern "system" fn window_proc(
                 || state.pdf_selection_begin(point)
             {
                 unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     SetCapture(hwnd);
                 }
             } else if state.chrome.menu.press(&layout, point).is_some()
-                || state.chrome.toolbar.press(&layout, point).is_some()
+                || (!state.pdf_is_active() && state.chrome.toolbar.press(&layout, point).is_some())
             {
                 unsafe {
                     SetCapture(hwnd);
@@ -325,9 +326,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             let point = point_from_lparam(lparam);
-            if state.pdf_is_active() {
-                state.pdf_toolbar_hover(point);
-            }
+            let pdf_changed = state.pdf_is_active() && state.pdf_toolbar_hover(point);
             if state.pdf_selection_move(point) {
                 unsafe {
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -338,8 +337,9 @@ pub(super) unsafe extern "system" fn window_proc(
             let was_hovered =
                 state.chrome.menu.hovered.is_some() || state.chrome.toolbar.hovered.is_some();
             let menu_changed = state.chrome.menu.update_hover(&layout, point);
-            let toolbar_changed = state.chrome.toolbar.update_hover(&layout, point);
-            if menu_changed || toolbar_changed {
+            let toolbar_changed =
+                !state.pdf_is_active() && state.chrome.toolbar.update_hover(&layout, point);
+            if menu_changed || toolbar_changed || pdf_changed {
                 unsafe {
                     if !was_hovered {
                         let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -426,9 +426,11 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
+            let pdf_changed =
+                state.pdf_is_active() && state.pdf_toolbar_hover(POINT { x: -1, y: -1 });
             let menu = state.chrome.menu.hovered.take();
             let toolbar = state.chrome.toolbar.hovered.take();
-            if menu.is_some() || toolbar.is_some() {
+            if menu.is_some() || toolbar.is_some() || pdf_changed {
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
