@@ -17,8 +17,10 @@ use windows::{
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         },
         UI::WindowsAndMessaging::{
-            SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MOUSEMOVE,
+            GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowDisplayAffinity, GetWindowLongPtrW,
+            SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+            SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE,
+            WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_TRANSPARENT,
         },
     },
     core::{Result, w},
@@ -193,7 +195,8 @@ pub(crate) struct CaptureToolbar {
     hovered: Option<Action>,
     pressed: Option<Action>,
     hint: Layer,
-    hint_atlas: ID2D1Bitmap,
+    last_color: Option<(u32, bool)>,
+    animate: bool,
     font: IDWriteTextFormat,
     spanish: bool,
 }
@@ -227,7 +230,8 @@ impl CaptureToolbar {
             origin,
             size,
             scale,
-            hint_atlas: atlas(hint.target())?,
+            last_color: None,
+            animate: animate != 0,
             hint,
             font: text_format(
                 &fonts,
@@ -297,10 +301,12 @@ impl CaptureToolbar {
                     }
                     .to_owned(),
                     Action::Eyedropper => tr("Pipeta", "Pick color").to_owned(),
-                    Action::FullScreen => self.selection.map_or_else(
-                        || tr("Pantalla", "Screen").to_owned(),
-                        |(w, h)| format!("{w} × {h}"),
-                    ),
+                    Action::FullScreen => if self.selection.is_some() {
+                        tr("Confirmar", "Confirm")
+                    } else {
+                        tr("Pantalla", "Screen")
+                    }
+                    .to_owned(),
                     Action::Cancel => tr("Salir · Esc", "Exit · Esc").to_owned(),
                 };
                 let rect = button_rect(action).scaled(self.scale);
@@ -344,14 +350,55 @@ impl CaptureToolbar {
         } else if self.entering() && self.pressed.is_none() {
             self.motion = entrance(self.start.elapsed().as_secs_f32(), self.scale);
         }
-        if selecting && self.layer.visible {
+        if selecting {
+            self.hint.hide();
             self.hovered = None;
             self.pressed = None;
-            self.hide();
-        } else if !selecting && (!self.layer.visible || changed || old != self.motion) {
+        }
+        if changed || old != self.motion {
             self.draw()?;
         }
         Ok(())
+    }
+
+    pub(crate) fn detach_for_exit(&mut self) -> bool {
+        if !self.animate || !self.layer.visible {
+            return false;
+        }
+        self.hint.hide();
+        let hwnd = self.layer.window();
+        unsafe {
+            let mut affinity = 0;
+            if GetWindowDisplayAffinity(hwnd, &mut affinity).is_err()
+                || affinity != WDA_EXCLUDEFROMCAPTURE.0
+            {
+                return false;
+            }
+            SetWindowLongPtrW(self.hint.window(), GWLP_HWNDPARENT, 0);
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_TRANSPARENT.0 as isize);
+            if SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0) == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn start_exit(&mut self) {
+        self.start = Instant::now();
+    }
+
+    pub(crate) fn exit_frame(&mut self) -> Result<bool> {
+        let remaining = 0.265 - self.start.elapsed().as_secs_f32();
+        if remaining <= 0.0 {
+            return Ok(false);
+        }
+        let next = entrance(remaining, self.scale);
+        if self.motion != next {
+            self.motion = next;
+            self.draw()?;
+        }
+        Ok(true)
     }
 
     pub(crate) fn set_frozen(&mut self, frozen: bool) -> Result<()> {
@@ -383,14 +430,24 @@ impl CaptureToolbar {
         copied: bool,
     ) -> Result<()> {
         let origin = hint_origin(point, work, self.scale);
-        self.draw_hint(
-            origin,
-            label,
-            Some((color, if copied { Icon::Check } else { Icon::Picker })),
-        )
+        if self.hint.visible && self.last_color == Some((color, copied)) {
+            return unsafe {
+                SetWindowPos(
+                    self.hint.window(),
+                    None,
+                    origin.x,
+                    origin.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+        }
+        self.draw_hint(origin, label, Some((color, copied)))
     }
 
-    fn draw_hint(&mut self, origin: POINT, label: &str, color: Option<(u32, Icon)>) -> Result<()> {
+    fn draw_hint(&mut self, origin: POINT, label: &str, color: Option<(u32, bool)>) -> Result<()> {
+        self.last_color = color;
         let scale = self.scale;
         let size = SIZE {
             cx: (108.0 * scale).round().max(1.0) as i32,
@@ -405,23 +462,18 @@ impl CaptureToolbar {
                         .as_rounded(8.0 * scale),
                     &brush,
                 );
-                if let Some((color, icon)) = color {
+                if let Some((color, copied)) = color {
                     let chip = PxRect::new(5.0, 4.0, 27.0, 26.0)
                         .scaled(scale)
                         .as_rounded(8.0 * scale);
                     brush.SetColor(&rgb(color));
                     target.FillRoundedRectangle(&chip, &brush);
                     brush.SetColor(&rgb(0xffffff));
-                    target.DrawRoundedRectangle(&chip, &brush, scale, None);
-                    let [_, r, g, b] = color.to_be_bytes();
-                    let light =
-                        299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) > 128000;
-                    draw_icon(
-                        target,
-                        &self.hint_atlas,
-                        icon,
-                        light,
-                        PxRect::new(9., 8., 23., 22.).scaled(scale),
+                    target.DrawRoundedRectangle(
+                        &chip,
+                        &brush,
+                        if copied { 2.0 * scale } else { scale },
+                        None,
                     );
                 }
                 brush.SetColor(&rgb(0xffffff));

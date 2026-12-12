@@ -107,13 +107,13 @@ La opción **Guardar como** también ofrece los codificadores disponibles y cons
 
 Activa **Opciones → Captura rectangular** y pulsa `Ctrl + Win + Z`. La barra negra muestra cinco botones. Pasa el puntero sobre uno para ver su nombre.
 
-- **Recorte** permite marcar otra zona o salir de la pipeta. Arrastra y suelta para revisar el área. Pulsa la marca de confirmación o `Enter` para guardarla.
+- **Recorte** guarda la zona al soltar el botón del ratón. Un clic sin arrastrar cancela la captura.
 - **Pausa y reproducción** alternan entre congelar el escritorio y verlo en directo. También puedes cambiar este ajuste en **Opciones → Congelar capturas**.
-- **Pipeta** muestra el color y su código hexadecimal junto al puntero. Cada clic copia un color. Vuelve a pulsar la pipeta para salir de ese modo.
-- **Monitor** captura la pantalla donde estaba el cursor al abrir la barra. Con una selección, cambia a la marca de confirmación.
+- **Pipeta** muestra el color y su código junto al cursor. Cada clic copia el valor hexadecimal. Vuelve a pulsar la pipeta para salir de ese modo.
+- **Monitor** prepara la captura de la pantalla donde estaba el cursor al abrir la barra. Pulsa la marca de confirmación para guardarla. También puedes pulsar `Enter` dos veces.
 - **Salir** o `Esc` cancela la captura.
 
-KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**. Al terminar, muestra una notificación de Windows y reproduce el sonido de cierre de cámara de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas**.
+KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas**.
 
 | Acción | Atajo |
 |---|---|

@@ -56,7 +56,20 @@ fn selection(desktop: RECT, drag: Drag) -> Option<RECT> {
     (width >= 2 && height >= 2).then_some(rect)
 }
 
+struct PickerCursor(HCURSOR);
+impl Drop for PickerCursor {
+    fn drop(&mut self) {
+        unsafe {
+            if GetCursor() == self.0 {
+                let _ = SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+            }
+            let _ = DestroyCursor(self.0);
+        }
+    }
+}
+
 struct OverlayState {
+    picker_cursor: PickerCursor,
     desktop: RECT,
     monitor: RECT,
     frame: Option<DesktopFrame>,
@@ -158,7 +171,19 @@ impl CaptureSession {
         let mut dpi = 96;
         let mut dpi_y = 96;
         let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) };
+        let picker = unsafe {
+            CreateIconFromResourceEx(
+                include_bytes!(concat!(env!("OUT_DIR"), "/picker.cursor")),
+                false,
+                0x30000,
+                0,
+                0,
+                LR_DEFAULTSIZE,
+            )
+        }
+        .map_err(|e| e.to_string())?;
         let mut state = Box::new(OverlayState {
+            picker_cursor: PickerCursor(HCURSOR(picker.0)),
             desktop,
             monitor: intersect(desktop, info.rcMonitor),
             frame: freeze
@@ -175,10 +200,7 @@ impl CaptureSession {
             sample_requested: Cell::new(None),
             hiding_for_capture: Cell::new(false),
         });
-        let mut style = WS_EX_TOOLWINDOW;
-        if !freeze {
-            style |= WS_EX_LAYERED;
-        }
+        let style = WS_EX_TOOLWINDOW | WS_EX_LAYERED;
         let hwnd = unsafe {
             CreateWindowExW(
                 style,
@@ -211,15 +233,7 @@ impl CaptureSession {
                 Some(HANDLE(std::ptr::without_provenance_mut(1))),
             )
             .map_err(|error| error.to_string())?;
-            if !freeze {
-                SetLayeredWindowAttributes(
-                    hwnd,
-                    CLEAR_KEY,
-                    DESKTOP_SHADE_ALPHA,
-                    LWA_ALPHA | LWA_COLORKEY,
-                )
-                .map_err(|error| error.to_string())?;
-            }
+            session.set_opacity(freeze)?;
             SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
@@ -295,10 +309,10 @@ impl CaptureSession {
             .map_err(|error| error.to_string())?
             .flatten();
         match action {
-            Some(Action::FullScreen) => self.state.finish(
-                self.hwnd,
-                Completion::Save(self.state.pending.get().unwrap_or(self.state.monitor)),
-            ),
+            Some(Action::FullScreen) => {
+                self.set_picker(false)?;
+                self.state.monitor_click(self.hwnd);
+            }
             Some(Action::Cancel) => self.state.finish(self.hwnd, Completion::Cancel),
             Some(Action::Freeze) => self.toggle_frozen()?,
             Some(Action::Eyedropper | Action::Region) => {
@@ -337,12 +351,7 @@ impl CaptureSession {
         if self.state.frame.is_none() {
             if active {
                 // Keep the dimmer visible while reading the original desktop pixels.
-                let mut affinity = 0;
-                let excluded = unsafe {
-                    SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
-                        && GetWindowDisplayAffinity(self.hwnd, &mut affinity).is_ok()
-                        && affinity == WDA_EXCLUDEFROMCAPTURE.0
-                };
+                let excluded = self.exclude_overlay();
                 if !excluded {
                     // Older Windows versions can only mask the overlay with black.
                     let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE) };
@@ -360,16 +369,43 @@ impl CaptureSession {
         Ok(())
     }
 
+    fn exclude_overlay(&self) -> bool {
+        let mut affinity = 0;
+        unsafe {
+            SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
+                && GetWindowDisplayAffinity(self.hwnd, &mut affinity).is_ok()
+                && affinity == WDA_EXCLUDEFROMCAPTURE.0
+        }
+    }
+
     fn toggle_frozen(&mut self) -> Result<(), String> {
         self.set_picker(false)?;
         let frozen = self.state.frame.is_none();
         let next_frame = if frozen {
-            Some(self.capture_hidden(self.state.desktop, true)?)
+            Some(if self.exclude_overlay() {
+                let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+                let frame = DesktopFrame::grab(self.state.desktop, true);
+                let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE) };
+                frame?
+            } else {
+                let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE) };
+                self.capture_hidden(self.state.desktop, true)?
+            })
         } else {
             None
         };
+        // Avoid presenting an opaque black desktop when returning to live mode.
+        if !frozen {
+            self.set_opacity(false)?;
+        }
         self.state.frame = next_frame;
-        self.set_overlay_mode(frozen);
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+            let _ = UpdateWindow(self.hwnd);
+        }
+        if frozen {
+            self.set_opacity(true)?;
+        }
         if let Some(toolbar) = &mut self.toolbar {
             toolbar
                 .set_frozen(frozen)
@@ -403,35 +439,25 @@ impl CaptureSession {
         frame
     }
 
-    fn set_overlay_mode(&self, frozen: bool) {
+    fn set_opacity(&self, frozen: bool) -> Result<(), String> {
         unsafe {
-            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-            let style = if frozen {
-                style & !(WS_EX_LAYERED.0 as isize)
-            } else {
-                style | WS_EX_LAYERED.0 as isize
-            };
-            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style);
-            if !frozen {
-                let _ = SetLayeredWindowAttributes(
-                    self.hwnd,
-                    CLEAR_KEY,
-                    DESKTOP_SHADE_ALPHA,
-                    LWA_ALPHA | LWA_COLORKEY,
-                );
-            }
-            let _ = SetWindowPos(
+            SetLayeredWindowAttributes(
                 self.hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-            let _ = UpdateWindow(self.hwnd);
+                CLEAR_KEY,
+                if frozen { 255 } else { DESKTOP_SHADE_ALPHA },
+                if frozen {
+                    LWA_ALPHA
+                } else {
+                    LWA_ALPHA | LWA_COLORKEY
+                },
+            )
         }
+        .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn exit_toolbar(&mut self) -> Option<CaptureToolbar> {
+        let mut bar = self.toolbar.take()?;
+        bar.detach_for_exit().then_some(bar)
     }
 
     pub(super) fn capture(mut self, rect: RECT) -> Result<CapturePixels, String> {
@@ -479,6 +505,15 @@ impl OverlayState {
             x: self.desktop.left + i32::from(packed.0 as i16),
             y: self.desktop.top + i32::from((packed.0 >> 16) as i16),
         })
+    }
+
+    fn monitor_click(&self, hwnd: HWND) {
+        if self.pending.get().is_some() {
+            self.finish(hwnd, Completion::Save(self.monitor));
+        } else {
+            self.pending.set(Some(self.monitor));
+            self.visual_selection(hwnd, Some(self.monitor));
+        }
     }
 
     fn finish(&self, hwnd: HWND, completion: Completion) {
@@ -531,6 +566,10 @@ unsafe extern "system" fn window_proc(
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     };
     match message {
+        WM_SETCURSOR if state.eyedropper.get() => {
+            unsafe { SetCursor(Some(state.picker_cursor.0)) };
+            LRESULT(1)
+        }
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
@@ -629,27 +668,16 @@ unsafe extern "system" fn window_proc(
                 if let Some(point) = state.event_point(lparam) {
                     drag.end = point;
                 }
-                if let Some(rect) = selection(state.desktop, drag) {
-                    state.pending.set(Some(rect));
-                    state.stop_drag(hwnd);
-                    state.visual_selection(hwnd, Some(rect));
-                    if state.frame.is_none() {
-                        let area = to_client(rect, state.desktop);
-                        let _ = unsafe { InvalidateRect(Some(hwnd), Some(&area), false) };
-                    }
-                } else {
-                    state.stop_drag(hwnd);
-                    state.visual_selection(hwnd, None);
-                }
+                state.finish(
+                    hwnd,
+                    selection(state.desktop, drag).map_or(Completion::Cancel, Completion::Save),
+                );
             }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
             if state.drag.get().is_none() && lparam.0 & (1 << 30) == 0 && !state.eyedropper.get() {
-                state.finish(
-                    hwnd,
-                    Completion::Save(state.pending.get().unwrap_or(state.monitor)),
-                );
+                state.monitor_click(hwnd);
             }
             LRESULT(0)
         }
@@ -764,7 +792,7 @@ mod tests {
     }
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
-    fn live_drag_requires_confirmation() -> Result<(), String> {
+    fn live_drag_saves_on_release() -> Result<(), String> {
         let instance = HINSTANCE(
             unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }
                 .map_err(|e| e.to_string())?
@@ -776,6 +804,20 @@ mod tests {
         let send = |msg, x: isize, y: isize| unsafe {
             SendMessageW(hwnd, msg, Some(WPARAM(0)), Some(LPARAM((y << 16) | x)))
         };
+        send(WM_LBUTTONDOWN, 10, 10);
+        send(WM_LBUTTONUP, 10, 10);
+        assert!(matches!(
+            session.state.completed.take(),
+            Some(Completion::Cancel)
+        ));
+        session.state.monitor_click(hwnd);
+        assert!(session.completion().is_none());
+        session.state.monitor_click(hwnd);
+        assert!(
+            matches!(session.state.completed.take(),Some(Completion::Save(r)) if r==session.state.monitor)
+        );
+        session.state.pending.set(None);
+        session.state.visual_selection(hwnd, None);
         session.set_picker(true)?;
         for x in [30, 40] {
             send(WM_MOUSEMOVE, x, 50);
@@ -804,16 +846,15 @@ mod tests {
         }
         println!("100 live selection repaints: {:?}", start.elapsed());
         send(WM_LBUTTONUP, 110, 110);
-        session.sync_toolbar()?;
-        assert!(session.completion().is_none());
-        assert_eq!(
-            session.state.pending.get().map(dimensions),
-            Some((101, 101))
-        );
-        unsafe { SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), None) };
         assert!(
             matches!(session.completion(),Some(Completion::Save(rect)) if dimensions(rect)==(101,101))
         );
+        let mut exit = session.exit_toolbar();
+        drop(session);
+        if let Some(bar) = &mut exit {
+            bar.exit_frame().map_err(|e| e.to_string())?;
+        }
+        println!("Animated exit available: {}", exit.is_some());
         Ok(())
     }
 

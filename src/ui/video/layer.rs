@@ -149,7 +149,7 @@ impl Layer {
                 None,
             )?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, route as isize);
-            if matches!(kind, LayerKind::ColorHint) {
+            if matches!(kind, LayerKind::ColorHint | LayerKind::Capture) {
                 // The readout may cross the next point sampled on a fast sweep.
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             }
@@ -163,6 +163,10 @@ impl Layer {
                 visible: false,
             })
         }
+    }
+
+    pub(crate) fn window(&self) -> HWND {
+        self.hwnd
     }
 
     pub(crate) fn target(&self) -> &ID2D1DCRenderTarget {

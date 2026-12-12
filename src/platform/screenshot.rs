@@ -334,6 +334,8 @@ pub fn run_background() -> Result<(), String> {
     }
     add_tray_icon(hwnd);
 
+    const EXIT_TIMER: usize = 0x4b49;
+    let mut exiting: Option<crate::ui::screenshot::CaptureToolbar> = None;
     let mut session: Option<CaptureSession> = None;
     let mut viewer_starting = None;
     let mut job: Option<JoinHandle<Result<(), String>>> = None;
@@ -351,12 +353,22 @@ pub fn run_background() -> Result<(), String> {
             _ => {}
         }
         match message.message {
+            WM_TIMER if message.hwnd == hwnd && message.wParam.0 == EXIT_TIMER => {
+                if !exiting
+                    .as_mut()
+                    .is_some_and(|bar| bar.exit_frame().unwrap_or(false))
+                {
+                    exiting = None;
+                    let _ = unsafe { KillTimer(Some(hwnd), EXIT_TIMER) };
+                }
+            }
             WM_OPEN_VIEWER if message.hwnd == hwnd => {
                 if let Err(error) = tray::open_viewer(&mut viewer_starting) {
                     show_error(&error);
                 }
             }
             WM_HOTKEY if message.hwnd == hwnd && message.wParam.0 == HOST_HOTKEY_ID as usize => {
+                exiting = None;
                 if job.as_ref().is_some_and(JoinHandle::is_finished) {
                     report_job(job.take());
                 }
@@ -412,12 +424,20 @@ pub fn run_background() -> Result<(), String> {
             show_error(&error);
         }
         if let Some(completion) = session.as_ref().and_then(CaptureSession::completion)
-            && let Some(overlay) = session.take()
+            && let Some(mut overlay) = session.take()
             && let Completion::Save(rect) = completion
         {
             let now = unsafe { GetSystemTime() };
             job_id = job_id.wrapping_add(1);
-            let result = overlay.capture(rect).and_then(|pixels| {
+            let exit = overlay.exit_toolbar();
+            let captured = overlay.capture(rect);
+            if let Some(mut bar) = exit
+                && unsafe { SetTimer(Some(hwnd), EXIT_TIMER, 15, None) } != 0
+            {
+                bar.start_exit();
+                exiting = Some(bar);
+            }
+            let result = captured.and_then(|pixels| {
                 let spanish = Settings::saved_language() == Language::Spanish;
                 start_save(hwnd, job_id, pixels, now, spanish)
             });

@@ -45,6 +45,7 @@ fn main() {
     let logo = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"))
         .join("resources")
         .join("kgen-view-logo.png");
+    fs::write(out.join("picker.cursor"), picker_cursor()).expect("write picker cursor");
     let icon_bytes = build_icon(&logo);
     fs::write(&icon, &icon_bytes).expect("write generated icon");
     fs::write(out.join("toolbar-atlas.bgra"), build_toolbar_atlas()).expect("write toolbar atlas");
@@ -163,8 +164,27 @@ fn build_toolbar_atlas() -> Vec<u8> {
     atlas
 }
 
-// Rows are the supplied icons on black and their inverse on white.
-// The alpha mask preserves the edges of the original artwork.
+fn picker_cursor() -> Vec<u8> {
+    let source = image::open("resources/capture-icons/color-picker.png")
+        .expect("decode picker")
+        .into_rgba8();
+    let mask = image::imageops::resize(&source, 32, 32, image::imageops::FilterType::Lanczos3);
+    let cursor = image::RgbaImage::from_fn(32, 32, |x, y| {
+        let ink = mask.get_pixel(x, y)[3];
+        let mut alpha = ink;
+        for i in x.saturating_sub(1)..=(x + 1).min(31) {
+            for j in y.saturating_sub(1)..=(y + 1).min(31) {
+                alpha = alpha.max(mask.get_pixel(i, j)[3]);
+            }
+        }
+        image::Rgba([ink, ink, ink, alpha])
+    });
+    // RT_CURSOR has a hotspot followed by the DIB, without the ICO directory.
+    let mut resource = vec![2, 0, 29, 0];
+    resource.extend_from_slice(&encode_ico(vec![(32, cursor)])[22..]);
+    resource
+}
+
 fn build_capture_atlas() -> Vec<u8> {
     let icons = [
         "screenshot",

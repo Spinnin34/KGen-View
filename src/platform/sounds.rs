@@ -1,4 +1,4 @@
-//! Button Sounds 1.0.2 by Josh Comeau. MIT notice embedded in each WAV.
+//! Button Sounds 1.0.2 by Josh Comeau. MIT notice in resources/button-sounds/LICENSE. Capture layers a soft click with two tones.
 use windows::{
     Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
     core::PCWSTR,
@@ -17,7 +17,7 @@ pub enum Sound {
 
 pub fn play(sound: Sound) {
     let wave: &'static [u8] = match sound {
-        Sound::Capture => include_bytes!("../../resources/button-sounds/camera-latch.wav"),
+        Sound::Capture => include_bytes!("../../resources/button-sounds/capture-pop.wav"),
         Sound::Click => include_bytes!("../../resources/button-sounds/hi75-soft.wav"),
         Sound::Disable => include_bytes!("../../resources/button-sounds/synth-off.wav"),
         Sound::Grab => include_bytes!("../../resources/button-sounds/grab.wav"),
