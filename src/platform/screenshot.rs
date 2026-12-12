@@ -71,6 +71,10 @@ const HOTKEY_DIALOG_CLASS: PCWSTR = w!("KGenView.CaptureHotkeyDialog");
 const HOST_MUTEX: PCWSTR = w!("Local\\KGenView.CaptureHost");
 const LAUNCH_MUTEX: PCWSTR = w!("Local\\KGenView.CaptureLaunch");
 const HOST_HOTKEY_ID: i32 = 0x4b47;
+const BACKUP_HOTKEY_ID: i32 = 0x4b48;
+// WM_HOTKEY normally carries a nonzero virtual key in the high word.
+// Mark protocol activations so they can open but never cancel a selection.
+const SCREENCLIP_REQUEST: isize = -1;
 const WM_CAPTURE_QUERY: u32 = WM_APP + 70;
 const WM_CAPTURE_SAVED: u32 = WM_APP + 71;
 const WM_CAPTURE_CANCEL: u32 = WM_APP + 74;
@@ -233,6 +237,43 @@ pub fn start_background() -> Result<(), String> {
     Err("Windows no pudo registrar o consultar el atajo global de captura.".into())
 }
 
+pub fn open_screenclip() -> Result<(), String> {
+    if !CaptureSettings::load().enabled {
+        return Err(
+            "Activa Opciones → Captura rectangular en KGen View para usar MS-SCREENCLIP.".into(),
+        );
+    }
+    start_background()?;
+    let host = find_host().ok_or("No se encontró el proceso de capturas.")?;
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(host, Some(&mut pid));
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        PostMessageW(
+            Some(host),
+            WM_HOTKEY,
+            WPARAM(HOST_HOTKEY_ID as usize),
+            LPARAM(SCREENCLIP_REQUEST),
+        )
+    }
+    .map_err(|e| format!("No se pudo abrir la captura: {e}"))
+}
+
+fn register_backup(hwnd: HWND, reserved: bool) -> bool {
+    reserved
+        && unsafe {
+            RegisterHotKey(
+                Some(hwnd),
+                BACKUP_HOTKEY_ID,
+                MOD_CONTROL | MOD_WIN | MOD_NOREPEAT,
+                u32::from(b'Z'),
+            )
+        }
+        .is_ok()
+}
+
 pub fn stop_background() {
     if let Some(hwnd) = find_host() {
         // Keep the normal stop synchronous so changing the hotkey can immediately
@@ -334,6 +375,7 @@ pub fn run_background() -> Result<(), String> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
         let _ = RegisterApplicationRestart(w!("--capture-background --quiet"), RESTART_NO_REBOOT);
     }
+    let backup = register_backup(hwnd, reserved_shortcut);
     add_tray_icon(hwnd);
 
     const EXIT_TIMER: usize = 0x4b49;
@@ -369,13 +411,19 @@ pub fn run_background() -> Result<(), String> {
                     show_error(&error);
                 }
             }
-            WM_HOTKEY if message.hwnd == hwnd && message.wParam.0 == HOST_HOTKEY_ID as usize => {
+            WM_HOTKEY
+                if message.hwnd == hwnd
+                    && (message.wParam.0 == HOST_HOTKEY_ID as usize
+                        || (backup && message.wParam.0 == BACKUP_HOTKEY_ID as usize)) =>
+            {
                 exiting = None;
                 if job.as_ref().is_some_and(JoinHandle::is_finished) {
                     report_job(job.take());
                 }
                 if session.is_some() {
-                    drop(session.take());
+                    if message.lParam.0 != SCREENCLIP_REQUEST {
+                        drop(session.take());
+                    }
                 } else if job.is_none() {
                     let spanish = Settings::saved_language() == Language::Spanish;
                     match CaptureSession::new(
@@ -602,6 +650,7 @@ unsafe extern "system" fn host_window_proc(
                 if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
                     tray::remove(hwnd);
                     let _ = UnregisterHotKey(Some(hwnd), HOST_HOTKEY_ID);
+                    let _ = UnregisterHotKey(Some(hwnd), BACKUP_HOTKEY_ID);
                 }
                 PostQuitMessage(0);
             }
@@ -1260,6 +1309,25 @@ unsafe extern "system" fn hotkey_dialog_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_respects_custom_shortcuts_and_existing_registrations() {
+        let hwnd = HWND::default();
+        assert!(!register_backup(hwnd, false));
+        // A thread hotkey is valid for this test even without a window.
+        if register_backup(hwnd, true) {
+            let collision = unsafe {
+                RegisterHotKey(
+                    None,
+                    BACKUP_HOTKEY_ID + 1,
+                    MOD_CONTROL | MOD_WIN,
+                    u32::from(b'Z'),
+                )
+            };
+            unsafe { UnregisterHotKey(None, BACKUP_HOTKEY_ID) }.unwrap();
+            assert!(collision.is_err());
+        }
+    }
 
     #[test]
     fn streamed_png_preserves_color_and_clipboard_pixels() {

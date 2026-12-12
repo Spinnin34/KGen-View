@@ -18,6 +18,15 @@ mod ui;
 fn main() {
     if std::env::args_os()
         .nth(1)
+        .is_some_and(|arg| arg == "--screenclip")
+    {
+        if let Err(error) = platform::screenshot::open_screenclip() {
+            app::fatal_error(&error);
+        }
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
         .is_some_and(|arg| arg == "--capture-shortcut")
     {
         if let Err(error) = platform::screenshot::run_shortcut_helper() {

@@ -54,6 +54,14 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 Root: HKCU; Subkey: "Software\KGenView\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "KGen View"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\KGenView\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Visor de imágenes y vídeo para Windows"
 
+; Let Windows route its screen clip shortcut to the same interactive overlay.
+; Do not pass URI parameters through to the viewer or change the user's default.
+Root: HKCU; Subkey: "Software\KGenView\Capabilities\URLAssociations"; ValueType: string; ValueName: "ms-screenclip"; ValueData: "KGenView.ScreenClip"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\KGenView.ScreenClip"; ValueType: string; ValueName: ""; ValueData: "KGen View"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\KGenView.ScreenClip"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\KGenView.ScreenClip\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKCU; Subkey: "Software\Classes\KGenView.ScreenClip\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --screenclip"
+
 #include "..\target\filetype-icons\associations.iss"
 
 ; Keep defaults selected with previous versions working after an update.
