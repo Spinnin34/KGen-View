@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "version": "v0.1.0",
+  "files": {
+    "kgen.exe": {
+      "size": 22892544,
+      "sha256": "8d53ed8546b44ebe3f4de8af9e01317b40104cbb4af39d9ec153645259ef7ddc"
+    },
+    "DirectML.dll": {
+      "size": 18527776,
+      "sha256": "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
+    },
+    "KGen-AnimeDetail_x4.onnx": {
+      "size": 105225,
+      "sha256": "123a7a9ca14497467adfe0c649d1a37bbc8b982e8f5942053505ccee762bd281"
+    },
+    "KGen-AnimeLite_x4.onnx": {
+      "size": 105225,
+      "sha256": "90676442e57a9f9556a43c384cc8d1fc56df01ca12e440a6baa155619802abf6"
+    },
+    "KGen-AnimeRefined_x4.onnx": {
+      "size": 105225,
+      "sha256": "4b75d4f4f51c53f9fbcc15ba6c5afc8990a9906a75c72080ee556cf8fb88dd59"
+    },
+    "KGen-Fusion_x4.onnx": {
+      "size": 2114777,
+      "sha256": "8cf3e808b5eb05061801278a882b0b417a19e1b6030c60a05e3a610cff0bba2c"
+    },
+    "KGen-Photo_x4.onnx": {
+      "size": 1246485,
+      "sha256": "1352b130bdc052c1014e48cf850378f6d95b2227898b00d48d2d30711693873f"
+    },
+    "KGen-Portrait_x4.onnx": {
+      "size": 105225,
+      "sha256": "8c237328f413b4f76e90697e31c283d7aaa341127f60b28f599dc6cfef9a5b8b"
+    },
+    "Paragon-Nano_x2.onnx": {
+      "size": 518457,
+      "sha256": "92b15907dce2685002495888c45653f4686073ea3aa6254f13be73c6f7761d60"
+    },
+    "realesr-animevideov3.onnx": {
+      "size": 1246487,
+      "sha256": "931b534edfa739ae77f604cc0473e04262c0411c63e8f6a09b83aeaf8b510fcc"
+    },
+    "realesr-general-wdn-x4v3.onnx": {
+      "size": 2433208,
+      "sha256": "bb2f92a1f451a1990e5fcbf09a930014b59c39e93fd4148c5f775831e5a3091c"
+    },
+    "realesr-general-x4v3.onnx": {
+      "size": 2433208,
+      "sha256": "2af4c5905697cc7b2b75f89e4f04f95bd1b390191eea5312792ee069b0e50278"
+    },
+    "RealESRGAN_x2plus.onnx": {
+      "size": 33495065,
+      "sha256": "5237269cdd249ee83d7ea14d8728ef8e8a86599f896d2acfebd8aa5b5a7ba4ee"
+    },
+    "RealESRGAN_x4plus.onnx": {
+      "size": 33484486,
+      "sha256": "aa298c30d074e4363227ccbb3e5f29279ca821eccb2768206e4448ed759ce7a5"
+    },
+    "RealESRGAN_x4plus_anime_6B.onnx": {
+      "size": 8959177,
+      "sha256": "4ac929b65361c230a243649efaa0bdd5e71ccb3b945380d418bf1f231b6ab02a"
+    },
+    "RealESRNet_x4plus.onnx": {
+      "size": 33484486,
+      "sha256": "fa0a6728e9cbac7f3514a1eace99e3506cb946db8e68c0615ad9946bc8c213be"
+    },
+    "SPAN-JPEG_x4.onnx": {
+      "size": 864805,
+      "sha256": "7a2d1679fd94c80c103df2f15daffdda08fbf43fe06fb3d224ef4abb8c12a165"
+    }
+  }
+}

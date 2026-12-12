@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "v0.1.0",
+  "version": "v0.1.1",
   "files": {
     "kgen.exe": {
       "size": 22892544,
@@ -19,20 +19,20 @@
       "sha256": "90676442e57a9f9556a43c384cc8d1fc56df01ca12e440a6baa155619802abf6"
     },
     "KGen-AnimeRefined_x4.onnx": {
-      "size": 105225,
-      "sha256": "4b75d4f4f51c53f9fbcc15ba6c5afc8990a9906a75c72080ee556cf8fb88dd59"
+      "size": 973859,
+      "sha256": "028cc2606d713f081edd6f62eede0b6f4945b315ff472a256f51a6329d01c90d"
     },
     "KGen-Fusion_x4.onnx": {
       "size": 2114777,
       "sha256": "8cf3e808b5eb05061801278a882b0b417a19e1b6030c60a05e3a610cff0bba2c"
     },
     "KGen-Photo_x4.onnx": {
-      "size": 1246485,
-      "sha256": "1352b130bdc052c1014e48cf850378f6d95b2227898b00d48d2d30711693873f"
+      "size": 2115809,
+      "sha256": "c48c25551120adfcd818fd7d394aaa5f7a6acaeef0f8fb33b618e06906420931"
     },
     "KGen-Portrait_x4.onnx": {
-      "size": 105225,
-      "sha256": "8c237328f413b4f76e90697e31c283d7aaa341127f60b28f599dc6cfef9a5b8b"
+      "size": 973855,
+      "sha256": "ce13352bc5bcf5b10953ceb830a32ad1a492021c1bd9da3395318252c8c13c8a"
     },
     "Paragon-Nano_x2.onnx": {
       "size": 518457,
@@ -54,13 +54,13 @@
       "size": 33495065,
       "sha256": "5237269cdd249ee83d7ea14d8728ef8e8a86599f896d2acfebd8aa5b5a7ba4ee"
     },
-    "RealESRGAN_x4plus.onnx": {
-      "size": 33484486,
-      "sha256": "aa298c30d074e4363227ccbb3e5f29279ca821eccb2768206e4448ed759ce7a5"
-    },
     "RealESRGAN_x4plus_anime_6B.onnx": {
       "size": 8959177,
       "sha256": "4ac929b65361c230a243649efaa0bdd5e71ccb3b945380d418bf1f231b6ab02a"
+    },
+    "RealESRGAN_x4plus.onnx": {
+      "size": 33484486,
+      "sha256": "aa298c30d074e4363227ccbb3e5f29279ca821eccb2768206e4448ed759ce7a5"
     },
     "RealESRNet_x4plus.onnx": {
       "size": 33484486,

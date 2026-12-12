@@ -33,20 +33,20 @@ const MODELS: [(&str, &str, &str, &str); 14] = [
     (
         "KGen-Portrait_x4",
         "Portrait",
-        "Retratos y caras",
-        "Portraits and faces",
+        "Retratos · detalle de piel",
+        "Portraits · skin detail",
     ),
     (
         "KGen-AnimeRefined_x4",
         "Anime Refined",
-        "Dibujo y líneas finas",
-        "Art and fine lines",
+        "Anime · líneas definidas",
+        "Anime · defined lines",
     ),
     (
         "KGen-Photo_x4",
         "Photo",
-        "Fotos naturales",
-        "Natural photos",
+        "Fotos · texturas nítidas",
+        "Photos · crisp textures",
     ),
     (
         "KGen-Fusion_x4",

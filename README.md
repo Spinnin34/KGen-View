@@ -301,3 +301,6 @@ Al instalar un perfil se descargan desde [GitHub](https://github.com/Spinnin34/K
 El catálogo de cada versión del visor incluye las huellas SHA-256. Si se requiere otra versión aparece **Actualizar**. La verificación se realiza antes del uso y una copia dañada se descarga de nuevo. Para desinstalar cierra el visor y elimina la versión correspondiente de %LOCALAPPDATA%\KGenESGAN. El instalador independiente comparte esta ubicación.
 
 Durante el procesamiento se conserva la imagen de fondo con una onda diagonal y un GIF animado. La capa se desvanece al finalizar.
+### Perfiles de detalle 0.1.1
+
+Portrait, Photo y Anime Refined combinan la red específica con SPAN y un realce limitado de luminancia. Prueba primero sin marcar la nitidez adicional. La mejora de textura aumenta el tiempo de proceso y puede acentuar ruido. [Ver mediciones y condiciones](https://github.com/Spinnin34/KGen-ESGAN/blob/main/benchmarks/DETAIL.md). El visor puede reutilizar archivos de la versión 0.1.0 si coinciden tamaño y SHA-256. Conserva esa carpeta para seguir usando los componentes compartidos sin conexión.

@@ -32,6 +32,32 @@ impl Drop for Workspace {
 }
 
 const CATALOG: &str = include_str!("esgan.json");
+fn cached_asset(
+    root: &std::path::Path,
+    tag: &str,
+    data: &serde_json::Value,
+    name: &str,
+) -> PathBuf {
+    static PREVIOUS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let old = PREVIOUS
+        .get_or_init(|| serde_json::from_str(include_str!("esgan-0.1.0.json")).unwrap_or_default());
+    let rel = if name.ends_with(".onnx") {
+        PathBuf::from("fp16").join(name)
+    } else {
+        PathBuf::from(name)
+    };
+    let current = root.join(tag).join(&rel);
+    let prior = root.join("v0.1.0").join(rel);
+    if !current.is_file()
+        && old["files"][name].is_object()
+        && old["files"][name] == data["files"][name]
+        && prior.is_file()
+    {
+        prior
+    } else {
+        current
+    }
+}
 fn cache_root() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("KGenESGAN"))
 }
@@ -45,9 +71,9 @@ pub(crate) fn install_status(model: &str) -> u8 {
         return 0;
     };
     let path = root.join(tag);
-    if ["kgen.exe", "DirectML.dll", &format!("fp16/{model}.onnx")]
+    if ["kgen.exe", "DirectML.dll", &format!("{model}.onnx")]
         .iter()
-        .all(|f| path.join(f).is_file())
+        .all(|f| cached_asset(&root, tag, &data, f).is_file())
     {
         2
     } else if root.read_dir().is_ok_and(|dirs| {
@@ -90,7 +116,8 @@ fn install(model: &str, work: Option<&std::path::Path>, runtime: bool) -> ImageR
     let data: serde_json::Value =
         serde_json::from_str(CATALOG).map_err(|e| ImageError(e.to_string()))?;
     let tag = data["version"].as_str().ok_or("Versión no disponible")?;
-    let root = cache_root().ok_or("LOCALAPPDATA no disponible")?.join(tag);
+    let cache = cache_root().ok_or("LOCALAPPDATA no disponible")?;
+    let root = cache.join(tag);
     fs::create_dir_all(root.join("fp16"))?;
     if let Some(work) = work {
         fs::create_dir(work.join("fp16"))?;
@@ -111,8 +138,13 @@ fn install(model: &str, work: Option<&std::path::Path>, runtime: bool) -> ImageR
         } else {
             PathBuf::from(name)
         };
-        let bytes = crate::platform::updater::verified_asset(&root.join(&rel), &url, size, hash)
-            .map_err(ImageError)?;
+        let bytes = crate::platform::updater::verified_asset(
+            &cached_asset(&cache, tag, &data, name),
+            &url,
+            size,
+            hash,
+        )
+        .map_err(ImageError)?;
         if let Some(work) = work {
             fs::write(work.join(rel), bytes)?;
         }
