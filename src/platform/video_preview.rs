@@ -48,6 +48,7 @@ pub struct Preview {
     pending: Arc<Mutex<Option<(u64, i64)>>>,
     sequence: Arc<AtomicU64>,
     result: Arc<Mutex<Option<Completion>>>,
+    decoding: bool,
     requested: Option<(u64, i64)>,
     retry_after: Option<(i64, Instant)>,
 }
@@ -114,12 +115,18 @@ impl Preview {
             pending,
             sequence,
             result,
+            decoding: false,
             requested: None,
             retry_after: None,
         })
     }
 
     pub fn request(&mut self, position_ms: i64) {
+        // The panel samples the newest pointer position on every tick. Let one
+        // decode finish instead of restarting it on every mouse move.
+        if self.decoding {
+            return;
+        }
         let position = quantized_position_ms(position_ms);
         if self
             .requested
@@ -136,9 +143,17 @@ impl Preview {
         }
         self.retry_after = None;
         let id = self.sequence.fetch_add(1, Ordering::AcqRel) + 1;
+        self.decoding = true;
         self.requested = Some((id, position));
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, position));
         let _ = self.wake.try_send(());
+    }
+
+    pub fn leave(&mut self) {
+        if self.requested.take().is_some() {
+            self.sequence.fetch_add(1, Ordering::AcqRel);
+            self.decoding = false;
+        }
     }
 
     pub fn take(&mut self) -> Option<Frame> {
@@ -151,7 +166,11 @@ impl Preview {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()?;
-        if self.requested.is_some_and(|(requested, _)| requested == id) && frame.is_none() {
+        if self.requested != Some((id, position_ms)) {
+            return None;
+        }
+        self.decoding = false;
+        if frame.is_none() {
             self.requested = None;
             self.retry_after = Some((position_ms, Instant::now() + Duration::from_secs(1)));
         }
@@ -340,6 +359,8 @@ mod tests {
         )
         .expect("start video preview worker");
         preview.request(10_000);
+        // Rapid motion must not cancel the only in-flight thumbnail.
+        preview.request(20_000);
 
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline {

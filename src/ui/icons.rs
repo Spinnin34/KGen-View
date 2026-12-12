@@ -84,3 +84,66 @@ pub unsafe fn draw(
         )
     };
 }
+
+/// Line icons in a 20-DIP square, shared by the reader and capture controls.
+pub(crate) enum LineIcon {
+    Width,
+    Page,
+    Pipette,
+    Monitor,
+    Folder,
+}
+impl LineIcon {
+    pub(crate) fn draw(
+        self,
+        target: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+        brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+        area: PxRect,
+        scale: f32,
+    ) {
+        let ox = (area.left + area.right) * 0.5 - 10.0 * scale;
+        let oy = (area.top + area.bottom) * 0.5 - 10.0 * scale;
+        let point = |(x, y): (i32, i32)| {
+            let mut p = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE::default().point;
+            p.X = ox + x as f32 * scale;
+            p.Y = oy + y as f32 * scale;
+            p
+        };
+        let stroke = |vertices: &[(i32, i32)]| {
+            for pair in vertices.windows(2) {
+                unsafe {
+                    target.DrawLine(point(pair[0]), point(pair[1]), brush, 1.5 * scale, None);
+                }
+            }
+        };
+        match self {
+            Self::Width => {
+                stroke(&[(1, 3), (1, 17)]);
+                stroke(&[(19, 3), (19, 17)]);
+                stroke(&[(4, 10), (16, 10)]);
+                stroke(&[(7, 6), (4, 10), (7, 14)]);
+                stroke(&[(13, 6), (16, 10), (13, 14)]);
+            }
+            Self::Page => {
+                stroke(&[(4, 19), (4, 1), (12, 1), (16, 5), (16, 19), (4, 19)]);
+                stroke(&[(11, 1), (11, 6), (16, 6)]);
+                stroke(&[(7, 10), (13, 10)]);
+                stroke(&[(7, 14), (12, 14)]);
+            }
+            Self::Pipette => {
+                stroke(&[(10, 7), (3, 14), (2, 18), (6, 17), (13, 10)]);
+                stroke(&[(8, 5), (15, 12)]);
+                stroke(&[(11, 7), (16, 2), (18, 2), (19, 4), (13, 10)]);
+            }
+            Self::Monitor => {
+                stroke(&[(1, 15), (1, 3), (19, 3), (19, 15), (1, 15)]);
+                stroke(&[(10, 15), (10, 18)]);
+                stroke(&[(5, 18), (15, 18)]);
+            }
+            Self::Folder => {
+                stroke(&[(1, 17), (1, 3), (8, 3), (10, 5), (19, 5), (19, 17), (1, 17)]);
+                stroke(&[(1, 8), (19, 8)]);
+            }
+        }
+    }
+}

@@ -386,16 +386,23 @@ impl AppState {
                 .and_then(|menu| menu.take_command_at(row)),
         };
         let Some(command) = command else { return };
-        if command != MenuCommand::Sounds && self.settings.video_sounds {
-            crate::platform::sounds::play(crate::platform::sounds::Sound::Click);
+        if self.settings.video_sounds
+            && !matches!(
+                command,
+                MenuCommand::Sounds | MenuCommand::Mute | MenuCommand::Volume(_)
+            )
+        {
+            sounds::play(Sound::Click);
         }
         match command {
             MenuCommand::Sounds => {
                 self.settings.video_sounds = !self.settings.video_sounds;
                 self.settings.save_video_preferences();
-                if self.settings.video_sounds {
-                    crate::platform::sounds::play(crate::platform::sounds::Sound::Enable);
-                }
+                sounds::play(if self.settings.video_sounds {
+                    Sound::Enable
+                } else {
+                    Sound::Disable
+                });
             }
             MenuCommand::Page(page) => {
                 if let Some(menu) = self.video_menu_mut() {

@@ -4,6 +4,7 @@ use crate::{
         Control, MAX_VOLUME, MediaDetails, Phase, Playback, PlaybackStatus, Preferences,
         report_failure,
     },
+    platform::sounds::{self, DragFeedback, Sound},
     platform::video_preview::{Frame as PreviewFrame, Preview},
     ui::video::{
         Action, Activity, EdgeLayout, EdgeZone, Hit, Layer, LayerKind, MenuCommand, MenuHit,
@@ -176,6 +177,8 @@ struct VideoPanel {
     painted_activity: Option<Activity>,
     cursor_activity: Instant,
     seek_emphasis: f32,
+    feedback: DragFeedback,
+    last_volume_tick: Option<Instant>,
     scrub: Option<(Instant, i64)>,
     seek_animation_at: Instant,
     preview_frame: Option<PreviewFrame>,
@@ -205,6 +208,8 @@ impl VideoPanel {
             painted_activity: None,
             cursor_activity: Instant::now(),
             seek_emphasis: 0.0,
+            feedback: DragFeedback::default(),
+            last_volume_tick: None,
             scrub: None,
             seek_animation_at: Instant::now(),
             preview_frame: None,
@@ -244,6 +249,7 @@ impl VideoPanel {
         self.cursor_activity = Instant::now();
         self.reveal = Reveal::default();
         self.seek_emphasis = 0.0;
+        self.feedback.end(false);
         self.scrub = None;
         self.seek_animation_at = Instant::now();
         if let Some(menu) = &mut self.menu {
@@ -1024,6 +1030,7 @@ impl AppState {
                 .then(|| layout.seek_fraction(local.x, status.duration_ms, chapters));
             if panel.drag.is_some() {
                 panel.drag = Some(layout.seek_fraction(local.x, status.duration_ms, chapters));
+                panel.feedback.motion(local.x, 14, now);
             }
         }
         let target_preview = panel
@@ -1047,11 +1054,14 @@ impl AppState {
         let mut preview_changed = false;
         if let Some(preview) = &mut view.preview {
             if let Some(position) = target_preview {
+                if let Some(frame) = preview.take() {
+                    panel.preview_frame = Some(frame);
+                    preview_changed = true;
+                }
                 preview.request(position);
-            }
-            if let Some(frame) = preview.take() {
-                panel.preview_frame = Some(frame);
-                preview_changed = true;
+            } else {
+                preview.leave();
+                panel.preview_frame = None;
             }
         }
         let previous_emphasis = panel.seek_emphasis;
@@ -1207,7 +1217,7 @@ impl AppState {
         let action = canvas_click_action(point, view.panel.as_ref().and_then(|panel| panel.edges));
         match action {
             CanvasClick::RevealControls => self.reveal_video_panel(),
-            CanvasClick::TogglePlayback => self.send_video_control(Control::TogglePause),
+            CanvasClick::TogglePlayback => self.video_pause(),
         }
         true
     }
@@ -1238,13 +1248,15 @@ impl AppState {
         if message != WM_CAPTURECHANGED {
             panel.reveal.pointer(true, true, Instant::now());
         }
+        if self.settings.video_sounds && message == WM_LBUTTONDOWN && panel.drag.is_some() {
+            panel.feedback.begin(point.x);
+        }
         if message == WM_CAPTURECHANGED {
+            panel.feedback.end(false);
             panel.scrub = None;
         }
         if let Some(fraction) = seek {
-            if self.settings.video_sounds {
-                crate::platform::sounds::play(crate::platform::sounds::Sound::Click);
-            }
+            panel.feedback.end(true);
             let scrubbed = panel.scrub.take().is_some();
             let previous = view.previous_position;
             let position = (view.status.duration_ms as f64 * f64::from(fraction)).round() as i64;
@@ -1314,6 +1326,13 @@ impl AppState {
             if view.failed() {
                 self.handle_command(cmd::RELOAD);
             } else {
+                if self.settings.video_sounds {
+                    sounds::play(if view.status.phase == Phase::Playing {
+                        Sound::Disable
+                    } else {
+                        Sound::Enable
+                    });
+                }
                 self.send_video_control(Control::TogglePause);
                 self.reveal_video_panel();
             }
@@ -1366,6 +1385,22 @@ impl AppState {
         if let Some(view) = self.video() {
             let volume = view.preferences.volume.saturating_add(delta);
             let muted = toggle_mute && !view.preferences.muted;
+            if self.settings.video_sounds
+                && !toggle_mute
+                && !view.preferences.muted
+                && volume.clamp(0, MAX_VOLUME) != view.preferences.volume
+                && let Some(panel) = self.video.as_deref_mut().and_then(|v| v.panel.as_mut())
+                && panel
+                    .last_volume_tick
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(72))
+            {
+                panel.last_volume_tick = Some(Instant::now());
+                sounds::play(if delta > 0 {
+                    Sound::TickUp
+                } else {
+                    Sound::TickDown
+                });
+            }
             self.set_video_volume(volume, muted);
             self.reveal_video_volume();
         }
@@ -1416,7 +1451,10 @@ impl AppState {
         let Some(view) = self.video.as_deref_mut().filter(|view| view.active) else {
             return;
         };
-        let Some(volume) = view.panel.as_mut().and_then(|panel| panel.volume.as_mut()) else {
+        let Some(panel) = view.panel.as_mut() else {
+            return;
+        };
+        let Some(volume) = panel.volume.as_mut() else {
             return;
         };
         let Some(layout) = volume.layout else {
@@ -1429,6 +1467,9 @@ impl AppState {
             WM_LBUTTONDOWN => {
                 volume.pressed = hit;
                 if hit == Some(VolumeHit::Track) {
+                    if self.settings.video_sounds {
+                        panel.feedback.begin(layout.value(point.y));
+                    }
                     value = Some(layout.value(point.y));
                 }
             }
@@ -1439,6 +1480,9 @@ impl AppState {
             },
             WM_CAPTURECHANGED => volume.pressed = None,
             _ => {}
+        }
+        if message == WM_LBUTTONUP || message == WM_CAPTURECHANGED {
+            panel.feedback.end(message == WM_LBUTTONUP);
         }
         if message != WM_CAPTURECHANGED {
             volume.reveal.pointer(true, true, Instant::now());
@@ -1458,6 +1502,19 @@ impl AppState {
             let volume = volume.clamp(0, MAX_VOLUME);
             if view.preferences.volume == volume && view.preferences.muted == muted {
                 return;
+            }
+            if self.settings.video_sounds
+                && let Some(panel) = &mut view.panel
+            {
+                if muted != view.preferences.muted {
+                    sounds::play(if muted { Sound::Disable } else { Sound::Enable });
+                } else if panel
+                    .volume
+                    .as_ref()
+                    .is_some_and(|v| v.pressed == Some(VolumeHit::Track))
+                {
+                    panel.feedback.motion(volume, 5, Instant::now());
+                }
             }
             view.preferences.volume = volume;
             view.preferences.muted = muted;
@@ -1547,8 +1604,8 @@ impl AppState {
     }
 
     fn video_action(&mut self, action: Action) {
-        if self.settings.video_sounds {
-            crate::platform::sounds::play(crate::platform::sounds::Sound::Click);
+        if self.settings.video_sounds && action != Action::Play {
+            sounds::play(Sound::Click);
         }
         if action != Action::More {
             self.close_video_menu();

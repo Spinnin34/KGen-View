@@ -186,10 +186,33 @@ impl DesktopFrame {
             }
         }
         let shade = if frozen {
-            let shade = Dib::new(1, 1)?;
-            unsafe { PatBlt(shade.dc, 0, 0, 1, 1, BLACKNESS) }
+            // Precompose the dimmed desktop once, never blend the whole
+            // bounding rectangle on every pointer event.
+            let shade = Dib::new(width, height)?;
+            unsafe {
+                PatBlt(shade.dc, 0, 0, width, height, BLACKNESS)
+                    .ok()
+                    .map_err(|error| error.to_string())?;
+                AlphaBlend(
+                    shade.dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    bitmap.dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        SourceConstantAlpha: 255 - DESKTOP_SHADE_ALPHA,
+                        ..Default::default()
+                    },
+                )
                 .ok()
-                .map_err(|error| format!("No se pudo preparar la pantalla congelada: {error}"))?;
+                .map_err(|error| error.to_string())?;
+            }
             Some(shade)
         } else {
             None
@@ -199,6 +222,12 @@ impl DesktopFrame {
             desktop,
             shade,
         })
+    }
+
+    pub(super) fn into_pixels(mut self, rect: RECT) -> Result<CapturePixels, String> {
+        // Release the display copy before reserving the output, including full desktop saves.
+        self.shade = None;
+        self.pixels(rect)
     }
 
     pub(super) fn pixels(&self, rect: RECT) -> Result<CapturePixels, String> {
@@ -233,47 +262,43 @@ impl DesktopFrame {
     }
 
     pub(super) fn paint(&self, target: HDC, dirty: RECT, selection: Option<RECT>) {
-        let (width, height) = dimensions(dirty);
+        let copy = |source: &Dib, area: RECT| {
+            let (width, height) = dimensions(area);
+            if width > 0 && height > 0 {
+                let _ = unsafe {
+                    BitBlt(
+                        target,
+                        area.left,
+                        area.top,
+                        width,
+                        height,
+                        Some(source.dc),
+                        area.left,
+                        area.top,
+                        SRCCOPY,
+                    )
+                };
+            }
+        };
+        let Some(shade) = &self.shade else {
+            copy(&self.screen, dirty);
+            return;
+        };
+        let Some(rect) = selection else {
+            copy(shade, dirty);
+            return;
+        };
         unsafe {
-            let _ = BitBlt(
-                target,
-                dirty.left,
-                dirty.top,
-                width,
-                height,
-                Some(self.screen.dc),
-                dirty.left,
-                dirty.top,
-                SRCCOPY,
-            );
-            if let Some(shade) = &self.shade {
-                let saved = SaveDC(target);
-                if saved == 0 {
-                    return;
-                }
-                if let Some(rect) = selection {
-                    ExcludeClipRect(target, rect.left, rect.top, rect.right, rect.bottom);
-                }
-                let _ = AlphaBlend(
-                    target,
-                    dirty.left,
-                    dirty.top,
-                    width,
-                    height,
-                    shade.dc,
-                    0,
-                    0,
-                    1,
-                    1,
-                    BLENDFUNCTION {
-                        BlendOp: AC_SRC_OVER as u8,
-                        SourceConstantAlpha: DESKTOP_SHADE_ALPHA,
-                        ..Default::default()
-                    },
-                );
+            let saved = SaveDC(target);
+            if saved != 0 {
+                ExcludeClipRect(target, rect.left, rect.top, rect.right, rect.bottom);
+                copy(shade, dirty);
                 let _ = RestoreDC(target, saved);
+            } else {
+                copy(shade, dirty);
             }
         }
+        copy(&self.screen, intersect(rect, dirty));
     }
 }
 

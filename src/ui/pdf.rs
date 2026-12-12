@@ -26,25 +26,27 @@ pub enum Action {
     Update,
 }
 
-const GROUPS: &[&[Action]] = &[
-    &[Action::Open, Action::Thumbnails, Action::Bookmarks],
-    &[Action::Previous, Action::Page, Action::Next],
-    &[
-        Action::ZoomOut,
-        Action::Actual,
-        Action::ZoomIn,
-        Action::FitWidth,
-        Action::FitPage,
-    ],
-    &[Action::Facing, Action::Rotate, Action::Fullscreen],
-    &[
-        Action::Search,
-        Action::EditForm,
-        Action::Save,
-        Action::SaveAs,
-        Action::Print,
-        Action::Info,
-    ],
+const DOCUMENT: &[Action] = &[
+    Action::Open,
+    Action::Thumbnails,
+    Action::Bookmarks,
+    Action::Search,
+];
+const PAGES: &[Action] = &[Action::Previous, Action::Page, Action::Next];
+const ZOOM: &[Action] = &[Action::ZoomOut, Action::Actual, Action::ZoomIn];
+const VIEW: &[Action] = &[
+    Action::FitWidth,
+    Action::FitPage,
+    Action::Facing,
+    Action::Rotate,
+];
+const TOOLS: &[Action] = &[
+    Action::EditForm,
+    Action::Save,
+    Action::SaveAs,
+    Action::Print,
+    Action::Info,
+    Action::Fullscreen,
 ];
 
 impl Action {
@@ -80,7 +82,7 @@ impl Action {
             (Self::Rotate, false) => "Rotate",
             (Self::Save, true) => "Guardar",
             (Self::Save, false) => "Save",
-            (Self::SaveAs, true) => "Guardar…",
+            (Self::SaveAs, true) => "Guardar como",
             (Self::SaveAs, false) => "Save as…",
             (Self::EditForm, true) => "Campos",
             (Self::EditForm, false) => "Fields",
@@ -96,7 +98,6 @@ impl Action {
 
     pub fn icon(self) -> Option<u16> {
         Some(match self {
-            Self::Open => 0xe8e5,
             Self::Thumbnails => 0xe80a,
             Self::Bookmarks => 0xe8a4,
             Self::Search => 0xe721,
@@ -104,8 +105,6 @@ impl Action {
             Self::Next => 0xe76c,
             Self::ZoomOut => 0xe738,
             Self::ZoomIn => 0xe710,
-            Self::FitWidth => 0xe9a9,
-            Self::FitPage => 0xe8a5,
             Self::Facing => 0xe736,
             Self::Rotate => 0xe7ad,
             Self::Save => 0xe74e,
@@ -114,14 +113,25 @@ impl Action {
             Self::Print => 0xe749,
             Self::Info => 0xe946,
             Self::Fullscreen => 0xe740,
-            Self::Page | Self::Actual | Self::Update => return None,
+            Self::Page
+            | Self::Actual
+            | Self::Update
+            | Self::Open
+            | Self::FitWidth
+            | Self::FitPage => return None,
         })
     }
     fn width_dip(self, expanded: bool) -> f32 {
         match self {
-            Self::Page => 96.0,
-            Self::Actual => 62.0,
-            Self::Update => 86.0,
+            Self::Page => {
+                if expanded {
+                    148.0
+                } else {
+                    96.0
+                }
+            }
+            Self::Actual => 64.0,
+            Self::Update => 94.0,
             Self::Open
             | Self::Search
             | Self::Thumbnails
@@ -130,9 +140,15 @@ impl Action {
             | Self::Save
                 if expanded =>
             {
-                86.0
+                96.0
             }
-            _ => 32.0,
+            _ => {
+                if expanded {
+                    38.0
+                } else {
+                    32.0
+                }
+            }
         }
     }
 }
@@ -140,57 +156,103 @@ impl Action {
 pub struct Layout {
     pub toolbar: PxRect,
     pub buttons: Vec<(Action, PxRect)>,
-    pub separators: Vec<f32>,
+    pub groups: Vec<PxRect>,
+    pub expanded: bool,
 }
 
 impl Layout {
     pub fn from_chrome(toolbar: PxRect, scale: f32, has_update: bool) -> Self {
         let scale = scale.max(1.0);
-        let pad = 8.0 * scale;
-        let gap = 2.0 * scale;
-        let group_gap = 12.0 * scale;
-        let mut buttons = Vec::new();
-        let mut separators = Vec::new();
-        let mut x = toolbar.left + pad;
-        let mut end = toolbar.right - pad;
-        let top = toolbar.top + 5.0 * scale;
-        let bottom = toolbar.bottom - 5.0 * scale;
-        if bottom > top {
-            let update = Action::Update.width_dip(false) * scale;
-            if has_update && end - x >= update {
-                buttons.push((Action::Update, PxRect::new(end - update, top, end, bottom)));
-                end -= update + group_gap;
-            }
-            let expanded = end - x >= 1250.0 * scale;
-            for group in GROUPS {
-                let start = x;
-                if !buttons.is_empty() && x > toolbar.left + pad {
-                    x += group_gap;
-                }
-                let before = buttons.len();
-                for &action in *group {
-                    let width = action.width_dip(expanded) * scale;
-                    if x + width > end {
-                        break;
-                    }
-                    buttons.push((action, PxRect::new(x, top, x + width, bottom)));
-                    x += width + gap;
-                }
-                if buttons.len() == before {
-                    x = start;
-                } else if start > toolbar.left + pad {
-                    separators.push(start + group_gap * 0.5);
-                }
-            }
-            if has_update && !buttons.is_empty() && buttons[0].0 == Action::Update {
-                buttons.rotate_left(1);
-            }
-        }
-        Self {
+        let width = (toolbar.right - toolbar.left) / scale;
+        let expanded = width >= if has_update { 1480.0 } else { 1380.0 };
+        let mut layout = Self {
             toolbar,
-            buttons,
-            separators,
+            buttons: Vec::with_capacity(21),
+            groups: Vec::with_capacity(2),
+            expanded,
+        };
+        let top = toolbar.top + ((toolbar.bottom - toolbar.top - 32.0 * scale) / 2.0).max(0.0);
+        let bottom = (top + 32.0 * scale).min(toolbar.bottom);
+        if bottom <= top {
+            return layout;
         }
+        let gap = if expanded { 18.0 } else { 10.0 };
+        let mut left = 10.0;
+        let mut right = width - left;
+        let span = |items: &[Action]| items.iter().map(|a| a.width_dip(expanded)).sum::<f32>();
+        let mut place = |items: &[Action], mut x: f32, grouped: bool| {
+            let start = x;
+            for &action in items {
+                let next = x + action.width_dip(expanded);
+                let rect = PxRect::new(
+                    toolbar.left + x * scale,
+                    top,
+                    toolbar.left + next * scale,
+                    bottom,
+                );
+                layout.buttons.push((action, rect));
+                x = next;
+            }
+            if grouped {
+                layout.groups.push(PxRect::new(
+                    toolbar.left + start * scale,
+                    top,
+                    toolbar.left + x * scale,
+                    bottom,
+                ));
+            }
+        };
+        if has_update && right - left >= span(&[Action::Update]) {
+            right -= span(&[Action::Update]);
+            place(&[Action::Update], right, false);
+            right -= gap;
+        }
+        // Keep navigation and zoom together. Compact windows shed secondary
+        // tools first, with their commands still available in the main menu.
+        let mut middle = span(PAGES);
+        let zoom = right - left >= middle + gap + span(ZOOM);
+        if zoom {
+            middle += gap + span(ZOOM);
+        }
+        let mut spare = right - left - middle;
+        let mut view_count = 0;
+        for items in [DOCUMENT, VIEW, TOOLS] {
+            let count = (0..=items.len())
+                .rev()
+                .find(|&n| span(&items[..n]) + gap <= spare)
+                .unwrap_or(0);
+            if count == 0 {
+                continue;
+            }
+            let items = &items[..count];
+            let length = span(items);
+            spare -= length + gap;
+            if items[0] == Action::Open {
+                place(items, left, false);
+                left += length + gap;
+            } else if items[0] == Action::FitWidth {
+                view_count = count;
+                middle += length + gap;
+            } else {
+                right -= length;
+                place(items, right, false);
+                right -= gap;
+            }
+        }
+        if right - left >= middle {
+            let mut x = ((width - middle) / 2.0).max(left).min(right - middle);
+            place(PAGES, x, true);
+            x += span(PAGES) + gap;
+            if zoom {
+                place(ZOOM, x, true);
+                x += span(ZOOM) + gap;
+                place(&VIEW[..view_count], x, false);
+            }
+        } else if right - left >= Action::Page.width_dip(expanded) {
+            place(&[Action::Page], left, true);
+        }
+        layout.buttons.sort_by(|a, b| a.1.left.total_cmp(&b.1.left));
+        layout
     }
 
     pub fn hit(&self, point: POINT) -> Option<Action> {
@@ -228,6 +290,30 @@ mod tests {
                     .buttons
                     .is_empty()
             );
+        }
+    }
+    #[test]
+    fn controls_never_overlap_across_window_sizes() {
+        for width in 100..2000 {
+            for update in [false, true] {
+                let layout =
+                    Layout::from_chrome(PxRect::new(0.0, 0.0, width as f32, 50.0), 1.0, update);
+                assert!(
+                    layout
+                        .buttons
+                        .iter()
+                        .all(|(_, r)| r.left >= 0.0 && r.right <= width as f32)
+                );
+                assert!(
+                    layout
+                        .buttons
+                        .windows(2)
+                        .all(|p| p[0].1.right <= p[1].1.left)
+                );
+                if width >= 960 {
+                    assert_eq!(layout.buttons.len(), 20 + usize::from(update));
+                }
+            }
         }
     }
     #[test]

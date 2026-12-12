@@ -1,13 +1,17 @@
-use std::{cell::Cell, mem::size_of};
+use std::{
+    cell::Cell,
+    mem::size_of,
+    time::{Duration, Instant},
+};
 
 use windows::{
     Win32::{
         Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BLACK_BRUSH, BeginPaint, CombineRgn, CreateRectRgn, DC_BRUSH, DeleteObject, EndPaint,
-            FillRect, FrameRect, GetMonitorInfoW, GetStockObject, HBRUSH, HGDIOBJ, HRGN,
-            InvalidateRect, InvalidateRgn, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
-            PAINTSTRUCT, RGN_ERROR, RGN_XOR, SetDCBrushColor, UpdateWindow,
+            BLACK_BRUSH, BeginPaint, DC_BRUSH, EndPaint, ExcludeClipRect, FillRect, FrameRect,
+            GetMonitorInfoW, GetStockObject, HBRUSH, InvalidateRect, MONITOR_DEFAULTTOPRIMARY,
+            MONITORINFO, MonitorFromPoint, PAINTSTRUCT, RestoreDC, SaveDC, SetDCBrushColor,
+            UpdateWindow,
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -58,6 +62,7 @@ struct OverlayState {
     frame: Option<DesktopFrame>,
     drag: Cell<Option<Drag>>,
     displayed: Cell<Option<RECT>>,
+    painted_at: Cell<Instant>,
     pending: Cell<Option<RECT>>,
     completed: Cell<Option<Completion>>,
     eyedropper: Cell<bool>,
@@ -130,6 +135,7 @@ impl CaptureSession {
                 .transpose()?,
             drag: Cell::new(None),
             displayed: Cell::new(None),
+            painted_at: Cell::new(Instant::now()),
             pending: Cell::new(None),
             completed: Cell::new(None),
             eyedropper: Cell::new(false),
@@ -380,7 +386,7 @@ impl CaptureSession {
         // selection always reads the frame taken before either window existed.
         self.close();
         if let Some(frame) = self.state.frame.take() {
-            return frame.pixels(rect);
+            return frame.into_pixels(rect);
         }
         let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
         DesktopFrame::grab(rect, false)?.pixels(rect)
@@ -444,22 +450,14 @@ impl OverlayState {
         if previous == next {
             return;
         }
-        // Repaint the highlight change plus the old and new outlines.
-        if let (Some(a), Some(b)) = (previous, next) {
-            let a = Region::new(a);
-            let b = Region::new(b);
-            unsafe {
-                if a.combine(&b, RGN_XOR) {
-                    let _ = InvalidateRgn(hwnd, Some(a.0), false);
-                } else {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-            }
-        } else if let Some(rect) = previous.or(next) {
-            let _ = unsafe { InvalidateRect(Some(hwnd), Some(&rect), false) };
+        // Only the moving edges and the pixels swept by them change. The
+        // stationary sides of a large selection should not enlarge rcPaint.
+        for strip in changed_strips(previous, next).into_iter().flatten() {
+            let _ = unsafe { InvalidateRect(Some(hwnd), Some(&strip), false) };
         }
-        for rect in [previous, next].into_iter().flatten() {
-            invalidate_outline(hwnd, rect);
+        // WM_PAINT is low priority. Keep a busy input queue from starving it.
+        if self.painted_at.get().elapsed() >= Duration::from_millis(8) {
+            let _ = unsafe { UpdateWindow(hwnd) };
         }
     }
 }
@@ -484,18 +482,27 @@ unsafe extern "system" fn window_proc(
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
             unsafe {
+                state.painted_at.set(Instant::now());
                 let hdc = BeginPaint(hwnd, &mut paint);
                 let rect = state.displayed.get();
                 if let Some(frame) = &state.frame {
                     frame.paint(hdc, paint.rcPaint, rect);
                 } else {
-                    let _ = FillRect(hdc, &paint.rcPaint, HBRUSH(GetStockObject(BLACK_BRUSH).0));
-                    // A keyed area passes clicks through. Only use it while we own mouse capture.
-                    if state.drag.get().is_some()
-                        && let Some(area) = rect
+                    let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+                    // Never paint black over the clear part before keying it out.
+                    // Keep the entire surface hit-testable after the drag ends.
+                    let clear = rect.filter(|_| state.drag.get().is_some());
+                    let saved = clear.map_or(0, |_| SaveDC(hdc));
+                    if let Some(area) = clear
+                        && saved != 0
                     {
+                        ExcludeClipRect(hdc, area.left, area.top, area.right, area.bottom);
+                        FillRect(hdc, &paint.rcPaint, black);
+                        let _ = RestoreDC(hdc, saved);
                         SetDCBrushColor(hdc, CLEAR_KEY);
                         FillRect(hdc, &area, HBRUSH(GetStockObject(DC_BRUSH).0));
+                    } else {
+                        FillRect(hdc, &paint.rcPaint, black);
                     }
                 }
                 if let Some(rect) = rect {
@@ -637,75 +644,66 @@ fn expand(rect: RECT, pixels: i32) -> RECT {
     }
 }
 
-fn invalidate_outline(hwnd: HWND, rect: RECT) {
-    let RECT {
-        left,
-        top,
-        right,
-        bottom,
-    } = rect;
-    let strips = [
-        RECT {
-            left: left - 2,
-            top: top - 2,
-            right: right + 2,
-            bottom: top + 2,
-        },
-        RECT {
-            left: left - 2,
-            top: bottom - 2,
-            right: right + 2,
-            bottom: bottom + 2,
-        },
-        RECT {
-            left: left - 2,
+fn changed_strips(previous: Option<RECT>, next: Option<RECT>) -> [Option<RECT>; 4] {
+    let mut strips = [None; 4];
+    let (Some(a), Some(b)) = (previous, next) else {
+        strips[0] = previous.or(next).map(|rect| expand(rect, 2));
+        return strips;
+    };
+    let left = a.left.min(b.left) - 2;
+    let right = a.right.max(b.right) + 2;
+    let top = a.top.min(b.top) - 2;
+    let bottom = a.bottom.max(b.bottom) + 2;
+    let vertical = |x: i32, y: i32| {
+        (x != y).then_some(RECT {
+            left: x.min(y) - 2,
+            right: x.max(y) + 2,
             top,
-            right: left + 2,
             bottom,
-        },
-        RECT {
-            left: right - 2,
-            top,
-            right: right + 2,
-            bottom,
-        },
-    ];
-    for strip in strips {
-        let _ = unsafe { InvalidateRect(Some(hwnd), Some(&strip), false) };
-    }
-}
-
-struct Region(HRGN);
-
-impl Region {
-    fn new(rect: RECT) -> Self {
-        Self(unsafe { CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom) })
-    }
-
-    fn combine(
-        &self,
-        other: &Self,
-        operation: windows::Win32::Graphics::Gdi::RGN_COMBINE_MODE,
-    ) -> bool {
-        !self.0.is_invalid()
-            && !other.0.is_invalid()
-            && unsafe { CombineRgn(Some(self.0), Some(self.0), Some(other.0), operation) }
-                != RGN_ERROR
-    }
-}
-
-impl Drop for Region {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            let _ = unsafe { DeleteObject(HGDIOBJ(self.0.0)) };
-        }
-    }
+        })
+    };
+    let horizontal = |x: i32, y: i32| {
+        (x != y).then_some(RECT {
+            left,
+            right,
+            top: x.min(y) - 2,
+            bottom: x.max(y) + 2,
+        })
+    };
+    [
+        vertical(a.left, b.left),
+        vertical(a.right, b.right),
+        horizontal(a.top, b.top),
+        horizontal(a.bottom, b.bottom),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn moving_one_edge_only_invalidates_the_swept_strip() {
+        let a = RECT {
+            left: 10,
+            top: 10,
+            right: 1700,
+            bottom: 900,
+        };
+        let b = RECT { right: 1704, ..a };
+        let strips = changed_strips(Some(a), Some(b));
+        assert_eq!(strips.iter().flatten().count(), 1);
+        assert_eq!(
+            strips[1],
+            Some(RECT {
+                left: 1698,
+                top: 8,
+                right: 1706,
+                bottom: 902
+            })
+        );
+        assert_eq!(changed_strips(Some(b), Some(a)), strips);
+    }
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
     fn live_drag_requires_confirmation() -> Result<(), String> {
@@ -722,10 +720,13 @@ mod tests {
         };
         send(WM_LBUTTONDOWN, 10, 10);
         session.sync_toolbar()?;
+        let start = Instant::now();
         for n in 1..=100 {
-            send(WM_MOUSEMOVE, 10 + n, 10 + n);
+            send(WM_MOUSEMOVE, 10 + n * 12, 10 + n * 7);
+            let _ = unsafe { UpdateWindow(hwnd) };
             assert!(session.state.displayed.get().is_some());
         }
+        println!("100 live selection repaints: {:?}", start.elapsed());
         send(WM_LBUTTONUP, 110, 110);
         session.sync_toolbar()?;
         assert!(session.completion().is_none());

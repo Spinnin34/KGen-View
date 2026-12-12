@@ -3,8 +3,8 @@ use windows::{
         Foundation::{HWND, LPARAM, POINT, RECT, SIZE},
         Graphics::{
             Direct2D::{
-                D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
+                ID2D1DCRenderTarget, ID2D1Factory,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_MEASURING_MODE_NATURAL,
@@ -31,8 +31,8 @@ pub(crate) enum Action {
     Cancel,
 }
 
-const TOOLBAR_WIDTH: f32 = 608.0;
-const TOOLBAR_HEIGHT: f32 = 60.0;
+const TOOLBAR_WIDTH: f32 = 510.0;
+const TOOLBAR_HEIGHT: f32 = 72.0;
 
 fn toolbar_geometry(work: RECT, dpi: u32) -> (f32, POINT, SIZE) {
     let available = (work.right - work.left - 16).max(1) as f32;
@@ -89,10 +89,10 @@ impl CaptureToolbar {
             offset: (-16.0 * scale).round() as i32,
             size,
             scale,
-            title: text_format(&fonts, w!("Segoe UI Semibold"), 14.0 * scale, leading)?,
+            title: text_format(&fonts, w!("Segoe UI Semibold"), 15.0 * scale, leading)?,
             detail: text_format(&fonts, w!("Segoe UI"), 12.0 * scale, leading)?,
-            button: text_format(&fonts, w!("Segoe UI"), 12.5 * scale, centered)?,
-            icons: text_format(&fonts, w!("Segoe MDL2 Assets"), 13.0 * scale, centered)?,
+            button: text_format(&fonts, w!("Segoe UI Semibold"), 12.0 * scale, centered)?,
+            icons: text_format(&fonts, w!("Segoe MDL2 Assets"), 18.0 * scale, centered)?,
             spanish,
             frozen,
             eyedropper: false,
@@ -185,6 +185,7 @@ impl CaptureToolbar {
     pub(crate) fn set_eyedropper(&mut self, active: bool) -> Result<()> {
         if self.eyedropper != active {
             self.eyedropper = active;
+            self.sampled_color = None;
             self.draw()?;
         }
         Ok(())
@@ -235,10 +236,10 @@ impl CaptureToolbar {
 
 fn button_rect(action: Action) -> PxRect {
     match action {
-        Action::FullScreen => PxRect::new(214.0, 12.0, 340.0, 48.0),
-        Action::Freeze => PxRect::new(344.0, 12.0, 428.0, 48.0),
-        Action::Eyedropper => PxRect::new(432.0, 12.0, 520.0, 48.0),
-        Action::Cancel => PxRect::new(524.0, 12.0, 596.0, 48.0),
+        Action::Freeze => PxRect::new(222.0, 8.0, 292.0, 64.0),
+        Action::Eyedropper => PxRect::new(296.0, 8.0, 366.0, 64.0),
+        Action::FullScreen => PxRect::new(370.0, 8.0, 450.0, 64.0),
+        Action::Cancel => PxRect::new(462.0, 16.0, 502.0, 56.0),
     }
 }
 
@@ -282,166 +283,138 @@ impl ToolbarPainter<'_> {
             draw_text(&value.encode_utf16().collect::<Vec<_>>(), area, font, color);
         };
 
-        fill(
-            rect(0.0, 0.0, TOOLBAR_WIDTH, TOOLBAR_HEIGHT),
-            16.0,
-            PALETTE.border,
-        );
-        fill(
-            rect(1.0, 1.0, TOOLBAR_WIDTH - 1.0, TOOLBAR_HEIGHT - 1.0),
-            15.0,
-            PALETTE.surface,
-        );
-        fill(rect(12.0, 15.0, 42.0, 45.0), 6.0, PALETTE.selected);
-        unsafe {
-            brush.SetColor(&rgb(PALETTE.accent));
-            target.DrawRoundedRectangle(
-                &rect(18.0, 23.0, 36.0, 36.0)
-                    .scaled(scale)
-                    .as_rounded(2.0 * scale),
-                &brush,
-                1.5 * scale,
-                None,
-            );
-            target.FillRoundedRectangle(
-                &rect(22.0, 21.0, 28.0, 24.0).scaled(scale).as_rounded(scale),
-                &brush,
-            );
-            let mut lens = D2D1_ELLIPSE {
-                radiusX: 3.0 * scale,
-                radiusY: 3.0 * scale,
-                ..Default::default()
-            };
-            lens.point.X = 27.0 * scale;
-            lens.point.Y = 29.5 * scale;
-            target.DrawEllipse(&lens, &brush, 1.5 * scale, None);
+        let tr = |es, en| if self.spanish { es } else { en };
+        let panel = rect(0.0, 0.0, TOOLBAR_WIDTH, TOOLBAR_HEIGHT);
+        fill(panel, 14.0, 0x45464b);
+        fill(panel.inset(1.0), 13.0, 0x191a1d);
+        let accent = 0xff9348;
+        let mut swatch = accent;
+        if self.eyedropper
+            && let Some(color) = self
+                .sampled_color
+                .and_then(|s| u32::from_str_radix(s.trim_start_matches('#'), 16).ok())
+        {
+            swatch = color;
+            fill(rect(20.0, 28.0, 36.0, 44.0), 3.0, color);
+        } else {
+            fill(rect(22.0, 35.0, 34.0, 37.0), 1.0, accent);
+            fill(rect(27.0, 30.0, 29.0, 42.0), 1.0, accent);
         }
-        let heading = match (self.spanish, self.frozen) {
-            (true, true) => "Captura congelada",
-            (false, true) => "Frozen screenshot",
-            (true, false) => "Captura de pantalla",
-            (false, false) => "Screenshot",
+        // Four viewfinder corners match the live selection.
+        for (x, dx) in [(15.0, 1.0), (41.0, -1.0)] {
+            for (y, dy) in [(23.0, 1.0), (49.0, -1.0)] {
+                let h = x + dx * 9.0_f32;
+                let v = y + dy * 9.0_f32;
+                fill(rect(h.min(x), y - 1.0, h.max(x), y + 1.0), 1.0, swatch);
+                fill(rect(x - 1.0, v.min(y), x + 1.0, v.max(y)), 1.0, swatch);
+            }
+        }
+        let dimensions = self.selection.map(|(w, h)| format!("{w} × {h} px"));
+        let (heading, detail) = if let Some(size) = dimensions.as_deref() {
+            (size, tr("Enter para guardar", "Enter to save"))
+        } else if self.eyedropper {
+            (
+                self.sampled_color
+                    .unwrap_or(tr("Elegir color", "Pick a color")),
+                tr("Clic para copiar", "Click to copy"),
+            )
+        } else {
+            (
+                if self.frozen {
+                    tr("Imagen fija", "Frozen screen")
+                } else {
+                    tr("Recorte", "Screen snip")
+                },
+                tr("Arrastra para seleccionar", "Drag to select"),
+            )
         };
         text(
-            if self.selection.is_some() {
-                if self.spanish {
-                    "Selección"
-                } else {
-                    "Selection"
-                }
-            } else {
-                heading
-            },
-            rect(52.0, 8.0, 202.0, 31.0),
+            heading,
+            rect(56.0, 11.0, 212.0, 38.0),
             self.title,
             PALETTE.text,
         );
-        let detail = self.sampled_color.map_or_else(
-            || {
-                if self.eyedropper {
-                    if self.spanish {
-                        "Haz clic en un punto"
-                    } else {
-                        "Click a point to sample"
-                    }
-                } else if self.spanish {
-                    "Arrastra para seleccionar"
-                } else {
-                    "Drag to select"
-                }
-            },
-            |color| color,
-        );
-        let dimensions = self.selection.map(|(w, h)| format!("{w} × {h} px"));
-        text(
-            dimensions.as_deref().unwrap_or(detail),
-            rect(52.0, 30.0, 202.0, 50.0),
-            self.detail,
-            PALETTE.muted,
-        );
-        fill(rect(204.0, 14.0, 205.0, 46.0), 0.0, PALETTE.border);
+        text(detail, rect(56.0, 36.0, 212.0, 58.0), self.detail, 0xbabcc2);
+        for x in [213.0, 456.0] {
+            fill(rect(x, 18.0, x + 1.0, 54.0), 0.0, 0x3c3e43);
+        }
         for action in [
-            Action::FullScreen,
             Action::Freeze,
             Action::Eyedropper,
+            Action::FullScreen,
             Action::Cancel,
         ] {
             let area = button_rect(action);
-            let active = self.hovered == Some(action);
-            let primary = action == Action::FullScreen;
-            let selected = (action == Action::Freeze && self.frozen)
-                || (action == Action::Eyedropper && self.eyedropper);
-            let color = if primary {
-                if self.pressed == Some(action) {
-                    0xe8742c
-                } else if active {
-                    0xffac69
+            let selected = match action {
+                Action::Freeze => self.frozen,
+                Action::Eyedropper => self.eyedropper,
+                _ => false,
+            };
+            let save = action == Action::FullScreen && self.selection.is_some();
+            let hot = self.hovered == Some(action);
+            let pressed = hot && self.pressed == Some(action);
+            if save || hot || selected {
+                let background = if save {
+                    if pressed {
+                        0xe47c31
+                    } else if hot {
+                        0xffae72
+                    } else {
+                        accent
+                    }
+                } else if pressed {
+                    0x46484e
+                } else if hot {
+                    0x33353a
                 } else {
-                    PALETTE.accent
-                }
-            } else if active && self.pressed == Some(action) {
-                PALETTE.border
-            } else if active {
-                PALETTE.hover
+                    0x402c20
+                };
+                fill(area, 9.0, background);
+            }
+            if action == Action::Cancel {
+                draw_text(
+                    &[0xe711],
+                    area,
+                    self.icons,
+                    if hot { 0xffffff } else { 0xbabcc2 },
+                );
+                continue;
+            }
+            let (glyph, label) = match action {
+                Action::Freeze if self.frozen => (0xe768, tr("En vivo", "Live")),
+                Action::Freeze => (0xe769, tr("Fijar", "Freeze")),
+                Action::Eyedropper => (0, tr("Pipeta", "Pipette")),
+                _ if save => (0xe73e, tr("Guardar", "Save")),
+                _ => (0, tr("Pantalla", "Full screen")),
+            };
+            let ink = if save {
+                0x1e130a
             } else if selected {
-                PALETTE.selected
+                accent
             } else {
-                PALETTE.surface
+                0xf2f2f4
             };
-            fill(area, 10.0, color);
-            let (glyph, label) = match (action, self.spanish, self.frozen) {
-                (Action::FullScreen, true, _) => (0xe740, "Pantalla"),
-                (Action::FullScreen, false, _) => (0xe740, "Full screen"),
-                (Action::Freeze, true, false) => (0xe769, "Fijar"),
-                (Action::Freeze, false, false) => (0xe769, "Freeze"),
-                (Action::Freeze, true, true) => (0xe768, "En vivo"),
-                (Action::Freeze, false, true) => (0xe768, "Live"),
-                (Action::Eyedropper, true, _) => (0xe2b1, "Pipeta"),
-                (Action::Eyedropper, false, _) => (0xe2b1, "Pipette"),
-                (Action::Cancel, true, _) => (0xe711, "Cerrar"),
-                (Action::Cancel, false, _) => (0xe711, "Cancel"),
-            };
-            let (glyph, label) = if primary && self.selection.is_some() {
-                (0xe73e, if self.spanish { "Guardar" } else { "Save" })
-            } else {
-                (glyph, label)
-            };
-            let icon_right = area.left + 28.0;
-            draw_text(
-                &[glyph],
-                rect(area.left + 4.0, area.top, icon_right, area.bottom),
-                self.icons,
-                if primary {
-                    0x211810
-                } else if selected {
-                    PALETTE.accent
+            let icon_area = rect(area.left, 12.0, area.right, 40.0);
+            if glyph == 0 {
+                use super::icons::LineIcon;
+                let icon = if action == Action::Eyedropper {
+                    LineIcon::Pipette
                 } else {
-                    PALETTE.muted
-                },
-            );
-            let (shortcut, shortcut_width) = if primary { ("Enter", 30.0) } else { ("", 0.0) };
-            let key = rect(
-                area.right - shortcut_width - 5.0,
-                20.0,
-                area.right - 5.0,
-                40.0,
-            );
+                    LineIcon::Monitor
+                };
+                unsafe {
+                    brush.SetColor(&rgb(ink));
+                }
+                icon.draw(target, &brush, icon_area.scaled(scale), scale);
+            } else {
+                draw_text(&[glyph], icon_area, self.icons, ink);
+            }
             text(
                 label,
-                rect(icon_right - 1.0, area.top, key.left - 3.0, area.bottom),
+                rect(area.left, 38.0, area.right, 60.0),
                 self.button,
-                if primary {
-                    0x211810
-                } else if selected {
-                    PALETTE.selected_text
-                } else {
-                    PALETTE.text
-                },
+                ink,
             );
-            if !shortcut.is_empty() {
-                fill(key, 4.0, PALETTE.border);
-                text(shortcut, key, self.button, PALETTE.muted);
-            }
         }
         Ok(())
     }

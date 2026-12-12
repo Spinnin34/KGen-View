@@ -119,7 +119,7 @@ impl ChromeLayout {
         let toolbar_height = if fullscreen {
             0.0
         } else {
-            px(if pdf { 43.0 } else { TOOLBAR_DIP }, scale)
+            px(if pdf { 50.0 } else { TOOLBAR_DIP }, scale)
         };
         let status_height = if fullscreen {
             0.0

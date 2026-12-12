@@ -26,6 +26,17 @@ Los cambios del actualizador deben conservar la verificación SHA-256, los lími
 
 Cada push a `main` publica una beta automáticamente. No cambies `version` en `Cargo.toml` para una beta. Una versión estable usa una etiqueta `vX.Y.Z` que coincida exactamente con `version`. Los mensajes de commit alimentan las notas de release: escríbelos sin emojis y sin incluir secretos.
 
+Para explicar un cambio en las notas de publicación, agrupa las mejoras en el cuerpo del commit. Escribe el título de cada cambio en una línea y sangra las explicaciones con dos espacios. Por ejemplo,
+
+```markdown
+### Reproductor de vídeo
+
+- **Miniatura estable al arrastrar** (`video_preview.rs`)
+  - La miniatura conserva el último fotograma mientras llega el siguiente. El tiempo sigue al puntero.
+```
+
+El generador reúne los apartados, numera los cambios y añade el resultado de las pruebas de Actions. Si el commit solo tiene asunto, lo incluye en «Mejoras y correcciones».
+
 ## Pull requests
 
 Usa la plantilla del repositorio. Describe el problema, el cambio, las comprobaciones realizadas y cualquier efecto visible para las personas usuarias. Mantén la documentación al día cuando cambien el comportamiento, los atajos o el proceso de instalación.

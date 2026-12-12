@@ -49,8 +49,8 @@ impl Fonts {
         let center = DWRITE_TEXT_ALIGNMENT_CENTER;
         Ok(Self {
             scale,
-            label: text_format(&factory, w!("Segoe UI Semibold"), 12.0 * scale, center)?,
-            icon: text_format(&factory, w!("Segoe MDL2 Assets"), 14.0 * scale, center)?,
+            label: text_format(&factory, w!("Segoe UI Semibold"), 13.0 * scale, center)?,
+            icon: text_format(&factory, w!("Segoe MDL2 Assets"), 16.0 * scale, center)?,
             outline: text_format(
                 &factory,
                 w!("Segoe UI"),

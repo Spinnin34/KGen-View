@@ -582,26 +582,41 @@ impl AppState {
         else {
             return;
         };
-        let page = format!(
-            "{} / {}",
-            view.current_page + 1,
-            view.info.pages.len().max(1)
-        );
         let spanish = self.lang() == Language::Spanish;
+        let number = view.current_page + 1;
+        let count = view.info.pages.len();
+        let page = if count == 0 {
+            "…".to_owned()
+        } else if !layout.expanded || count > 9999 {
+            format!("{number} / {count}")
+        } else if spanish {
+            format!("Página {number} de {count}")
+        } else {
+            format!("Page {number} of {count}")
+        };
+        let dark = self.settings.is_dark();
+        let panel = if dark { 0x191a1d } else { 0xffffff };
+        let inset = if dark { 0x27292d } else { 0xf1f3f5 };
         unsafe {
+            brush.SetColor(&rgb(panel));
             target.FillRectangle(&layout.toolbar.as_d2d(), &brush);
             brush.SetColor(&rgb(palette.border));
-            for x in layout.separators {
-                target.FillRectangle(
-                    &PxRect::new(
-                        x,
-                        layout.toolbar.top + 8.0 * scale,
-                        x + scale,
-                        layout.toolbar.bottom - 8.0 * scale,
-                    )
-                    .as_d2d(),
-                    &brush,
-                );
+            target.FillRectangle(
+                &PxRect::new(
+                    layout.toolbar.left,
+                    layout.toolbar.bottom - scale,
+                    layout.toolbar.right,
+                    layout.toolbar.bottom,
+                )
+                .as_d2d(),
+                &brush,
+            );
+            for group in layout.groups {
+                let shape = group.as_rounded(7.0 * scale);
+                brush.SetColor(&rgb(inset));
+                target.FillRoundedRectangle(&shape, &brush);
+                brush.SetColor(&rgb(palette.border));
+                target.DrawRoundedRectangle(&shape, &brush, scale, None);
             }
             for (action, rect) in layout.buttons {
                 let selected = match action {
@@ -614,52 +629,76 @@ impl AppState {
                     _ => false,
                 };
                 let hot = view.toolbar_hover == Some(action);
-                let field = matches!(action, Action::Page | Action::Actual);
-                let primary =
-                    action == Action::Update || selected || view.toolbar_pressed == Some(action);
-                let shape = rect.as_rounded(7.0 * scale);
-                if primary || hot || field {
+                let pressed = view.toolbar_pressed == Some(action);
+                let primary = action == Action::Update;
+                let shape = rect.inset(scale).as_rounded(6.0 * scale);
+                if primary || pressed || hot {
                     brush.SetColor(&rgb(if primary {
-                        0xff944d
-                    } else if hot {
-                        palette.hover
+                        0xff974f
+                    } else if pressed {
+                        palette.border
                     } else {
-                        palette.selected
+                        palette.hover
                     }));
                     target.FillRoundedRectangle(&shape, &brush);
                 }
+                if selected {
+                    let center = (rect.left + rect.right) * 0.5;
+                    let mark = PxRect::new(
+                        center - 10.0 * scale,
+                        rect.bottom + 3.0 * scale,
+                        center + 10.0 * scale,
+                        rect.bottom + 5.0 * scale,
+                    );
+                    brush.SetColor(&rgb(palette.accent));
+                    target.FillRoundedRectangle(&mark.as_rounded(scale), &brush);
+                }
                 if view.toolbar_focus == Some(action) {
-                    brush.SetColor(&rgb(if primary {
-                        palette.text
-                    } else {
-                        palette.accent
-                    }));
+                    brush.SetColor(&rgb(palette.accent));
                     target.DrawRoundedRectangle(&shape, &brush, 1.5 * scale, None);
                 }
+                let boundary = match action {
+                    Action::Previous => number == 1,
+                    Action::Next => number >= count,
+                    _ => false,
+                };
                 brush.SetColor(&rgb(if primary {
-                    0x26180d
-                } else if field {
-                    palette.selected_text
+                    0x241709
+                } else if selected {
+                    palette.accent
+                } else if boundary {
+                    if dark { 0x858890 } else { 0x7d8188 }
                 } else {
                     palette.text
                 }));
                 let mut label_rect = rect;
-                if let Some(glyph) = action.icon() {
+                use crate::ui::icons::LineIcon;
+                let vector = match action {
+                    Action::FitWidth => Some(LineIcon::Width),
+                    Action::FitPage => Some(LineIcon::Page),
+                    Action::Open => Some(LineIcon::Folder),
+                    _ => None,
+                };
+                if vector.is_some() || action.icon().is_some() {
                     let expanded = rect.right - rect.left > 50.0 * scale;
                     let mut icon_rect = rect;
                     if expanded {
-                        icon_rect.right = rect.left + 29.0 * scale;
-                        label_rect.left = icon_rect.right - 3.0 * scale;
-                        label_rect.right -= 4.0 * scale;
+                        icon_rect.right = rect.left + 32.0 * scale;
+                        label_rect.left = icon_rect.right - 2.0 * scale;
+                        label_rect.right -= 7.0 * scale;
                     }
-                    target.DrawText(
-                        &[glyph],
-                        &fonts.icon,
-                        &icon_rect.as_d2d(),
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                    if let Some(icon) = vector {
+                        icon.draw(target, &brush, icon_rect, scale);
+                    } else if let Some(glyph) = action.icon() {
+                        target.DrawText(
+                            &[glyph],
+                            &fonts.icon,
+                            &icon_rect.as_d2d(),
+                            &brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
                     if !expanded {
                         continue;
                     }

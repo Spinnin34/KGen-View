@@ -24,7 +24,7 @@ use windows::{
 use crate::{
     i18n::Language,
     platform::playback::{Chapter, MediaDetails, Phase, PlaybackStatus, Preferences},
-    platform::video_preview::{Frame as PreviewFrame, quantized_position_ms},
+    platform::video_preview::Frame as PreviewFrame,
 };
 
 use super::{layout::PxRect, theme::rgb};
@@ -520,12 +520,8 @@ impl Painter {
                     .chapter_near(fraction, model.status.duration_ms, chapters)
                     .map(|chapter| chapter.name.as_str())
                     .filter(|name| !name.is_empty());
-                let frame = model.preview_frame.filter(|frame| {
-                    frame.position_ms
-                        == quantized_position_ms(
-                            (model.status.duration_ms as f64 * f64::from(fraction)) as i64,
-                        )
-                });
+                // Keep the last decoded frame and update the timestamp immediately.
+                let frame = model.preview_frame;
                 let image_height = if frame.is_some() {
                     (seek.top - 29.0 * scale).clamp(0.0, 108.0 * scale)
                 } else {
@@ -582,8 +578,8 @@ impl Painter {
                         .map(|bitmap| (key.0, key.1, bitmap));
                     }
                     if let Some((_, _, bitmap)) = &self.thumbnail {
-                        let factor =
-                            (width / frame.width as f32).min(image_height / frame.height as f32);
+                        let factor = ((width - 4.0 * scale) / frame.width as f32)
+                            .min((image_height - 4.0 * scale) / frame.height as f32);
                         let w = frame.width as f32 * factor;
                         let h = frame.height as f32 * factor;
                         let image = PxRect::new(
@@ -601,6 +597,17 @@ impl Painter {
                                 None,
                             )
                         };
+                    }
+                }
+                if image_height > 20.0 * scale {
+                    unsafe {
+                        brush.SetColor(&rgb(0x74767b));
+                        target.DrawRoundedRectangle(
+                            &badge.inset(0.5 * scale).as_rounded(5.0 * scale),
+                            brush,
+                            scale,
+                            None,
+                        );
                     }
                 }
                 let caption = chapter
