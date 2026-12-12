@@ -2,6 +2,11 @@ use super::*;
 
 impl AppState {
     pub(super) unsafe fn create_controls(&mut self) {
+        let _ = std::thread::Builder::new()
+            .name("resize-animation".into())
+            .spawn(|| {
+                loading_gif();
+            });
         self.pdf_service.start(self.hwnd);
         self.file_service.start(self.hwnd);
         self.folder_watcher.start(self.hwnd);
@@ -451,51 +456,93 @@ fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade
             );
         }
     };
-    let mut wave = [0u8; 256 * 4];
-    let center = (t / 3.6).fract() * 2. - 0.5;
-    for (i, p) in wave.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let x = (i as f32 / 255. - center) * 5.;
-        p.copy_from_slice(&[14, 9, 8, (163. - 21. * (-x * x).exp()) as u8]);
+    let mut wave = [0u8; 144 * 90 * 4];
+    let center = (t / 3.2).fract() * 1.9 - 0.45;
+    let mut intensity = [0u8; 257];
+    for (i, v) in intensity.iter_mut().enumerate() {
+        let x = (i as f32 / 256. - center) * 5.;
+        *v = (164. - 32. * (-x * x).exp()) as u8;
     }
-    draw(&wave, 256, 1, &area, fade);
-    static ICON: std::sync::OnceLock<Option<image::RgbaImage>> = std::sync::OnceLock::new();
-    let Some(icon) = ICON.get_or_init(|| {
-        image::load_from_memory(include_bytes!("../../../../resources/shines.png"))
-            .ok()
-            .map(|img| img.to_rgba8())
-    }) else {
+    for (y, row) in wave.as_chunks_mut::<576>().0.iter_mut().enumerate() {
+        let offset = (y as f32 / 89. * 112. + 5. * (y as f32 * 0.058 + t * 1.6).sin()) as usize;
+        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p.copy_from_slice(&[16, 9, 10, intensity[(x + offset).min(256)]]);
+        }
+    }
+    draw(&wave, 144, 90, &area, fade);
+    let Some(animation) = GIF.get().and_then(Option::as_ref) else {
         return;
     };
-    let pulse = (t * 3.).sin();
+    let now = (t * 1000.) % animation.duration;
+    let index = animation
+        .frames
+        .partition_point(|(end, _)| *end <= now)
+        .min(animation.frames.len() - 1);
+    let start = if index == 0 {
+        0.
+    } else {
+        animation.frames[index - 1].0
+    };
+    let (end, current) = &animation.frames[index];
+    let next = &animation.frames[(index + 1) % animation.frames.len()].1;
+    let mix = ((now - start) / (end - start)).clamp(0., 1.);
     let size = (area.right - area.left)
         .min(area.bottom - area.top)
-        .min(86. + pulse * 3.)
-        .max(0.);
+        .clamp(0., 92.);
     let x = (area.left + area.right - size) * 0.5;
     let y = (area.top + area.bottom - size) * 0.5;
-    let mut pixels = Vec::with_capacity(icon.as_raw().len());
-    for (i, j, p) in icon.enumerate_pixels() {
-        let phase = if i > 78 {
-            2.1
-        } else if j > 78 {
-            4.2
-        } else {
-            0.
-        };
-        let alpha = p[3] as f32 * (0.78 + 0.22 * (t * 3. + phase).sin());
-        let premul = |v: u8| (v as f32 * alpha / 255.) as u8;
-        pixels.extend_from_slice(&[premul(p[2]), premul(p[1]), premul(p[0]), alpha as u8]);
+    let rect = D2D_RECT_F {
+        left: x,
+        top: y,
+        right: x + size,
+        bottom: y + size,
+    };
+    let mut pixels = vec![0u8; current.len()];
+    let weight = (mix * 256.) as u16;
+    for ((dst, &a), &b) in pixels.iter_mut().zip(current).zip(next) {
+        *dst = ((u16::from(a) * (256 - weight) + u16::from(b) * weight) >> 8) as u8;
     }
-    draw(
-        &pixels,
-        icon.width(),
-        icon.height(),
-        &D2D_RECT_F {
-            left: x,
-            top: y,
-            right: x + size,
-            bottom: y + size,
-        },
-        fade,
-    );
+    draw(&pixels, 128, 128, &rect, fade);
+}
+
+static GIF: std::sync::OnceLock<Option<LoadingGif>> = std::sync::OnceLock::new();
+struct LoadingGif {
+    frames: Vec<(f32, Vec<u8>)>,
+    duration: f32,
+}
+fn loading_gif() -> Option<&'static LoadingGif> {
+    use image::AnimationDecoder;
+
+    GIF.get_or_init(|| {
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(include_bytes!(
+            "../../../../resources/resize.gif"
+        )))
+        .ok()?;
+        let mut frames = Vec::new();
+        let mut duration = 0.;
+        for frame in decoder.into_frames() {
+            let frame = frame.ok()?;
+            let (num, den) = frame.delay().numer_denom_ms();
+            duration += (num as f32 / den as f32).max(10.);
+            let mut pixels = frame.into_buffer();
+            for p in pixels.pixels_mut() {
+                let [r, g, b, a] = p.0;
+                let mul = |v: u8| ((v as u16 * a as u16) / 255) as u8;
+                p.0 = [mul(b), mul(g), mul(r), a];
+            }
+            frames.push((
+                duration,
+                image::imageops::resize(&pixels, 128, 128, image::imageops::FilterType::Triangle)
+                    .into_raw(),
+            ));
+        }
+        (!frames.is_empty()).then_some(LoadingGif { frames, duration })
+    })
+    .as_ref()
+}
+#[test]
+fn loading_animation_decodes() {
+    let gif = loading_gif().unwrap();
+    assert!(gif.frames.len() > 1 && gif.duration > 0.);
+    eprintln!("{} frames / {} ms", gif.frames.len(), gif.duration);
 }

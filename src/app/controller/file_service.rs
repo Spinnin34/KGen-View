@@ -195,20 +195,36 @@ impl FileService {
                             } => {
                                 let (id, revision) = (document.id, document.revision);
                                 document.apply_edit(operation);
-                                let mut request = DecodeRequest::preview((1920, 1080));
-                                request.page = document.frame_index;
-                                let result = document
-                                    .render_view(
-                                        request,
-                                        &|| stopping.load(Ordering::Acquire),
-                                        None,
-                                    )
-                                    .map(Box::new)
-                                    .map_err(|error| error.to_string());
-                                FileResult::Edited {
-                                    id,
-                                    revision,
-                                    result,
+                                if let EditOperation::Resize {
+                                    options:
+                                        crate::imaging::ResizeOptions {
+                                            ai: Some(engine), ..
+                                        },
+                                    ..
+                                } = operation
+                                {
+                                    let result = generate(&document, engine).map(Box::new);
+                                    FileResult::Saved {
+                                        id,
+                                        revision,
+                                        result,
+                                    }
+                                } else {
+                                    let mut request = DecodeRequest::preview((1920, 1080));
+                                    request.page = document.frame_index;
+                                    let result = document
+                                        .render_view(
+                                            request,
+                                            &|| stopping.load(Ordering::Acquire),
+                                            None,
+                                        )
+                                        .map(Box::new)
+                                        .map_err(|error| error.to_string());
+                                    FileResult::Edited {
+                                        id,
+                                        revision,
+                                        result,
+                                    }
                                 }
                             }
                             FileTask::Rename { id, from, to } => {
@@ -316,8 +332,112 @@ impl Drop for FileService {
     }
 }
 
+fn next_output(source: &std::path::Path, model: &str, scale: u32) -> Result<PathBuf, String> {
+    let stem = source.file_stem().ok_or("Nombre de archivo no válido")?;
+    let name = model
+        .trim_end_matches(".onnx")
+        .trim_start_matches("KGen-")
+        .trim_end_matches("_x4")
+        .trim_end_matches("_x2");
+    for i in 1..=99999 {
+        let mut file = stem.to_owned();
+        file.push(format!("_{name}_{scale}x_{i:03}.png"));
+        let path = source.with_file_name(file);
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(path);
+        }
+    }
+    Err("No hay nombres disponibles".into())
+}
+fn generate(
+    doc: &ImageDocument,
+    engine: crate::imaging::upscale::Engine,
+) -> Result<ImageDocument, String> {
+    if !doc.path.is_file() {
+        return Err("Guarda primero la imagen en una carpeta local.".into());
+    }
+    let path = next_output(&doc.path, engine.model, engine.scale)?;
+    let format = ExportFormat {
+        backend: crate::imaging::ExportBackend::Builtin(image::ImageFormat::Png),
+        name: "PNG".into(),
+        extensions: vec!["png".into()],
+    };
+    doc.export_copy_as_new(&path, &format)
+        .map_err(|e| e.to_string())?;
+    ImageDocument::decode_request(
+        &path,
+        &|| false,
+        None,
+        &DecodeRequest::preview((1920, 1080)),
+    )
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "Uses optional DirectML weights"]
+    fn generated_copies_are_unique() {
+        use crate::imaging::{ResampleFilter, ResizeOptions, upscale::Engine};
+        let init =
+            unsafe { CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) }
+                .is_ok();
+        let folder = std::env::temp_dir().join(format!(
+            "kgen-copy-{}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        let source = folder.join("Foto 1.png");
+        image::RgbImage::from_pixel(32, 24, image::Rgb([25, 40, 67]))
+            .save(&source)
+            .unwrap();
+        let original = std::fs::read(&source).unwrap();
+        for (i, k) in [(1, 2), (2, 2), (1, 4)] {
+            let mut doc = ImageDocument::decode_request(
+                &source,
+                &|| false,
+                None,
+                &DecodeRequest::original(0),
+            )
+            .unwrap();
+            let engine = Engine {
+                model: "KGen-Portrait_x4",
+                scale: k,
+                tile: 128,
+                tta: false,
+            };
+            let size = (32 * k, 24 * k);
+            doc.apply_edit(EditOperation::Resize {
+                size,
+                options: ResizeOptions {
+                    ai: Some(engine),
+                    filter: ResampleFilter::Lanczos,
+                    linear_light: false,
+                    sharpen: false,
+                    dpi: None,
+                },
+            });
+            let generated = generate(&doc, engine).unwrap();
+            assert_eq!(
+                generated.path,
+                folder
+                    .join(format!("Foto 1_Portrait_{k}x_{i:03}.png"))
+                    .canonicalize()
+                    .unwrap()
+            );
+            assert_eq!(generated.original_size, size);
+            assert!(!generated.dirty);
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 4);
+        std::fs::remove_dir_all(folder).unwrap();
+        if init {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+
     use super::*;
     #[test]
     fn save_worker_preserves_resolution_and_rejects_overlapping_commands() {

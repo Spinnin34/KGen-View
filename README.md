@@ -290,14 +290,14 @@ KGen View se distribuye bajo la licencia MIT. Consulta [LICENSE](LICENSE) para v
 
 ## Reescalado opcional con KGen ESGAN
 
-En Tamaño de imagen elige un motor en la lista inferior. Local funciona sin descargas. Los perfiles de [KGen ESGAN](https://github.com/Spinnin34/KGen-ESGAN) permiten ampliar retratos, fotografías y anime a 4× o usar Paragon Nano a 2×. Ajusta las dimensiones finales si necesitas otra escala. El límite intermedio es de 32 megapíxeles.
+En **Redimensionar imagen**, elige **Local** para ajustar manualmente las dimensiones sin descargas. Para ampliar con IA, elige un modelo y después **2×** o **4×**. Cada perfil indica su especialidad y su escala nativa. RealESRGAN Plus selecciona los pesos correspondientes al factor elegido. Si la escala nativa de otra red es distinta, el motor ajusta el resultado. La salida admite hasta 32 megapíxeles.
 
-Al pulsar Instalar se descargan desde GitHub el motor de Windows x64, DirectML y únicamente el modelo elegido. La primera descarga ronda los 42 MB. Las imágenes se procesan en el PC. Una vez instalado, el perfil puede usarse sin conexión. El modo TTA solo está disponible con el motor Vulkan.
+**Generar** guarda un PNG junto al archivo local y abre la copia. Por ejemplo, al ampliar foto.jpg dos veces con Portrait a 4× se crean foto_Portrait_4x_001.png y foto_Portrait_4x_002.png. No se sobrescribe el original. Guarda primero las imágenes sin ruta propia en una carpeta con permiso de escritura. El modo local conserva el flujo de edición manual.
 
-Las nuevas versiones del visor incorporan un catálogo de versiones y SHA-256 aprobados. Si hay una versión pendiente del perfil instalado se muestra Actualizar. No se descargan modelos al iniciar el visor. Se verifica la copia local antes de usarla y se vuelve a descargar si está dañada. Para desinstalar, cierra el visor y elimina la versión correspondiente en %LOCALAPPDATA%\KGenESGAN. Esa ubicación también se comparte con el instalador independiente.
+### Instalación y actualizaciones
 
-### Descarga completa y espera
+Al instalar un perfil se descargan desde [GitHub](https://github.com/Spinnin34/KGen-ESGAN) el motor, DirectML y los pesos elegidos. El botón **Descargar todos los modelos** permite instalar los 15 archivos FP16 y el motor compartido (hasta 163 MB). Cuando están disponibles todos los archivos de la versión aprobada, desaparece la fila de descargas. El visor funciona sin conexión con los perfiles instalados.
 
-El botón **Descargar todos los modelos** instala bajo demanda los 15 modelos FP16 de KGen ESGAN y el motor compartido (hasta 163 MB). No modifica la imagen. Si se interrumpe, vuelve a pulsarlo para verificar lo ya guardado y recuperar los archivos pendientes. El motor Vulkan clásico se distribuye aparte.
+El catálogo de cada versión del visor incluye las huellas SHA-256. Si se requiere otra versión aparece **Actualizar**. La verificación se realiza antes del uso y una copia dañada se descarga de nuevo. Para desinstalar cierra el visor y elimina la versión correspondiente de %LOCALAPPDATA%\KGenESGAN. El instalador independiente comparte esta ubicación.
 
-Mientras se descarga o se redimensiona, el visor mantiene la imagen de fondo y superpone una onda tenue y el icono de estrellas. La capa desaparece al terminar, incluso si hay un error.
+Durante el procesamiento se conserva la imagen de fondo con una onda diagonal y un GIF animado. La capa se desvanece al finalizar.

@@ -81,6 +81,12 @@ impl AppState {
                         self.view_pending = false;
                         self.view_key = None;
                         self.requested_page = 0;
+                        if self.resize_finished.is_some() {
+                            let (w, h) = document.view_dimensions();
+                            self.center = (w as f32 / 2., h as f32 / 2.);
+                            self.zoom_mode = ZoomMode::Fit;
+                            self.crop_selection = None;
+                        }
                         self.active_path = Some(document.path.clone());
                         self.catalog = FolderCatalog::default();
                         self.catalog_stamp = None;

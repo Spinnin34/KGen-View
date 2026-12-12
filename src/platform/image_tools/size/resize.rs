@@ -1,7 +1,7 @@
 use super::*;
 use crate::imaging::{ResampleFilter, ResizeOptions};
 
-pub(in crate::platform::image_tools) const RESIZE_CLIENT: (i32, i32) = (638, 532);
+pub(in crate::platform::image_tools) const RESIZE_CLIENT: (i32, i32) = (638, 562);
 const REGISTRY: &str = "ResizeStandardDimensions";
 const SUMMARY: i32 = 200;
 const MODE: i32 = 201;
@@ -27,7 +27,94 @@ const SWAP: i32 = 220;
 const SAVE_PRESET: i32 = 221;
 const ENGINE: i32 = 223;
 const TILE: i32 = 224;
-const TTA: i32 = 225;
+const SCALE: i32 = 225;
+const HINT: i32 = 227;
+const MODELS: [(&str, &str, &str, &str); 14] = [
+    (
+        "KGen-Portrait_x4",
+        "Portrait",
+        "Retratos y caras",
+        "Portraits and faces",
+    ),
+    (
+        "KGen-AnimeRefined_x4",
+        "Anime Refined",
+        "Dibujo y líneas finas",
+        "Art and fine lines",
+    ),
+    (
+        "KGen-Photo_x4",
+        "Photo",
+        "Fotos naturales",
+        "Natural photos",
+    ),
+    (
+        "KGen-Fusion_x4",
+        "Fusion",
+        "Texturas con más detalle",
+        "Detailed textures",
+    ),
+    (
+        "Paragon-Nano_x2",
+        "Paragon Nano",
+        "Ampliación rápida",
+        "Fast enlargement",
+    ),
+    (
+        "KGen-AnimeLite_x4",
+        "Anime Lite",
+        "Anime con bajo consumo",
+        "Low memory anime",
+    ),
+    (
+        "KGen-AnimeDetail_x4",
+        "Anime Detail",
+        "Contornos marcados",
+        "Sharp outlines",
+    ),
+    (
+        "realesr-animevideov3.onnx",
+        "Anime Video",
+        "Fotogramas de animación",
+        "Animation frames",
+    ),
+    (
+        "realesr-general-wdn-x4v3.onnx",
+        "General WDN",
+        "Reducción de ruido suave",
+        "Light noise removal",
+    ),
+    (
+        "realesr-general-x4v3.onnx",
+        "General v3",
+        "Imágenes con ruido",
+        "Noisy images",
+    ),
+    (
+        "RealESRGAN_x4plus.onnx",
+        "RealESRGAN Plus",
+        "Fotos con textura",
+        "Textured photos",
+    ),
+    (
+        "RealESRGAN_x4plus_anime_6B.onnx",
+        "Anime 6B",
+        "Ilustración clásica",
+        "Classic illustration",
+    ),
+    (
+        "RealESRNet_x4plus.onnx",
+        "RealESRNet",
+        "Restauración conservadora",
+        "Conservative restoration",
+    ),
+    (
+        "SPAN-JPEG_x4.onnx",
+        "SPAN JPEG",
+        "Fotos comprimidas",
+        "Compressed photos",
+    ),
+];
 const STATUS: i32 = 222;
 const STANDARD_SIZES: [(&str, (u32, u32)); 8] = [
     ("640 × 480", (640, 480)),
@@ -84,6 +171,7 @@ pub(in crate::platform::image_tools) struct ResizePanel {
     unit: Unit,
     manual_dpi: String,
     custom: Vec<(u32, u32)>,
+    pub missing: bool,
     pub result: Option<EditOperation>,
 }
 
@@ -98,6 +186,10 @@ impl ResizePanel {
             unit: Unit::Pixels,
             manual_dpi: decimal(dpi.0),
             custom: read_presets(REGISTRY),
+            missing: crate::imaging::upscale::install_status("RealESRGAN_x2plus") != 2
+                || MODELS
+                    .iter()
+                    .any(|m| crate::imaging::upscale::install_status(m.0) != 2),
             result: None,
         }
     }
@@ -300,86 +392,59 @@ impl ResizePanel {
             [333, 330, 282, 20],
         );
 
+        let shift = if self.missing { 0 } else { 48 };
         d.group(
             hwnd,
             d.text("Motor de rescalado", "Scaling engine"),
-            [8, 362, 622, 101],
+            [8, 362, 622, 131 - shift],
         );
-        d.combo(
-            hwnd,
-            ENGINE,
-            &[
-                d.text("Local · sin descarga", "Local · offline"),
-                "Real-ESRGAN · Anime Video 2×",
-                "Real-ESRGAN · Anime Video 3×",
-                "Real-ESRGAN · Anime Video 4×",
-                d.text("Real-ESRGAN · Foto 4×", "Real-ESRGAN · Photo 4×"),
-                "Real-ESRGAN · Anime 4×",
-                d.text("KGen ESGAN · Retrato 4×", "KGen ESGAN · Portrait 4×"),
-                "KGen ESGAN · Anime Refined 4×",
-                "KGen ESGAN · Photo 4×",
-                "KGen ESGAN · Fusion 4×",
-                "KGen ESGAN · Paragon Nano 2×",
-                "KGen ESGAN · Anime Lite 4×",
-                "KGen ESGAN · Anime Detail 4×",
-                "KGen · Anime Video 4×",
-                "KGen · General suave 4×",
-                "KGen · General v3 4×",
-                "KGen · RealESRGAN 2×",
-                "KGen · RealESRGAN Plus 4×",
-                "KGen · Anime 6B 4×",
-                "KGen · RealESRNet 4×",
-                "KGen · SPAN JPEG 4×",
-            ],
-            0,
-            [20, 383, 292, 300],
-        );
-        d.label(hwnd, 0, d.text("Bloque", "Tile"), [333, 387, 54, 18]);
+        let mut names = vec![d.text("Local · sin IA", "Local · no AI")];
+        names.extend(MODELS.iter().map(|m| m.1));
+        d.combo(hwnd, ENGINE, &names, 0, [20, 383, 240, 290]);
+        d.label(hwnd, 0, d.text("Escala", "Scale"), [276, 386, 52, 19]);
+        d.combo(hwnd, SCALE, &["2×", "4×"], 1, [328, 383, 80, 92]);
+        d.label(hwnd, 0, d.text("Bloque", "Tile"), [429, 386, 58, 19]);
         d.combo(
             hwnd,
             TILE,
             &["64 px", "128 px", "256 px", "Auto"],
             2,
-            [389, 383, 90, 120],
+            [488, 383, 126, 126],
         );
-        d.checkbox(
-            hwnd,
-            TTA,
-            d.text("TTA · Vulkan", "TTA · Vulkan"),
-            false,
-            [495, 384, 120, 21],
-        );
-        d.button(
-            hwnd,
-            226,
-            d.text("Descargar todos los modelos", "Download all models"),
-            BS_PUSHBUTTON,
-            [20, 420, 245, 30],
-        );
-        d.label(
-            hwnd,
-            0,
-            d.text(
-                "Opcional · 15 modelos y motor · hasta 163 MB",
-                "Optional · 15 models and engine · up to 163 MB",
-            ),
-            [278, 426, 342, 22],
-        );
-        d.label(hwnd, STATUS, "", [14, 469, 608, 20]);
-        d.divider(hwnd, 8, 493, 622);
+        d.label(hwnd, HINT, "", [20, 417, 594, 22]);
+        if self.missing {
+            d.button(
+                hwnd,
+                226,
+                d.text("Descargar todos los modelos", "Download all models"),
+                BS_PUSHBUTTON,
+                [20, 445, 245, 30],
+            );
+            d.label(
+                hwnd,
+                228,
+                d.text(
+                    "Opcional · 15 modelos y motor · hasta 163 MB",
+                    "Optional · 15 models and engine · up to 163 MB",
+                ),
+                [278, 451, 342, 22],
+            );
+        }
+        d.label(hwnd, STATUS, "", [14, 496 - shift, 608, 20]);
+        d.divider(hwnd, 8, 523 - shift, 622);
         d.button(
             hwnd,
             ACCEPT,
             d.text("Aceptar", "OK"),
             BS_DEFPUSHBUTTON,
-            [446, 500, 86, 26],
+            [446, 530 - shift, 86, 26],
         );
         d.button(
             hwnd,
             CANCEL,
             d.text("Cancelar", "Cancel"),
             BS_PUSHBUTTON,
-            [544, 500, 86, 26],
+            [544, 530 - shift, 86, 26],
         );
         self.refresh(hwnd, d);
         unsafe {
@@ -393,7 +458,16 @@ impl ResizePanel {
             self.result = self.operation(hwnd);
             return self.result.is_some();
         }
-        if id == ENGINE && notification == CBN_SELCHANGE {
+        if matches!(id, ENGINE | SCALE) && notification == CBN_SELCHANGE {
+            if id == ENGINE
+                && let Some(e) = self.engine(hwnd)
+            {
+                send(
+                    control(hwnd, SCALE),
+                    CB_SETCURSEL,
+                    usize::from(!e.model.contains("x2")),
+                );
+            }
             if let Some(engine) = self.engine(hwnd)
                 && let Some(size) = engine.dimensions(self.original)
             {
@@ -514,6 +588,9 @@ impl ResizePanel {
     }
 
     fn target(&self, hwnd: HWND) -> Option<(u32, u32)> {
+        if let Some(e) = self.engine(hwnd) {
+            return e.dimensions(self.original);
+        }
         let (w, h) = (f64::from(self.original.0), f64::from(self.original.1));
         if self.mode == Mode::Megapixels {
             let requested = number(hwnd, MP)?;
@@ -590,26 +667,12 @@ impl ResizePanel {
     }
 
     fn engine(&self, hwnd: HWND) -> Option<crate::imaging::upscale::Engine> {
-        let (model, scale) = match selected(hwnd, ENGINE) {
-            n @ 1..=3 => ("realesr-animevideov3", n as u32 + 1),
-            4 => ("realesrgan-x4plus", 4),
-            5 => ("realesrgan-x4plus-anime", 4),
-            6 => ("KGen-Portrait_x4", 4),
-            7 => ("KGen-AnimeRefined_x4", 4),
-            8 => ("KGen-Photo_x4", 4),
-            9 => ("KGen-Fusion_x4", 4),
-            10 => ("Paragon-Nano_x2", 2),
-            11 => ("KGen-AnimeLite_x4", 4),
-            12 => ("KGen-AnimeDetail_x4", 4),
-            13 => ("realesr-animevideov3.onnx", 4),
-            14 => ("realesr-general-wdn-x4v3.onnx", 4),
-            15 => ("realesr-general-x4v3.onnx", 4),
-            16 => ("RealESRGAN_x2plus.onnx", 2),
-            17 => ("RealESRGAN_x4plus.onnx", 4),
-            18 => ("RealESRGAN_x4plus_anime_6B.onnx", 4),
-            19 => ("RealESRNet_x4plus.onnx", 4),
-            20 => ("SPAN-JPEG_x4.onnx", 4),
-            _ => return None,
+        let model = MODELS.get(selected(hwnd, ENGINE).checked_sub(1)?)?.0;
+        let scale = if selected(hwnd, SCALE) == 0 { 2 } else { 4 };
+        let model = if model == "RealESRGAN_x4plus.onnx" && scale == 2 {
+            "RealESRGAN_x2plus.onnx"
+        } else {
+            model
         };
         Some(crate::imaging::upscale::Engine {
             model,
@@ -618,7 +681,7 @@ impl ResizePanel {
                 .get(selected(hwnd, TILE))
                 .copied()
                 .unwrap_or(128),
-            tta: checked(hwnd, TTA),
+            tta: false,
         })
     }
 
@@ -669,13 +732,40 @@ impl ResizePanel {
     fn refresh(&self, hwnd: HWND, d: &Dialog) {
         let ai = self.engine(hwnd);
         enable(hwnd, TILE, ai.is_some());
-        enable(hwnd, TTA, ai.is_some_and(|e| !e.esgan()));
+        enable(hwnd, SCALE, ai.is_some());
+        let hint = if let Some(m) = selected(hwnd, ENGINE)
+            .checked_sub(1)
+            .and_then(|i| MODELS.get(i))
+        {
+            format!(
+                "{} · {}× {} · {}",
+                d.text(m.2, m.3),
+                if ai.is_some_and(|e| e.model.contains("x2")) {
+                    2
+                } else {
+                    4
+                },
+                d.text("nativo", "native"),
+                d.text(
+                    "Guarda y abre un PNG junto al original",
+                    "Saves and opens a PNG beside the original"
+                )
+            )
+        } else {
+            d.text(
+                "Ajusta el tamaño manualmente o elige un modelo de IA.",
+                "Adjust dimensions manually or choose an AI model.",
+            )
+            .to_owned()
+        };
+        set_text(control(hwnd, HINT), &hint);
         let status = ai
             .filter(|e| e.esgan())
             .map(|e| crate::imaging::upscale::install_status(e.model));
         set_text(
             control(hwnd, ACCEPT),
             match status {
+                Some(2) => d.text("Generar", "Generate"),
                 Some(0) => d.text("Instalar", "Install"),
                 Some(1) => d.text("Descargar", "Download"),
                 Some(3) => d.text("Actualizar", "Update"),
@@ -685,11 +775,26 @@ impl ResizePanel {
         let is_mp = self.mode == Mode::Megapixels;
         let quality = !checked(hwnd, FAST);
         for id in [WIDTH, HEIGHT] {
-            enable(hwnd, id, !is_mp);
+            enable(hwnd, id, !is_mp && ai.is_none());
         }
-        enable(hwnd, LOCK, !is_mp);
-        enable(hwnd, UNITS, self.mode == Mode::Dimensions);
-        enable(hwnd, MP, is_mp);
+        enable(hwnd, LOCK, !is_mp && ai.is_none());
+        enable(hwnd, UNITS, self.mode == Mode::Dimensions && ai.is_none());
+        enable(hwnd, MP, is_mp && ai.is_none());
+        for id in [
+            MODE,
+            STANDARD,
+            SWAP,
+            HALF,
+            DOUBLE,
+            FIT_DESKTOP,
+            EXACT_DESKTOP,
+        ] {
+            if ai.is_some() {
+                enable(hwnd, id, false);
+            } else {
+                enable(hwnd, id, true);
+            }
+        }
         enable(hwnd, ADJUST_DPI, !self.physical());
         let adjust = !self.physical() && checked(hwnd, ADJUST_DPI);
         enable(hwnd, DPI, !adjust);
@@ -726,7 +831,7 @@ impl ResizePanel {
             } else if let Some(state) = status {
                 match state{
                 3=>d.text("Nueva versión disponible · Actualiza este perfil desde GitHub y amplía.","Update available · Update this profile from GitHub and upscale."),
-                2=>d.text("KGen ESGAN instalado · Procesamiento local sin conexión.","KGen ESGAN installed · Offline processing."),
+                2=>"",
                 1=>d.text("Instalar o actualizar solo los componentes pendientes desde GitHub y ampliar.","Download missing or updated components from GitHub and upscale."),
                 _=>d.text("Opcional · Instalar motor y modelo desde GitHub (42–75 MB) y ampliar.","Optional · Install engine and selected model from GitHub (42–75 MB) and upscale.")}
             } else if ai.is_some() {

@@ -250,7 +250,10 @@ fn create(
     let window_dpi = unsafe { GetDpiForWindow(owner) }.max(96);
     let (client_w, client_h) = match &body {
         Body::Canvas(_) => size::CANVAS_CLIENT,
-        Body::Resize(_) => size::RESIZE_CLIENT,
+        Body::Resize(panel) => {
+            let (w, h) = size::RESIZE_CLIENT;
+            (w, if panel.missing { h } else { h - 48 })
+        }
         Body::Histogram(_) => histogram::CLIENT,
         Body::Properties(_) => properties::CLIENT,
     };
@@ -870,21 +873,24 @@ fn resize_dialog_lifecycle() {
             assert!(IsWindow(Some(hwnd)).as_bool());
             assert!(!IsWindowEnabled(owner).as_bool());
             let engine = control(hwnd, 223);
-            assert_eq!(send(engine, CB_GETCOUNT, 0), 21);
-            for id in [201, 205, 212, 215, 223, 224] {
+            assert_eq!(send(engine, CB_GETCOUNT, 0), 15);
+            for id in [201, 205, 212, 215, 223, 224, 225] {
                 let handle = control(hwnd, id);
                 send(handle, CB_SHOWDROPDOWN, 1);
                 send(handle, CB_SHOWDROPDOWN, 0);
             }
-            for index in 0..21 {
+            for index in 0..15 {
                 send(engine, CB_SETCURSEL, index);
                 send(hwnd, WM_COMMAND, 223 | (CBN_SELCHANGE as usize) << 16);
                 send(control(hwnd, 206), BM_CLICK, 0);
                 send(control(hwnd, 206), BM_CLICK, 0);
                 let _ = UpdateWindow(hwnd);
             }
-            assert!(IsWindowEnabled(control(hwnd, 226)).as_bool());
-            assert!(!IsWindowEnabled(control(hwnd, 225)).as_bool());
+            assert_eq!(
+                control(hwnd, 226).0.is_null(),
+                with_body(hwnd, |_, body| matches!(body,Body::Resize(p) if !p.missing)).unwrap()
+            );
+            assert!(IsWindowEnabled(control(hwnd, 225)).as_bool());
             if dark {
                 send(control(hwnd, ACCEPT), BM_CLICK, 0);
                 assert!(take_resize(hwnd).is_some());

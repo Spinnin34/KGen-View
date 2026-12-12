@@ -77,7 +77,7 @@ impl AppState {
         self.resize_finished = None;
         self.resize_started = Some(Instant::now());
         unsafe {
-            let _ = SetTimer(Some(self.hwnd), TIMER_RESIZE, 33, None);
+            let _ = SetTimer(Some(self.hwnd), TIMER_RESIZE, 16, None);
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
