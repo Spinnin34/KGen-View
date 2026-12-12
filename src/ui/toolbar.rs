@@ -12,7 +12,7 @@ pub struct ToolbarItem {
     pub text: Text,
 }
 
-const ITEMS: [ToolbarItem; 11] = [
+const ITEMS: [ToolbarItem; 13] = [
     ToolbarItem {
         command: commands::OPEN,
         group: 0,
@@ -74,8 +74,20 @@ const ITEMS: [ToolbarItem; 11] = [
         text: Text::ToolbarFullscreen,
     },
     ToolbarItem {
-        command: commands::UPDATE,
+        command: commands::RESIZE,
         group: 4,
+        icon: Icon::Shines,
+        text: Text::ResizeImage,
+    },
+    ToolbarItem {
+        command: commands::DELETE,
+        group: 4,
+        icon: Icon::Trash,
+        text: Text::Delete,
+    },
+    ToolbarItem {
+        command: commands::UPDATE,
+        group: 5,
         icon: Icon::Download,
         text: Text::DownloadUpdate,
     },

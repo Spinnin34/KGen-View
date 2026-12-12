@@ -1,7 +1,7 @@
 use super::*;
 use crate::imaging::{ResampleFilter, ResizeOptions};
 
-pub(in crate::platform::image_tools) const RESIZE_CLIENT: (i32, i32) = (638, 419);
+pub(in crate::platform::image_tools) const RESIZE_CLIENT: (i32, i32) = (638, 488);
 const REGISTRY: &str = "ResizeStandardDimensions";
 const SUMMARY: i32 = 200;
 const MODE: i32 = 201;
@@ -25,6 +25,9 @@ const HALF: i32 = 218;
 const DOUBLE: i32 = 219;
 const SWAP: i32 = 220;
 const SAVE_PRESET: i32 = 221;
+const ENGINE: i32 = 223;
+const TILE: i32 = 224;
+const TTA: i32 = 225;
 const STATUS: i32 = 222;
 const STANDARD_SIZES: [(&str, (u32, u32)); 8] = [
     ("640 × 480", (640, 480)),
@@ -297,21 +300,55 @@ impl ResizePanel {
             [333, 330, 282, 20],
         );
 
-        d.label(hwnd, STATUS, "", [10, 366, 618, 18]);
-        d.divider(hwnd, 8, 388, 622);
+        d.group(
+            hwnd,
+            d.text("Motor de rescalado", "Scaling engine"),
+            [8, 362, 622, 63],
+        );
+        d.combo(
+            hwnd,
+            ENGINE,
+            &[
+                d.text("Local · sin descarga", "Local · offline"),
+                "Real-ESRGAN · Anime Video 2×",
+                "Real-ESRGAN · Anime Video 3×",
+                "Real-ESRGAN · Anime Video 4×",
+                d.text("Real-ESRGAN · Foto 4×", "Real-ESRGAN · Photo 4×"),
+                "Real-ESRGAN · Anime 4×",
+            ],
+            0,
+            [20, 383, 276, 162],
+        );
+        d.label(hwnd, 0, d.text("Bloque", "Tile"), [333, 387, 54, 18]);
+        d.combo(
+            hwnd,
+            TILE,
+            &["64 px", "128 px", "256 px", "Auto"],
+            0,
+            [389, 383, 90, 120],
+        );
+        d.checkbox(
+            hwnd,
+            TTA,
+            d.text("TTA (lento)", "TTA (slow)"),
+            false,
+            [495, 384, 120, 21],
+        );
+        d.label(hwnd, STATUS, "", [10, 432, 618, 18]);
+        d.divider(hwnd, 8, 455, 622);
         d.button(
             hwnd,
             ACCEPT,
             d.text("Aceptar", "OK"),
             BS_DEFPUSHBUTTON,
-            [446, 394, 86, 22],
+            [446, 461, 86, 22],
         );
         d.button(
             hwnd,
             CANCEL,
             d.text("Cancelar", "Cancel"),
             BS_PUSHBUTTON,
-            [544, 394, 86, 22],
+            [544, 461, 86, 22],
         );
         self.refresh(hwnd, d);
         unsafe {
@@ -325,7 +362,13 @@ impl ResizePanel {
             self.result = self.operation(hwnd);
             return self.result.is_some();
         }
-        if matches!(id, MODE | UNITS) && notification == CBN_SELCHANGE {
+        if id == ENGINE && notification == CBN_SELCHANGE {
+            if let Some(engine) = self.engine(hwnd)
+                && let Some(size) = engine.dimensions(self.original)
+            {
+                self.set_size(hwnd, size);
+            }
+        } else if matches!(id, MODE | UNITS) && notification == CBN_SELCHANGE {
             let previous = self.target(hwnd).unwrap_or(self.original);
             self.mode = [Mode::Dimensions, Mode::Percent, Mode::Megapixels][selected(hwnd, MODE)];
             self.unit = [Unit::Pixels, Unit::Centimeters, Unit::Inches][selected(hwnd, UNITS)];
@@ -509,6 +552,21 @@ impl ResizePanel {
         }
     }
 
+    fn engine(&self, hwnd: HWND) -> Option<crate::imaging::upscale::Engine> {
+        let (model, scale) = match selected(hwnd, ENGINE) {
+            n @ 1..=3 => ("realesr-animevideov3", n as u32 + 1),
+            4 => ("realesrgan-x4plus", 4),
+            5 => ("realesrgan-x4plus-anime", 4),
+            _ => return None,
+        };
+        Some(crate::imaging::upscale::Engine {
+            model,
+            scale,
+            tile: [64, 128, 256, 0][selected(hwnd, TILE)],
+            tta: checked(hwnd, TTA),
+        })
+    }
+
     fn operation(&self, hwnd: HWND) -> Option<EditOperation> {
         let size = self.target(hwnd)?;
         let dpi = self.output_dpi(hwnd, size)?;
@@ -529,9 +587,14 @@ impl ResizePanel {
         } else {
             FILTERS[selected(hwnd, FILTER)]
         };
+        let ai = self.engine(hwnd);
+        if let Some(engine) = ai {
+            engine.dimensions(self.original)?;
+        }
         Some(EditOperation::Resize {
             size,
             options: ResizeOptions {
+                ai,
                 filter,
                 linear_light,
                 sharpen: !fast && checked(hwnd, SHARPEN),
@@ -546,6 +609,9 @@ impl ResizePanel {
     }
 
     fn refresh(&self, hwnd: HWND, d: &Dialog) {
+        let ai = self.engine(hwnd);
+        enable(hwnd, TILE, ai.is_some());
+        enable(hwnd, TTA, ai.is_some());
         let is_mp = self.mode == Mode::Megapixels;
         let quality = !checked(hwnd, FAST);
         for id in [WIDTH, HEIGHT] {
@@ -575,13 +641,20 @@ impl ResizePanel {
         );
         set_text(
             control(hwnd, STATUS),
-            if target.is_none() {
+            if ai.is_some_and(|engine| engine.dimensions(self.original).is_none()) {
+                d.text(
+                    "La escala del motor supera 32 MP. Elige otra escala o el motor local.",
+                    "Engine scale exceeds 32 MP. Choose another scale or the local engine.",
+                )
+            } else if target.is_none() {
                 d.text(
                     "Dimensiones no válidas o fuera del límite.",
                     "Invalid dimensions or dimensions exceed the limit.",
                 )
             } else if dpi.is_none() {
                 d.text("Introduce un valor DPI válido.", "Enter a valid DPI value.")
+            } else if ai.is_some() {
+                d.text("Vulkan · Al aceptar se descarga el motor si falta (45 MB). Procesamiento local.","Vulkan · OK downloads the engine if missing (45 MB). Processing stays local.")
             } else {
                 ""
             },

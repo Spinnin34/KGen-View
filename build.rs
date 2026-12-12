@@ -120,7 +120,7 @@ fn build_toolbar_atlas() -> Vec<u8> {
     use image::imageops::FilterType;
 
     const SIZE: u32 = 48;
-    const NAMES: [&str; 11] = [
+    const NAMES: [&str; 13] = [
         "open",
         "save",
         "previous",
@@ -132,6 +132,8 @@ fn build_toolbar_atlas() -> Vec<u8> {
         "rotate-right",
         "fullscreen",
         "download",
+        "shines",
+        "trash",
     ];
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"))
         .join("resources")

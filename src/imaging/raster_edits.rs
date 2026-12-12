@@ -249,11 +249,21 @@ fn resize(
             "Imagen demasiado grande o dimensiones no válidas.".into(),
         ));
     }
-    let mut result = if options.linear_light
+    let enhanced;
+    let frame = if let Some(engine) = options.ai {
+        enhanced = upscale::run(frame, engine, cancel)?;
+        &enhanced
+    } else {
+        frame
+    };
+    let mut result = if size == (frame.width, frame.height) {
+        frame.clone()
+    } else if options.linear_light
         || matches!(
             options.filter,
             ResampleFilter::Lanczos | ResampleFilter::Gaussian
-        ) {
+        )
+    {
         Frame {
             width: size.0,
             height: size.1,
@@ -535,6 +545,7 @@ mod tests {
             &black_and_white(),
             (1, 1),
             ResizeOptions {
+                ai: None,
                 filter: ResampleFilter::Lanczos,
                 linear_light: true,
                 sharpen: false,

@@ -653,6 +653,44 @@ fn new_download_path() -> Result<PathBuf, String> {
     )))
 }
 
+pub(crate) fn engine_package(cached: &Path) -> Result<Vec<u8>, String> {
+    const URL: &str = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip";
+    const SIZE: u64 = 45_474_481;
+    const HASH: &str = "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d";
+    let verify = |data: &[u8]| -> Result<bool, String> {
+        let mut sha = Sha256::new()?;
+        sha.update(data)?;
+        Ok(data.len() as u64 == SIZE && sha.finish()? == HASH)
+    };
+    if let Ok(file) = File::open(cached) {
+        let mut data = Vec::new();
+        if file.take(SIZE + 1).read_to_end(&mut data).is_ok() && verify(&data)? {
+            return Ok(data);
+        }
+    }
+    let data = get_https(
+        URL,
+        SIZE,
+        Instant::now() + std::time::Duration::from_secs(180),
+    )?;
+    if !verify(&data)? {
+        return Err("Real-ESRGAN: tamaño o SHA-256 incorrecto.".into());
+    }
+    let temp = cached.with_extension(format!(
+        "{}.tmp",
+        windows::core::GUID::new()
+            .map_err(|e| e.to_string())?
+            .to_u128()
+    ));
+    std::fs::write(&temp, &data)
+        .and_then(|_| std::fs::rename(&temp, cached))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            format!("Real-ESRGAN: {e}")
+        })?;
+    Ok(data)
+}
+
 fn get_https(url: &str, limit: u64, deadline: Instant) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     stream_https(url, limit, deadline, |chunk| {

@@ -71,6 +71,7 @@ mod gif_source;
 #[cfg(test)]
 mod regression_tests;
 mod request;
+pub mod upscale;
 mod view;
 mod wic_view;
 use crate::resources::PixelBuffer;

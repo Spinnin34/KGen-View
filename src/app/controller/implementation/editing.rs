@@ -81,7 +81,19 @@ impl AppState {
             operation,
         });
         if self.file_busy {
-            self.update_status(Some(if self.lang() == Language::Spanish {
+            let spanish = self.lang() == Language::Spanish;
+            let ai = matches!(
+                operation,
+                crate::imaging::EditOperation::Resize {
+                    options: crate::imaging::ResizeOptions { ai: Some(_), .. },
+                    ..
+                }
+            );
+            self.update_status(Some(if ai && spanish {
+                "Real-ESRGAN · Preparando el motor y ampliando la imagen…"
+            } else if ai {
+                "Real-ESRGAN · Preparing the engine and upscaling…"
+            } else if spanish {
                 "Aplicando cambios a la imagen…"
             } else {
                 "Applying image changes…"

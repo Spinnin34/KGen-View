@@ -178,6 +178,7 @@ fn resize_filters_materialize_and_histogram_uses_full_edited_resolution() {
         document.apply_edit(EditOperation::Resize {
             size: (12, 8),
             options: ResizeOptions {
+                ai: None,
                 filter,
                 linear_light: false,
                 sharpen: false,
@@ -213,6 +214,7 @@ fn dpi_only_edit_is_undoable_and_persists_in_export() {
     document.apply_edit(EditOperation::Resize {
         size: document.view_dimensions(),
         options: ResizeOptions {
+            ai: None,
             filter: ResampleFilter::Cubic,
             linear_light: false,
             sharpen: false,

@@ -28,6 +28,7 @@ impl CanvasPaint {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResizeOptions {
+    pub ai: Option<super::upscale::Engine>,
     pub filter: ResampleFilter,
     pub linear_light: bool,
     pub sharpen: bool,
