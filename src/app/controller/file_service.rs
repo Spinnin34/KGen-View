@@ -19,6 +19,7 @@ use windows::Win32::{
 };
 
 pub(super) enum FileTask {
+    InstallModels,
     Save {
         document: ImageDocument,
         path: PathBuf,
@@ -47,6 +48,7 @@ pub(super) enum FileTask {
 }
 
 pub(super) enum FileResult {
+    Models(Result<(), String>),
     Saved {
         id: DocumentId,
         revision: u64,
@@ -181,6 +183,12 @@ impl FileService {
                                     .map(Box::new)
                                     .map_err(|error| error.to_string()),
                             },
+                            FileTask::InstallModels => FileResult::Models(
+                                crate::imaging::upscale::install_all(&|| {
+                                    stopping.load(Ordering::Acquire)
+                                })
+                                .map_err(|e| e.to_string()),
+                            ),
                             FileTask::EditImage {
                                 mut document,
                                 operation,

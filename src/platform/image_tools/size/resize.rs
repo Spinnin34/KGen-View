@@ -1,7 +1,7 @@
 use super::*;
 use crate::imaging::{ResampleFilter, ResizeOptions};
 
-pub(in crate::platform::image_tools) const RESIZE_CLIENT: (i32, i32) = (638, 488);
+pub(in crate::platform::image_tools) const RESIZE_CLIENT: (i32, i32) = (638, 532);
 const REGISTRY: &str = "ResizeStandardDimensions";
 const SUMMARY: i32 = 200;
 const MODE: i32 = 201;
@@ -303,7 +303,7 @@ impl ResizePanel {
         d.group(
             hwnd,
             d.text("Motor de rescalado", "Scaling engine"),
-            [8, 362, 622, 63],
+            [8, 362, 622, 101],
         );
         d.combo(
             hwnd,
@@ -322,6 +322,14 @@ impl ResizePanel {
                 "KGen ESGAN · Paragon Nano 2×",
                 "KGen ESGAN · Anime Lite 4×",
                 "KGen ESGAN · Anime Detail 4×",
+                "KGen · Anime Video 4×",
+                "KGen · General suave 4×",
+                "KGen · General v3 4×",
+                "KGen · RealESRGAN 2×",
+                "KGen · RealESRGAN Plus 4×",
+                "KGen · Anime 6B 4×",
+                "KGen · RealESRNet 4×",
+                "KGen · SPAN JPEG 4×",
             ],
             0,
             [20, 383, 292, 300],
@@ -331,31 +339,47 @@ impl ResizePanel {
             hwnd,
             TILE,
             &["64 px", "128 px", "256 px", "Auto"],
-            0,
+            2,
             [389, 383, 90, 120],
         );
         d.checkbox(
             hwnd,
             TTA,
-            d.text("TTA (lento)", "TTA (slow)"),
+            d.text("TTA · Vulkan", "TTA · Vulkan"),
             false,
             [495, 384, 120, 21],
         );
-        d.label(hwnd, STATUS, "", [10, 432, 618, 18]);
-        d.divider(hwnd, 8, 455, 622);
+        d.button(
+            hwnd,
+            226,
+            d.text("Descargar todos los modelos", "Download all models"),
+            BS_PUSHBUTTON,
+            [20, 420, 245, 30],
+        );
+        d.label(
+            hwnd,
+            0,
+            d.text(
+                "Opcional · 15 modelos y motor · hasta 163 MB",
+                "Optional · 15 models and engine · up to 163 MB",
+            ),
+            [278, 426, 342, 22],
+        );
+        d.label(hwnd, STATUS, "", [14, 469, 608, 20]);
+        d.divider(hwnd, 8, 493, 622);
         d.button(
             hwnd,
             ACCEPT,
             d.text("Aceptar", "OK"),
             BS_DEFPUSHBUTTON,
-            [446, 461, 86, 22],
+            [446, 500, 86, 26],
         );
         d.button(
             hwnd,
             CANCEL,
             d.text("Cancelar", "Cancel"),
             BS_PUSHBUTTON,
-            [544, 461, 86, 22],
+            [544, 500, 86, 26],
         );
         self.refresh(hwnd, d);
         unsafe {
@@ -377,8 +401,14 @@ impl ResizePanel {
             }
         } else if matches!(id, MODE | UNITS) && notification == CBN_SELCHANGE {
             let previous = self.target(hwnd).unwrap_or(self.original);
-            self.mode = [Mode::Dimensions, Mode::Percent, Mode::Megapixels][selected(hwnd, MODE)];
-            self.unit = [Unit::Pixels, Unit::Centimeters, Unit::Inches][selected(hwnd, UNITS)];
+            self.mode = [Mode::Dimensions, Mode::Percent, Mode::Megapixels]
+                .get(selected(hwnd, MODE))
+                .copied()
+                .unwrap_or(Mode::Dimensions);
+            self.unit = [Unit::Pixels, Unit::Centimeters, Unit::Inches]
+                .get(selected(hwnd, UNITS))
+                .copied()
+                .unwrap_or(Unit::Pixels);
             if self.physical() {
                 set_text(control(hwnd, DPI), &self.manual_dpi);
             }
@@ -571,12 +601,23 @@ impl ResizePanel {
             10 => ("Paragon-Nano_x2", 2),
             11 => ("KGen-AnimeLite_x4", 4),
             12 => ("KGen-AnimeDetail_x4", 4),
+            13 => ("realesr-animevideov3.onnx", 4),
+            14 => ("realesr-general-wdn-x4v3.onnx", 4),
+            15 => ("realesr-general-x4v3.onnx", 4),
+            16 => ("RealESRGAN_x2plus.onnx", 2),
+            17 => ("RealESRGAN_x4plus.onnx", 4),
+            18 => ("RealESRGAN_x4plus_anime_6B.onnx", 4),
+            19 => ("RealESRNet_x4plus.onnx", 4),
+            20 => ("SPAN-JPEG_x4.onnx", 4),
             _ => return None,
         };
         Some(crate::imaging::upscale::Engine {
             model,
             scale,
-            tile: [64, 128, 256, 0][selected(hwnd, TILE)],
+            tile: [64, 128, 256, 0]
+                .get(selected(hwnd, TILE))
+                .copied()
+                .unwrap_or(128),
             tta: checked(hwnd, TTA),
         })
     }
@@ -599,7 +640,10 @@ impl ResizePanel {
         } else if reducing && checked(hwnd, FAST_REDUCE) {
             ResampleFilter::Area
         } else {
-            FILTERS[selected(hwnd, FILTER)]
+            FILTERS
+                .get(selected(hwnd, FILTER))
+                .copied()
+                .unwrap_or(ResampleFilter::Lanczos)
         };
         let ai = self.engine(hwnd);
         if let Some(engine) = ai {
@@ -684,7 +728,7 @@ impl ResizePanel {
                 3=>d.text("Nueva versión disponible · Actualiza este perfil desde GitHub y amplía.","Update available · Update this profile from GitHub and upscale."),
                 2=>d.text("KGen ESGAN instalado · Procesamiento local sin conexión.","KGen ESGAN installed · Offline processing."),
                 1=>d.text("Instalar o actualizar solo los componentes pendientes desde GitHub y ampliar.","Download missing or updated components from GitHub and upscale."),
-                _=>d.text("Opcional · Instalar motor y modelo desde GitHub (42–44 MB) y ampliar.","Optional · Install engine and selected model from GitHub (42–44 MB) and upscale.")}
+                _=>d.text("Opcional · Instalar motor y modelo desde GitHub (42–75 MB) y ampliar.","Optional · Install engine and selected model from GitHub (42–75 MB) and upscale.")}
             } else if ai.is_some() {
                 d.text("Vulkan · Al aceptar se descarga el motor si falta (45 MB). Procesamiento local.","Vulkan · OK downloads the engine if missing (45 MB). Processing stays local.")
             } else {

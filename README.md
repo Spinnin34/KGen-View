@@ -295,3 +295,9 @@ En Tamaño de imagen elige un motor en la lista inferior. Local funciona sin des
 Al pulsar Instalar se descargan desde GitHub el motor de Windows x64, DirectML y únicamente el modelo elegido. La primera descarga ronda los 42 MB. Las imágenes se procesan en el PC. Una vez instalado, el perfil puede usarse sin conexión. El modo TTA solo está disponible con el motor Vulkan.
 
 Las nuevas versiones del visor incorporan un catálogo de versiones y SHA-256 aprobados. Si hay una versión pendiente del perfil instalado se muestra Actualizar. No se descargan modelos al iniciar el visor. Se verifica la copia local antes de usarla y se vuelve a descargar si está dañada. Para desinstalar, cierra el visor y elimina la versión correspondiente en %LOCALAPPDATA%\KGenESGAN. Esa ubicación también se comparte con el instalador independiente.
+
+### Descarga completa y espera
+
+El botón **Descargar todos los modelos** instala bajo demanda los 15 modelos FP16 de KGen ESGAN y el motor compartido (hasta 163 MB). No modifica la imagen. Si se interrumpe, vuelve a pulsarlo para verificar lo ya guardado y recuperar los archivos pendientes. El motor Vulkan clásico se distribuye aparte.
+
+Mientras se descarga o se redimensiona, el visor mantiene la imagen de fondo y superpone una onda tenue y el icono de estrellas. La capa desaparece al terminar, incluso si hay un error.

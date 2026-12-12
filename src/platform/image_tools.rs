@@ -42,15 +42,27 @@ pub const CANCEL_CANVAS_PICK: isize = 6;
 pub const APPLY_PROPERTIES: isize = 7;
 const WM_CANVAS_PALETTE: u32 = WM_APP + 33;
 
+pub const APPLY_RESIZE: isize = 8;
+pub const INSTALL_ALL: isize = 9;
+pub fn take_resize(hwnd: HWND) -> Option<EditOperation> {
+    let result = with_body(hwnd, |_, body| match body {
+        Body::Resize(panel) => panel.result.take(),
+        _ => None,
+    })??;
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+    Some(result)
+}
 pub fn show_size(
     owner: HWND,
     language: Language,
     dark: bool,
     dimensions: (u32, u32),
     dpi: (f64, f64),
-) -> Option<EditOperation> {
+) -> HWND {
     let body = Body::Resize(size::ResizePanel::new(dimensions, dpi, desktop(owner)));
-    show(
+    show_modeless(
         owner,
         language,
         dark,
@@ -200,48 +212,6 @@ impl Drop for Dialog {
     }
 }
 
-fn show(
-    owner: HWND,
-    language: Language,
-    dark: bool,
-    title: &str,
-    body: Body,
-) -> Option<EditOperation> {
-    let (hwnd, dialog, focus) = create(owner, language, dark, title, body, false)?;
-    unsafe {
-        let _ = EnableWindow(owner, false);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetFocus(Some(focus));
-    }
-    let mut message = MSG::default();
-    while unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-        let received = unsafe { GetMessageW(&mut message, Some(hwnd), 0, 0) };
-        if received.0 <= 0 {
-            if received.0 == 0 {
-                unsafe { PostQuitMessage(message.wParam.0 as i32) };
-            }
-            break;
-        }
-        if !unsafe { IsDialogMessageW(hwnd, &message) }.as_bool() {
-            unsafe {
-                let _ = TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-        }
-    }
-    unsafe {
-        if IsWindow(Some(hwnd)).as_bool() {
-            let _ = DestroyWindow(hwnd);
-        }
-        let _ = EnableWindow(owner, true);
-        let _ = SetForegroundWindow(owner);
-    }
-    match &mut *dialog.body.borrow_mut() {
-        Body::Resize(panel) => panel.result.take(),
-        _ => None,
-    }
-}
-
 fn show_modeless(owner: HWND, language: Language, dark: bool, title: &str, body: Body) -> HWND {
     let Some((hwnd, dialog, focus)) = create(owner, language, dark, title, body, true) else {
         return HWND::default();
@@ -304,8 +274,8 @@ fn create(
     let work = monitor_info.rcWork;
     let dpi = fit_layout_dpi(window_dpi, (client_w, client_h), (frame_w, frame_h), work);
     let (background, input) = colors(dark);
-    let disables_owner =
-        matches!(&body, Body::Properties(_)) && unsafe { IsWindowEnabled(owner) }.as_bool();
+    let disables_owner = matches!(&body, Body::Properties(_) | Body::Resize(_))
+        && unsafe { IsWindowEnabled(owner) }.as_bool();
     let dialog = Box::new(Dialog {
         body: RefCell::new(body),
         sections: RefCell::default(),
@@ -427,7 +397,14 @@ unsafe extern "system" fn window_proc(
                 let notification = (wparam.0 >> 16) as u32;
                 match &mut *body {
                     Body::Canvas(panel) => panel.command(hwnd, dialog, id, notification),
-                    Body::Resize(panel) => panel.command(hwnd, dialog, id, notification),
+                    Body::Resize(panel) => {
+                        if id == 226 && notification == 0 {
+                            dialog.notify(hwnd, INSTALL_ALL);
+                        } else if panel.command(hwnd, dialog, id, notification) {
+                            dialog.notify(hwnd, APPLY_RESIZE);
+                        }
+                        false
+                    }
                     Body::Histogram(panel) => panel.command(hwnd, dialog, id),
                     Body::Properties(panel) => {
                         if panel.command(hwnd, id) {
@@ -497,7 +474,7 @@ unsafe extern "system" fn window_proc(
                 (lparam.0 as *mut windows::Win32::UI::Controls::MEASUREITEMSTRUCT).as_mut()
             };
             if let Some(item) = item {
-                item.itemHeight = dialog.px(18).max(1) as u32;
+                item.itemHeight = dialog.px(20).max(1) as u32;
             }
             LRESULT(1)
         }
@@ -749,6 +726,9 @@ fn add_combo_item(hwnd: HWND, item: &str) {
 
 fn enable(hwnd: HWND, id: i32, enabled: bool) {
     let child = control(hwnd, id);
+    if unsafe { IsWindowEnabled(child) }.as_bool() == enabled {
+        return;
+    }
     unsafe {
         let _ = EnableWindow(child, enabled);
         let _ = InvalidateRect(Some(child), None, true);
@@ -767,6 +747,11 @@ fn value(hwnd: HWND, id: i32) -> String {
 
 fn set_text(hwnd: HWND, text: &str) {
     let text = wide(text);
+    let mut current = [0u16; 256];
+    let length = unsafe { GetWindowTextW(hwnd, &mut current) }.max(0) as usize;
+    if length < 255 && current[..=length] == text[..] {
+        return;
+    }
     unsafe {
         let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
     }
@@ -857,5 +842,58 @@ mod tests {
             assert_eq!(outline, COLORREF(0x00555555));
             assert_eq!(button, COLORREF(0x00343434));
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Requires a Windows desktop"]
+fn resize_dialog_lifecycle() {
+    unsafe {
+        let owner = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!("test"),
+            WS_POPUP,
+            0,
+            0,
+            900,
+            700,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        for dark in [true, false, true, false] {
+            let hwnd = show_size(owner, Language::Spanish, dark, (1088, 1011), (96., 96.));
+            assert!(IsWindow(Some(hwnd)).as_bool());
+            assert!(!IsWindowEnabled(owner).as_bool());
+            let engine = control(hwnd, 223);
+            assert_eq!(send(engine, CB_GETCOUNT, 0), 21);
+            for id in [201, 205, 212, 215, 223, 224] {
+                let handle = control(hwnd, id);
+                send(handle, CB_SHOWDROPDOWN, 1);
+                send(handle, CB_SHOWDROPDOWN, 0);
+            }
+            for index in 0..21 {
+                send(engine, CB_SETCURSEL, index);
+                send(hwnd, WM_COMMAND, 223 | (CBN_SELCHANGE as usize) << 16);
+                send(control(hwnd, 206), BM_CLICK, 0);
+                send(control(hwnd, 206), BM_CLICK, 0);
+                let _ = UpdateWindow(hwnd);
+            }
+            assert!(IsWindowEnabled(control(hwnd, 226)).as_bool());
+            assert!(!IsWindowEnabled(control(hwnd, 225)).as_bool());
+            if dark {
+                send(control(hwnd, ACCEPT), BM_CLICK, 0);
+                assert!(take_resize(hwnd).is_some());
+            } else {
+                send(hwnd, WM_CLOSE, 0);
+            }
+            assert!(!IsWindow(Some(hwnd)).as_bool());
+            assert!(IsWindowEnabled(owner).as_bool());
+        }
+        let _ = DestroyWindow(owner);
     }
 }

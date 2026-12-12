@@ -643,7 +643,9 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_TIMER => {
-            if (state.active_menu.is_some() || !state.properties_window.0.is_null())
+            if (state.active_menu.is_some()
+                || !state.properties_window.0.is_null()
+                || !state.resize_window.0.is_null())
                 && matches!(
                     wparam.0,
                     TIMER_ANIMATION | TIMER_SLIDESHOW | TIMER_AUTO_ADVANCE
@@ -651,7 +653,21 @@ pub(super) unsafe extern "system" fn window_proc(
             {
                 return LRESULT(0);
             }
-            if wparam.0 == TIMER_ANIMATION {
+            if wparam.0 == TIMER_RESIZE {
+                if state
+                    .resize_finished
+                    .is_some_and(|end| end.elapsed() >= Duration::from_millis(180))
+                {
+                    state.resize_started = None;
+                    state.resize_finished = None;
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_RESIZE);
+                    }
+                }
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            } else if wparam.0 == TIMER_ANIMATION {
                 state.change_frame(1);
             } else if wparam.0 == TIMER_PDF_SCROLL {
                 state.pdf_scroll_tick();

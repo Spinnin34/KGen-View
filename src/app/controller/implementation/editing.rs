@@ -58,19 +58,29 @@ impl AppState {
             }
             SizeTool::Resize => {
                 self.close_canvas();
-                if let Some(operation) = image_tools::show_size(
+                if !self.resize_window.0.is_null() {
+                    return;
+                }
+                self.resize_source = Some((document.id, document.revision));
+                self.resize_window = image_tools::show_size(
                     self.hwnd,
                     self.lang(),
                     self.settings.is_dark(),
                     document.view_dimensions(),
                     document.view_resolution(),
-                ) {
-                    self.submit_image_edit(document, operation);
-                }
+                );
             }
         }
     }
 
+    fn begin_resize(&mut self) {
+        self.resize_finished = None;
+        self.resize_started = Some(Instant::now());
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_RESIZE, 33, None);
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
     fn submit_image_edit(
         &mut self,
         document: ImageDocument,
@@ -89,6 +99,9 @@ impl AppState {
                     ..
                 }
             );
+            if matches!(operation, crate::imaging::EditOperation::Resize { .. }) {
+                self.begin_resize();
+            }
             self.update_status(Some(if ai && spanish {
                 "IA · Preparando el motor y ampliando la imagen…"
             } else if ai {
@@ -103,6 +116,40 @@ impl AppState {
     }
 
     pub(super) fn image_tool_message(&mut self, window: HWND, action: isize) {
+        if !window.0.is_null() && window == self.resize_window {
+            if action == image_tools::TOOL_CLOSED {
+                self.resize_window = HWND::default();
+                self.resize_source = None;
+                return;
+            }
+            if self.file_busy || !unsafe { IsWindow(Some(window)) }.as_bool() {
+                return;
+            }
+            if action == image_tools::INSTALL_ALL {
+                unsafe {
+                    let _ = DestroyWindow(window);
+                }
+                self.file_busy = self.file_service.submit(FileTask::InstallModels);
+                if self.file_busy {
+                    self.begin_resize();
+                    self.update_status(Some(if self.lang() == Language::Spanish {
+                        "Descargando modelos de KGen ESGAN…"
+                    } else {
+                        "Downloading KGen ESGAN models…"
+                    }));
+                }
+            } else if action == image_tools::APPLY_RESIZE
+                && let Some(operation) = image_tools::take_resize(window)
+                && let Some(doc) = self
+                    .document
+                    .as_ref()
+                    .filter(|doc| self.resize_source == Some((doc.id, doc.revision)))
+                    .map(ImageDocument::export_snapshot)
+            {
+                self.submit_image_edit(doc, operation);
+            }
+            return;
+        }
         if !window.0.is_null() && window == self.properties_window {
             self.properties_message(window, action);
             return;

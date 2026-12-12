@@ -100,12 +100,27 @@ unsafe extern "system" fn combo_proc(
         if unsafe { GetComboBoxInfo(hwnd, &mut info) }.is_ok() {
             let mut rect = RECT::default();
             let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-            shape_frame(dc, rect, 0x00676767);
+            shape_frame(
+                dc,
+                rect,
+                if unsafe { GetFocus() } == hwnd {
+                    0x00e5b163
+                } else {
+                    0x00565656
+                },
+            );
             fill(dc, &info.rcButton, 0x00343434);
             let x = (info.rcButton.left + info.rcButton.right) / 2;
             let y = (info.rcButton.top + info.rcButton.bottom) / 2;
             let radius = ((info.rcButton.right - info.rcButton.left) / 4).max(2);
-            let pen = unsafe { CreatePen(PS_SOLID, 1, COLORREF(0x00e0e0e0)) };
+            let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+            let pen = unsafe {
+                CreatePen(
+                    PS_SOLID,
+                    1,
+                    COLORREF(if enabled { 0x00e0e0e0 } else { 0x00777777 }),
+                )
+            };
             unsafe {
                 let old = SelectObject(dc, HGDIOBJ(pen.0));
                 let _ = Polyline(
@@ -293,7 +308,7 @@ fn draw_button(hwnd: HWND, dc: HDC, dpi: usize) {
     };
     let mut label = rect;
     if toggle {
-        let side = px(13).max(2);
+        let side = px(15).max(2);
         let y = (rect.bottom - side) / 2;
         let icon = RECT {
             left: px(2),
@@ -309,7 +324,7 @@ fn draw_button(hwnd: HWND, dc: HDC, dpi: usize) {
         if radio {
             shape(dc, icon, true, face, dot);
             if selected {
-                let inner = px(4);
+                let inner = px(4).max(1);
                 shape(
                     dc,
                     RECT {
@@ -326,7 +341,7 @@ fn draw_button(hwnd: HWND, dc: HDC, dpi: usize) {
         } else {
             shape(dc, icon, false, if selected { dot } else { face }, dot);
             if selected {
-                let pen = unsafe { CreatePen(PS_SOLID, px(1).max(1), COLORREF(face)) };
+                let pen = unsafe { CreatePen(PS_SOLID, px(2).max(1), COLORREF(face)) };
                 unsafe {
                     let old = SelectObject(dc, HGDIOBJ(pen.0));
                     let _ = Polyline(
@@ -341,7 +356,7 @@ fn draw_button(hwnd: HWND, dc: HDC, dpi: usize) {
                                 y: icon.top + px(9),
                             },
                             POINT {
-                                x: icon.left + px(10),
+                                x: icon.left + px(12),
                                 y: icon.top + px(3),
                             },
                         ],
@@ -351,7 +366,7 @@ fn draw_button(hwnd: HWND, dc: HDC, dpi: usize) {
                 }
             }
         }
-        label.left = icon.right + px(5);
+        label.left = icon.right + px(8);
     } else {
         let border = brush(edge);
         unsafe {
@@ -411,7 +426,7 @@ pub(super) fn combo_item(item: &DRAWITEMSTRUCT) -> bool {
     );
     let font = send(hwnd, WM_GETFONT, 0);
     let mut label = item.rcItem;
-    label.left += 4;
+    label.left += 7;
     unsafe {
         let old = SelectObject(dc, HGDIOBJ(font as *mut c_void));
         SetBkMode(dc, TRANSPARENT);
@@ -420,7 +435,7 @@ pub(super) fn combo_item(item: &DRAWITEMSTRUCT) -> bool {
             dc,
             label,
             &value[..length as usize],
-            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         if item.itemState.0 & ODS_FOCUS.0 != 0 {
             let _ = DrawFocusRect(dc, &item.rcItem);

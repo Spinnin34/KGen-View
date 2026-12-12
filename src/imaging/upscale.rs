@@ -36,6 +36,7 @@ fn cache_root() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("KGenESGAN"))
 }
 pub(crate) fn install_status(model: &str) -> u8 {
+    let model = model.trim_end_matches(".onnx");
     let Some(root) = cache_root() else { return 0 };
     let Ok(data) = serde_json::from_str::<serde_json::Value>(CATALOG) else {
         return 0;
@@ -66,14 +67,38 @@ pub(crate) fn install_status(model: &str) -> u8 {
         0
     }
 }
-fn install(model: &str, work: &std::path::Path) -> ImageResult<()> {
+pub(crate) fn install_all(cancel: &impl Fn() -> bool) -> ImageResult<()> {
+    let catalog: serde_json::Value =
+        serde_json::from_str(CATALOG).map_err(|e| ImageError(e.to_string()))?;
+    let mut runtime = true;
+    for name in catalog["files"]
+        .as_object()
+        .ok_or("Catálogo no válido")?
+        .keys()
+    {
+        if cancel() {
+            return Err("Descarga cancelada".into());
+        }
+        if let Some(model) = name.strip_suffix(".onnx") {
+            install(model, None, runtime)?;
+            runtime = false;
+        }
+    }
+    Ok(())
+}
+fn install(model: &str, work: Option<&std::path::Path>, runtime: bool) -> ImageResult<()> {
     let data: serde_json::Value =
         serde_json::from_str(CATALOG).map_err(|e| ImageError(e.to_string()))?;
     let tag = data["version"].as_str().ok_or("Versión no disponible")?;
     let root = cache_root().ok_or("LOCALAPPDATA no disponible")?.join(tag);
     fs::create_dir_all(root.join("fp16"))?;
-    fs::create_dir(work.join("fp16"))?;
+    if let Some(work) = work {
+        fs::create_dir(work.join("fp16"))?;
+    }
     for name in ["kgen.exe", "DirectML.dll", &format!("{model}.onnx")] {
+        if !runtime && !name.ends_with(".onnx") {
+            continue;
+        }
         let entry = &data["files"][name];
         let size = entry["size"]
             .as_u64()
@@ -88,13 +113,17 @@ fn install(model: &str, work: &std::path::Path) -> ImageResult<()> {
         };
         let bytes = crate::platform::updater::verified_asset(&root.join(&rel), &url, size, hash)
             .map_err(ImageError)?;
-        fs::write(work.join(rel), bytes)?;
+        if let Some(work) = work {
+            fs::write(work.join(rel), bytes)?;
+        }
     }
     Ok(())
 }
 impl Engine {
     pub(crate) fn esgan(self) -> bool {
-        self.model.starts_with("KGen-") || self.model == "Paragon-Nano_x2"
+        self.model.ends_with(".onnx")
+            || self.model.starts_with("KGen-")
+            || self.model == "Paragon-Nano_x2"
     }
 }
 
@@ -111,7 +140,7 @@ fn prepare(engine: Engine) -> ImageResult<Workspace> {
     fs::create_dir(&dir)?;
     let work = Workspace(dir);
     if engine.esgan() {
-        install(engine.model, &work.0)?;
+        install(engine.model.trim_end_matches(".onnx"), Some(&work.0), true)?;
         return Ok(work);
     }
     let package =
@@ -180,7 +209,7 @@ pub(super) fn run(frame: &Frame, engine: Engine, cancel: &impl Fn() -> bool) -> 
         "-o",
         "output.png",
         "-n",
-        engine.model,
+        engine.model.trim_end_matches(".onnx"),
         "-s",
         &engine.scale.to_string(),
         "-t",
@@ -300,5 +329,22 @@ fn esgan_install_check() -> ImageResult<()> {
         (256, 256, 50)
     );
     unsafe { CoUninitialize() };
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Downloads the complete optional catalog"]
+fn download_catalog_check() -> ImageResult<()> {
+    install_all(&|| false)?;
+    let catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
+    for file in catalog["files"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|x| x.ends_with(".onnx"))
+    {
+        assert_eq!(install_status(file), 2);
+    }
     Ok(())
 }

@@ -161,6 +161,7 @@ pub fn run() -> Result<(), WinError> {
                 [
                     state.histogram_window,
                     state.canvas_window,
+                    state.resize_window,
                     state.properties_window,
                 ],
                 state.conversion_window,

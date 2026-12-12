@@ -45,8 +45,25 @@ impl AppState {
 
     pub(super) fn accept_file_result(&mut self, result: FileResult) {
         self.file_busy = false;
+        if self.resize_started.is_some() {
+            self.resize_finished = Some(Instant::now());
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
         let mut success = true;
         match result {
+            FileResult::Models(result) => {
+                match result {
+                    Err(error) => self.show_error(&error),
+                    Ok(()) => self.update_status(Some(if self.lang() == Language::Spanish {
+                        "Modelos instalados y verificados"
+                    } else {
+                        "Models installed and verified"
+                    })),
+                }
+                return;
+            }
             FileResult::Saved {
                 id,
                 revision,

@@ -165,6 +165,7 @@ const WM_PDF_DONE: u32 = WM_APP + 19;
 const WM_REMOTE_CATALOG_DONE: u32 = WM_APP + 16;
 const WM_OPEN_APPLICATION_MENU: u32 = WM_APP + 17;
 const MENU_AT_CURSOR: usize = usize::MAX - 1;
+const TIMER_RESIZE: usize = 71;
 const TIMER_VIEW: usize = 5;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
@@ -291,6 +292,10 @@ struct AppState {
     loader: DecodeService,
     pdf_service: PdfService,
     file_service: FileService,
+    resize_window: HWND,
+    resize_source: Option<(DocumentId, u64)>,
+    resize_finished: Option<Instant>,
+    resize_started: Option<Instant>,
     file_busy: bool,
     histogram_window: HWND,
     histogram_target: Option<HWND>,

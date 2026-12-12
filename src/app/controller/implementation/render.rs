@@ -312,6 +312,23 @@ impl AppState {
                 document_drawn = !self.bitmaps.is_empty();
             }
         }
+        if let Some(start) = self.resize_started {
+            let area = layout.image;
+            let rect = D2D_RECT_F {
+                left: area.left,
+                top: area.top,
+                right: area.right,
+                bottom: area.bottom,
+            };
+            let opacity = self.resize_finished.map_or_else(
+                || (start.elapsed().as_secs_f32() * 5.).min(1.),
+                |end| {
+                    (end.saturating_duration_since(start).as_secs_f32() * 5.).min(1.)
+                        * (1. - end.elapsed().as_secs_f32() / 0.18).max(0.)
+                },
+            );
+            resize_overlay(&target, rect, start.elapsed().as_secs_f32(), opacity);
+        }
         let mut status = self.status_model.clone();
         if let Some(label) = self.pdf_hover_label() {
             status.primary = label.to_owned();
@@ -407,4 +424,78 @@ impl AppState {
             }
         }
     }
+}
+
+fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade: f32) {
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.,
+        dpiY: 96.,
+    };
+    let draw = |bytes: &[u8], width, height, rect: &D2D_RECT_F, opacity| unsafe {
+        if let Ok(bitmap) = target.CreateBitmap(
+            D2D_SIZE_U { width, height },
+            Some(bytes.as_ptr().cast()),
+            width * 4,
+            &props,
+        ) {
+            target.DrawBitmap(
+                &bitmap,
+                Some(rect),
+                opacity,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    };
+    let mut wave = [0u8; 256 * 4];
+    let center = (t / 3.6).fract() * 2. - 0.5;
+    for (i, p) in wave.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = (i as f32 / 255. - center) * 5.;
+        p.copy_from_slice(&[14, 9, 8, (163. - 21. * (-x * x).exp()) as u8]);
+    }
+    draw(&wave, 256, 1, &area, fade);
+    static ICON: std::sync::OnceLock<Option<image::RgbaImage>> = std::sync::OnceLock::new();
+    let Some(icon) = ICON.get_or_init(|| {
+        image::load_from_memory(include_bytes!("../../../../resources/shines.png"))
+            .ok()
+            .map(|img| img.to_rgba8())
+    }) else {
+        return;
+    };
+    let pulse = (t * 3.).sin();
+    let size = (area.right - area.left)
+        .min(area.bottom - area.top)
+        .min(86. + pulse * 3.)
+        .max(0.);
+    let x = (area.left + area.right - size) * 0.5;
+    let y = (area.top + area.bottom - size) * 0.5;
+    let mut pixels = Vec::with_capacity(icon.as_raw().len());
+    for (i, j, p) in icon.enumerate_pixels() {
+        let phase = if i > 78 {
+            2.1
+        } else if j > 78 {
+            4.2
+        } else {
+            0.
+        };
+        let alpha = p[3] as f32 * (0.78 + 0.22 * (t * 3. + phase).sin());
+        let premul = |v: u8| (v as f32 * alpha / 255.) as u8;
+        pixels.extend_from_slice(&[premul(p[2]), premul(p[1]), premul(p[0]), alpha as u8]);
+    }
+    draw(
+        &pixels,
+        icon.width(),
+        icon.height(),
+        &D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + size,
+            bottom: y + size,
+        },
+        fade,
+    );
 }
