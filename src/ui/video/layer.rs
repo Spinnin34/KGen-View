@@ -67,7 +67,10 @@ pub enum LayerKind {
     Volume,
     Progress,
     Capture,
+    ColorHint,
 }
+
+type PixelFilter<'a> = dyn FnMut(&mut [u8]) + 'a;
 
 pub struct Layer {
     hwnd: HWND,
@@ -122,6 +125,9 @@ impl Layer {
                     WINDOW_EX_STYLE::default(),
                 ),
                 LayerKind::Progress => (w!("KGen View Video Progress"), 0, WS_EX_TRANSPARENT),
+                LayerKind::ColorHint => {
+                    (w!("KGen View Color"), 0, WS_EX_TRANSPARENT | WS_EX_TOPMOST)
+                }
                 LayerKind::Capture => (
                     w!("KGen View Capture Toolbar"),
                     WM_CAPTURE_TOOLBAR_INPUT,
@@ -143,6 +149,10 @@ impl Layer {
                 None,
             )?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, route as isize);
+            if matches!(kind, LayerKind::ColorHint) {
+                // The readout may cross the next point sampled on a fast sweep.
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
             if route != 0 && route != WM_CAPTURE_TOOLBAR_INPUT {
                 DragAcceptFiles(hwnd, true);
             }
@@ -155,11 +165,25 @@ impl Layer {
         }
     }
 
+    pub(crate) fn target(&self) -> &ID2D1DCRenderTarget {
+        &self.target
+    }
+
     pub fn render(
         &mut self,
         origin: POINT,
         size: SIZE,
         draw: impl FnOnce(&ID2D1DCRenderTarget) -> Result<()>,
+    ) -> Result<()> {
+        self.render_filtered(origin, size, draw, None)
+    }
+
+    pub(crate) fn render_filtered(
+        &mut self,
+        origin: POINT,
+        size: SIZE,
+        draw: impl FnOnce(&ID2D1DCRenderTarget) -> Result<()>,
+        filter: Option<&mut PixelFilter<'_>>,
     ) -> Result<()> {
         if self
             .bitmap
@@ -187,6 +211,16 @@ impl Layer {
             let drawn = draw(&self.target);
             self.target.EndDraw(None, None)?;
             drawn?;
+            if let Some(filter) = filter {
+                // EndDraw and GdiFlush finish writes before accessing the top-down
+                // 32-bit DIB. Only this layer owns the buffer until presentation.
+                windows::Win32::Graphics::Gdi::GdiFlush().ok()?;
+                let bytes = std::slice::from_raw_parts_mut(
+                    bitmap.pixels,
+                    size.cx as usize * size.cy as usize * 4,
+                );
+                filter(bytes);
+            }
             UpdateLayeredWindow(
                 self.hwnd,
                 None,
@@ -244,6 +278,7 @@ struct LayerBitmap {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
+    pixels: *mut u8,
 }
 
 impl LayerBitmap {
@@ -275,7 +310,14 @@ impl LayerBitmap {
                     }
                 };
             let previous = SelectObject(dc, HGDIOBJ(bitmap.0));
+            if previous.is_invalid() || pixels.is_null() {
+                let error = Error::from_thread();
+                let _ = DeleteDC(dc);
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                return Err(error);
+            }
             Ok(Self {
+                pixels: pixels.cast(),
                 size,
                 dc,
                 bitmap,

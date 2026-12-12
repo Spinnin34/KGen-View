@@ -9,6 +9,7 @@ fn main() {
     println!("cargo:rerun-if-changed=resources/app.manifest");
     println!("cargo:rerun-if-changed=resources/kgen-view-logo.png");
     println!("cargo:rerun-if-changed=resources/toolbar");
+    println!("cargo:rerun-if-changed=resources/capture-icons");
     println!("cargo:rerun-if-changed=resources/filetype_pack");
     println!("cargo:rerun-if-env-changed=KGEN_BUILD_ID");
     println!("cargo:rerun-if-env-changed=KGEN_RELEASE_TAG");
@@ -47,6 +48,7 @@ fn main() {
     let icon_bytes = build_icon(&logo);
     fs::write(&icon, &icon_bytes).expect("write generated icon");
     fs::write(out.join("toolbar-atlas.bgra"), build_toolbar_atlas()).expect("write toolbar atlas");
+    fs::write(out.join("capture-atlas.bgra"), build_capture_atlas()).expect("write capture icons");
     let package_icon = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"))
         .join("target")
         .join("kgen-view.ico");
@@ -155,6 +157,40 @@ fn build_toolbar_atlas() -> Vec<u8> {
                 let premultiply =
                     |channel: u8| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
                 atlas.extend_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
+            }
+        }
+    }
+    atlas
+}
+
+// Rows are the supplied icons on black and their inverse on white.
+// The alpha mask preserves the edges of the original artwork.
+fn build_capture_atlas() -> Vec<u8> {
+    let icons = [
+        "screenshot",
+        "pause",
+        "play-button",
+        "color-picker",
+        "monitor",
+        "check",
+        "logout",
+    ]
+    .map(|name| {
+        let path = PathBuf::from("resources/capture-icons").join(format!("{name}.png"));
+        let source = image::open(&path)
+            .unwrap_or_else(|e| panic!("decode {}: {e}", path.display()))
+            .into_rgba8();
+        image::imageops::resize(&source, 48, 48, image::imageops::FilterType::Lanczos3)
+    });
+    let mut atlas = Vec::with_capacity(2 * icons.len() * 48 * 48 * 4);
+    for dark in [false, true] {
+        for y in 0..48 {
+            for icon in &icons {
+                for x in 0..48 {
+                    let a = icon.get_pixel(x, y).0[3];
+                    let ink = if dark { 0 } else { a };
+                    atlas.extend_from_slice(&[ink, ink, ink, a]);
+                }
             }
         }
     }

@@ -1,12 +1,12 @@
 use std::{mem::size_of, ptr, slice};
 
 use windows::Win32::{
-    Foundation::RECT,
+    Foundation::{POINT, RECT},
     Graphics::Gdi::{
         AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BLENDFUNCTION,
         BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-        DeleteObject, ExcludeClipRect, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, PatBlt, ReleaseDC,
-        RestoreDC, SRCCOPY, SaveDC, SelectObject,
+        DeleteObject, ExcludeClipRect, GdiFlush, GetDC, GetPixel, HBITMAP, HDC, HGDIOBJ, PatBlt,
+        ReleaseDC, RestoreDC, SRCCOPY, SaveDC, SelectObject,
     },
     UI::WindowsAndMessaging::{
         GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -124,6 +124,31 @@ pub(super) struct CapturePixels {
     pub height: u32,
     pub bgra: Vec<u8>,
     _memory: Reservation,
+}
+
+pub(super) fn sample_color(frame: Option<&DesktopFrame>, point: POINT) -> Result<[u8; 4], String> {
+    let color = unsafe {
+        if let Some(frame) = frame {
+            GetPixel(
+                frame.screen.dc,
+                point.x - frame.desktop.left,
+                point.y - frame.desktop.top,
+            )
+        } else {
+            let dc = GetDC(None);
+            if dc.is_invalid() {
+                return Err("No se pudo acceder al escritorio.".into());
+            }
+            let pixel = GetPixel(dc, point.x, point.y);
+            let _ = ReleaseDC(None, dc);
+            pixel
+        }
+    };
+    if color.0 == u32::MAX {
+        return Err("No se pudo leer el color de ese punto.".into());
+    }
+    let [r, g, b, _] = color.0.to_le_bytes();
+    Ok([b, g, r, 255])
 }
 
 pub(super) fn color_hex(bgra: [u8; 4]) -> String {
@@ -407,6 +432,11 @@ mod tests {
             desktop,
             shade: None,
         };
+        assert_eq!(
+            sample_color(Some(&frame), POINT { x: -3, y: -2 }).unwrap()[0],
+            11
+        );
+        assert!(sample_color(Some(&frame), POINT { x: 0, y: -2 }).is_err());
         let crop = frame
             .pixels(RECT {
                 left: -3,

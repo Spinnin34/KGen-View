@@ -1,71 +1,201 @@
+use std::time::Instant;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, SIZE},
         Graphics::{
             Direct2D::{
+                Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT},
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
-                ID2D1DCRenderTarget, ID2D1Factory,
+                ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_MEASURING_MODE_NATURAL,
-                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWriteCreateFactory,
-                IDWriteFactory, IDWriteTextFormat,
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWriteCreateFactory, IDWriteFactory,
+                IDWriteTextFormat,
             },
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         },
-        UI::WindowsAndMessaging::{WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE},
+        UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MOUSEMOVE,
+        },
     },
     core::{Result, w},
 };
 
 use super::{
     layout::PxRect,
-    theme::{MenuPalette, rgb},
+    theme::rgb,
     video::{Layer, LayerKind, WM_CAPTURE_TOOLBAR_LEAVE, text_format},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
+    Region,
     FullScreen,
     Freeze,
     Eyedropper,
     Cancel,
 }
 
-const TOOLBAR_WIDTH: f32 = 510.0;
-const TOOLBAR_HEIGHT: f32 = 72.0;
+const ACTIONS: [Action; 5] = [
+    Action::Region,
+    Action::Freeze,
+    Action::Eyedropper,
+    Action::FullScreen,
+    Action::Cancel,
+];
+const TOOLBAR_WIDTH: f32 = 218.0;
+const TOOLBAR_HEIGHT: f32 = 48.0;
+// Transparent padding keeps the vertical shutter blur inside the layer.
+const PAD: f32 = 9.0;
+const ICONS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/capture-atlas.bgra"));
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Region,
+    Pause,
+    Play,
+    Picker,
+    Monitor,
+    Check,
+    Exit,
+}
+
+fn atlas(target: &ID2D1DCRenderTarget) -> Result<ID2D1Bitmap> {
+    let properties = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    unsafe {
+        target.CreateBitmap(
+            D2D_SIZE_U {
+                width: 7 * 48,
+                height: 96,
+            },
+            Some(ICONS.as_ptr().cast()),
+            7 * 48 * 4,
+            &properties,
+        )
+    }
+}
+
+fn draw_icon(
+    target: &ID2D1DCRenderTarget,
+    bitmap: &ID2D1Bitmap,
+    icon: Icon,
+    dark: bool,
+    area: PxRect,
+) {
+    let x = icon as u32 as f32 * 48.0;
+    let y = if dark { 48.0 } else { 0.0 };
+    let source = PxRect::new(x, y, x + 48.0, y + 48.0);
+    unsafe {
+        target.DrawBitmap(
+            bitmap,
+            Some(&area.as_d2d()),
+            1.0,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            Some(&source.as_d2d()),
+        );
+    }
+}
 
 fn toolbar_geometry(work: RECT, dpi: u32) -> (f32, POINT, SIZE) {
-    let available = (work.right - work.left - 16).max(1) as f32;
-    let scale = (dpi.max(96) as f32 / 96.0).min(available / TOOLBAR_WIDTH);
+    let scale = (dpi.max(96) as f32 / 96.0)
+        .min((work.right - work.left - 16).max(1) as f32 / TOOLBAR_WIDTH);
     let size = SIZE {
         cx: (TOOLBAR_WIDTH * scale).round().max(1.0) as i32,
-        cy: (TOOLBAR_HEIGHT * scale).round().max(1.0) as i32,
+        cy: ((TOOLBAR_HEIGHT + PAD * 2.0) * scale).round().max(1.0) as i32,
     };
     let origin = POINT {
         x: work.left + (work.right - work.left - size.cx) / 2,
-        y: work.top + (18.0 * scale).round() as i32,
+        y: work.top + ((16.0 - PAD) * scale).round() as i32,
     };
     (scale, origin, size)
 }
 
+fn button_rect(action: Action) -> PxRect {
+    let x = match action {
+        Action::Region => 6.0,
+        Action::Freeze => 46.0,
+        Action::Eyedropper => 86.0,
+        Action::FullScreen => 126.0,
+        Action::Cancel => 176.0,
+    };
+    PxRect::new(x, PAD + 6.0, x + 36.0, PAD + 42.0)
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+struct Motion {
+    active: bool,
+    offset: i32,
+    radius: usize,
+}
+
+fn entrance(seconds: f32, scale: f32) -> Motion {
+    // Cubic ease-out with about two DIP of overshoot. Blur tracks speed,
+    // not elapsed frame count, so missed ticks do not extend the animation.
+    let u = (1.0 - seconds / 0.265).clamp(0.0, 1.0);
+    let offset = 68.0 * u * u * (1.0 - 2.0 * u);
+    let speed = (2.0 * u - 6.0 * u * u).abs();
+    Motion {
+        active: u > 0.0,
+        offset: (offset * scale).round() as i32,
+        radius: ((speed * 2.0 - 0.6).max(0.0) * scale).round() as usize,
+    }
+}
+
+fn vertical_blur(pixels: &mut [u8], width: usize, radius: usize) {
+    let stride = width * 4;
+    let source = pixels.to_vec();
+    let mut sums = vec![0u32; stride];
+    let divisor = (2 * radius + 1) as u32;
+    let height = pixels.len() / stride;
+    for row in 0..height + radius {
+        if row < height {
+            let input = &source[row * stride..];
+            for (sum, &v) in sums.iter_mut().zip(input) {
+                *sum += u32::from(v);
+            }
+        }
+        if row > 2 * radius {
+            let old = (row - 2 * radius - 1) * stride;
+            for (sum, &v) in sums.iter_mut().zip(&source[old..]) {
+                *sum -= u32::from(v);
+            }
+        }
+        if row >= radius {
+            let start = (row - radius) * stride;
+            for (out, sum) in pixels[start..].iter_mut().zip(&sums) {
+                *out = (sum / divisor) as u8;
+            }
+        }
+    }
+}
+
 pub(crate) struct CaptureToolbar {
     layer: Layer,
+    atlas: ID2D1Bitmap,
     origin: POINT,
-    opened: std::time::Instant,
-    offset: i32,
     size: SIZE,
     scale: f32,
-    title: IDWriteTextFormat,
-    detail: IDWriteTextFormat,
-    button: IDWriteTextFormat,
-    icons: IDWriteTextFormat,
-    spanish: bool,
+    start: Instant,
+    motion: Motion,
     frozen: bool,
-    selection: Option<(i32, i32)>,
     eyedropper: bool,
-    sampled_color: Option<String>,
+    selection: Option<(i32, i32)>,
     hovered: Option<Action>,
     pressed: Option<Action>,
+    hint: Layer,
+    hint_atlas: ID2D1Bitmap,
+    font: IDWriteTextFormat,
+    spanish: bool,
 }
 
 impl CaptureToolbar {
@@ -80,26 +210,43 @@ impl CaptureToolbar {
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let fonts: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let leading = DWRITE_TEXT_ALIGNMENT_LEADING;
-        let centered = DWRITE_TEXT_ALIGNMENT_CENTER;
+        let layer = Layer::new(owner, &factory, LayerKind::Capture)?;
+        let mut animate = 1i32;
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&mut animate as *mut i32).cast()),
+                Default::default(),
+            )
+        };
+        let hint = Layer::new(owner, &factory, LayerKind::ColorHint)?;
         let mut toolbar = Self {
-            layer: Layer::new(owner, &factory, LayerKind::Capture)?,
+            atlas: atlas(layer.target())?,
+            layer,
             origin,
-            opened: std::time::Instant::now(),
-            offset: (-16.0 * scale).round() as i32,
             size,
             scale,
-            title: text_format(&fonts, w!("Segoe UI Semibold"), 15.0 * scale, leading)?,
-            detail: text_format(&fonts, w!("Segoe UI"), 12.0 * scale, leading)?,
-            button: text_format(&fonts, w!("Segoe UI Semibold"), 12.0 * scale, centered)?,
-            icons: text_format(&fonts, w!("Segoe MDL2 Assets"), 18.0 * scale, centered)?,
+            hint_atlas: atlas(hint.target())?,
+            hint,
+            font: text_format(
+                &fonts,
+                w!("Segoe UI Semibold"),
+                12.0 * scale,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?,
             spanish,
             frozen,
             eyedropper: false,
             selection: None,
-            sampled_color: None,
             hovered: None,
             pressed: None,
+            start: Instant::now(),
+            motion: if animate != 0 {
+                entrance(0.0, scale)
+            } else {
+                Motion::default()
+            },
         };
         toolbar.draw()?;
         Ok(toolbar)
@@ -113,14 +260,9 @@ impl CaptureToolbar {
             x: position.0 as i16 as i32,
             y: (position.0 >> 16) as i16 as i32,
         };
-        let hit = [
-            Action::FullScreen,
-            Action::Freeze,
-            Action::Eyedropper,
-            Action::Cancel,
-        ]
-        .into_iter()
-        .find(|&action| button_rect(action).scaled(self.scale).contains(point));
+        let hit = ACTIONS
+            .into_iter()
+            .find(|&action| button_rect(action).scaled(self.scale).contains(point));
         let before = (self.hovered, self.pressed);
         let mut clicked = None;
         match message {
@@ -130,21 +272,63 @@ impl CaptureToolbar {
                 self.pressed = hit;
             }
             WM_LBUTTONUP => {
-                clicked = self.pressed.take().filter(|&pressed| Some(pressed) == hit);
+                clicked = self.pressed.take().filter(|&p| Some(p) == hit);
                 self.hovered = hit;
             }
             WM_CAPTURECHANGED => self.pressed = None,
             WM_CAPTURE_TOOLBAR_LEAVE => self.hovered = None,
             _ => {}
         }
-        if before != (self.hovered, self.pressed) && clicked.is_none() {
+        if before != (self.hovered, self.pressed) {
             self.draw()?;
+        }
+        if message == WM_MOUSEMOVE
+            && (before.0 != hit || !self.hint.visible)
+            && self.pressed.is_none()
+        {
+            if let Some(action) = hit {
+                let tr = |es, en| if self.spanish { es } else { en };
+                let label = match action {
+                    Action::Region => tr("Recorte", "Region").to_owned(),
+                    Action::Freeze => if self.frozen {
+                        tr("En vivo", "Live")
+                    } else {
+                        tr("Fijar", "Freeze")
+                    }
+                    .to_owned(),
+                    Action::Eyedropper => tr("Pipeta", "Pick color").to_owned(),
+                    Action::FullScreen => self.selection.map_or_else(
+                        || tr("Pantalla", "Screen").to_owned(),
+                        |(w, h)| format!("{w} × {h}"),
+                    ),
+                    Action::Cancel => tr("Salir · Esc", "Exit · Esc").to_owned(),
+                };
+                let rect = button_rect(action).scaled(self.scale);
+                let center = self.origin.x + ((rect.left + rect.right) * 0.5).round() as i32;
+                self.draw_hint(
+                    POINT {
+                        x: center - (54.0 * self.scale) as i32,
+                        y: self.origin.y + self.size.cy,
+                    },
+                    &label,
+                    None,
+                )?;
+            } else {
+                self.hint.hide();
+            }
+        } else if message == WM_CAPTURE_TOOLBAR_LEAVE || message == WM_LBUTTONDOWN {
+            self.hint.hide();
         }
         Ok(clicked)
     }
 
     pub(crate) fn entering(&self) -> bool {
-        self.offset != 0
+        self.motion.active
+    }
+
+    pub(crate) fn finish_entrance(&mut self) -> Result<()> {
+        self.motion = Motion::default();
+        self.draw()
     }
 
     pub(crate) fn set_selecting(
@@ -154,275 +338,259 @@ impl CaptureToolbar {
     ) -> Result<()> {
         let changed = self.selection != selection;
         self.selection = selection;
-        let progress = (self.opened.elapsed().as_secs_f32() / 0.18).min(1.0);
-        let offset = if selecting || self.offset == 0 {
-            0
-        } else if self.pressed.is_some() {
-            self.offset
-        } else {
-            (-16.0 * self.scale * (1.0 - progress).powi(3)).round() as i32
-        };
-        let moved = self.offset != offset;
-        self.offset = offset;
+        let old = self.motion;
+        if selecting {
+            self.motion = Motion::default();
+        } else if self.entering() && self.pressed.is_none() {
+            self.motion = entrance(self.start.elapsed().as_secs_f32(), self.scale);
+        }
         if selecting && self.layer.visible {
             self.hovered = None;
             self.pressed = None;
-            self.layer.hide();
-        } else if !selecting && (!self.layer.visible || changed || moved) {
+            self.hide();
+        } else if !selecting && (!self.layer.visible || changed || old != self.motion) {
             self.draw()?;
         }
         Ok(())
     }
 
     pub(crate) fn set_frozen(&mut self, frozen: bool) -> Result<()> {
-        if self.frozen != frozen {
-            self.frozen = frozen;
-            self.draw()?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn set_eyedropper(&mut self, active: bool) -> Result<()> {
-        if self.eyedropper != active {
-            self.eyedropper = active;
-            self.sampled_color = None;
-            self.draw()?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn set_sampled_color(&mut self, color: String) -> Result<()> {
-        self.sampled_color = Some(color);
+        self.frozen = frozen;
         self.draw()
     }
-
+    pub(crate) fn set_eyedropper(&mut self, active: bool) -> Result<()> {
+        self.eyedropper = active;
+        self.hint.hide();
+        self.draw()
+    }
     pub(crate) fn hide(&mut self) {
         self.layer.hide();
+        self.hint.hide();
     }
-
     pub(crate) fn is_visible(&self) -> bool {
         self.layer.visible
     }
-
     pub(crate) fn show(&mut self) -> Result<()> {
         self.draw()
     }
 
-    fn draw(&mut self) -> Result<()> {
-        let painter = ToolbarPainter {
-            scale: self.scale,
-            title: &self.title,
-            detail: &self.detail,
-            button: &self.button,
-            icons: &self.icons,
-            spanish: self.spanish,
-            frozen: self.frozen,
-            eyedropper: self.eyedropper,
-            selection: self.selection,
-            sampled_color: self.sampled_color.as_deref(),
-            hovered: self.hovered,
-            pressed: self.pressed,
+    pub(crate) fn show_color(
+        &mut self,
+        point: POINT,
+        work: RECT,
+        color: u32,
+        label: &str,
+        copied: bool,
+    ) -> Result<()> {
+        let origin = hint_origin(point, work, self.scale);
+        self.draw_hint(
+            origin,
+            label,
+            Some((color, if copied { Icon::Check } else { Icon::Picker })),
+        )
+    }
+
+    fn draw_hint(&mut self, origin: POINT, label: &str, color: Option<(u32, Icon)>) -> Result<()> {
+        let scale = self.scale;
+        let size = SIZE {
+            cx: (108.0 * scale).round().max(1.0) as i32,
+            cy: (30.0 * scale).round().max(1.0) as i32,
         };
-        self.layer.render(
-            POINT {
-                y: self.origin.y + self.offset,
-                ..self.origin
+        self.hint.render(origin, size, |target| {
+            let brush = unsafe { target.CreateSolidColorBrush(&rgb(0x101010), None)? };
+            unsafe {
+                target.FillRoundedRectangle(
+                    &PxRect::new(0.0, 0.0, 108.0, 30.0)
+                        .scaled(scale)
+                        .as_rounded(8.0 * scale),
+                    &brush,
+                );
+                if let Some((color, icon)) = color {
+                    let chip = PxRect::new(5.0, 4.0, 27.0, 26.0)
+                        .scaled(scale)
+                        .as_rounded(8.0 * scale);
+                    brush.SetColor(&rgb(color));
+                    target.FillRoundedRectangle(&chip, &brush);
+                    brush.SetColor(&rgb(0xffffff));
+                    target.DrawRoundedRectangle(&chip, &brush, scale, None);
+                    let [_, r, g, b] = color.to_be_bytes();
+                    let light =
+                        299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) > 128000;
+                    draw_icon(
+                        target,
+                        &self.hint_atlas,
+                        icon,
+                        light,
+                        PxRect::new(9., 8., 23., 22.).scaled(scale),
+                    );
+                }
+                brush.SetColor(&rgb(0xffffff));
+                target.DrawText(
+                    &label.encode_utf16().collect::<Vec<_>>(),
+                    &self.font,
+                    &PxRect::new(if color.is_some() { 26.0 } else { 0.0 }, 0.0, 108.0, 30.0)
+                        .scaled(scale)
+                        .as_d2d(),
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let scale = self.scale;
+        let size = self.size;
+        let origin = POINT {
+            y: self.origin.y + self.motion.offset,
+            ..self.origin
+        };
+        let radius = self.motion.radius;
+        let mut blur = |pixels: &mut [u8]| vertical_blur(pixels, size.cx as usize, radius);
+        self.layer.render_filtered(
+            origin,
+            size,
+            |target| {
+                let brush = unsafe { target.CreateSolidColorBrush(&rgb(0x101010), None)? };
+                let fill = |rect: PxRect, r: f32, color| unsafe {
+                    brush.SetColor(&rgb(color));
+                    target.FillRoundedRectangle(&rect.scaled(scale).as_rounded(r * scale), &brush);
+                };
+                let bar = PxRect::new(0.0, PAD, TOOLBAR_WIDTH, PAD + TOOLBAR_HEIGHT);
+                fill(bar, 15.0, 0x444444);
+                fill(bar.inset(1.0), 14.0, 0x0c0c0c);
+                fill(
+                    PxRect::new(168.0, PAD + 14.0, 169.0, PAD + 34.0),
+                    0.0,
+                    0x383838,
+                );
+                for action in ACTIONS {
+                    let rect = button_rect(action);
+                    let (icon, active) = match action {
+                        Action::Region => {
+                            (Icon::Region, !self.eyedropper && self.selection.is_none())
+                        }
+                        Action::Freeze => (
+                            if self.frozen { Icon::Play } else { Icon::Pause },
+                            self.frozen,
+                        ),
+                        Action::Eyedropper => (Icon::Picker, self.eyedropper),
+                        Action::FullScreen => {
+                            if self.selection.is_some() {
+                                (Icon::Check, true)
+                            } else {
+                                (Icon::Monitor, false)
+                            }
+                        }
+                        Action::Cancel => (Icon::Exit, false),
+                    };
+                    let pressed = self.pressed == Some(action);
+                    let hot = self.hovered == Some(action);
+                    if active || hot || pressed {
+                        fill(
+                            rect,
+                            10.0,
+                            if pressed {
+                                0xbcbcbc
+                            } else if active {
+                                0xf6f6f6
+                            } else {
+                                0x303030
+                            },
+                        );
+                    }
+                    let pad = match icon {
+                        Icon::Pause | Icon::Play | Icon::Exit => 10.0,
+                        _ => 8.0,
+                    };
+                    draw_icon(
+                        target,
+                        &self.atlas,
+                        icon,
+                        active || pressed,
+                        rect.inset(pad + if pressed { 1.0 } else { 0.0 })
+                            .scaled(scale),
+                    );
+                }
+                Ok(())
             },
-            self.size,
-            |target| painter.draw(target),
+            if radius > 0 { Some(&mut blur) } else { None },
         )
     }
 }
 
-fn button_rect(action: Action) -> PxRect {
-    match action {
-        Action::Freeze => PxRect::new(222.0, 8.0, 292.0, 64.0),
-        Action::Eyedropper => PxRect::new(296.0, 8.0, 366.0, 64.0),
-        Action::FullScreen => PxRect::new(370.0, 8.0, 450.0, 64.0),
-        Action::Cancel => PxRect::new(462.0, 16.0, 502.0, 56.0),
+fn hint_origin(point: POINT, work: RECT, scale: f32) -> POINT {
+    let axis = |p: i32, lo: i32, hi: i32, length: f32| {
+        let size = (length * scale).round() as i32;
+        let gap = (18.0 * scale).round() as i32;
+        let start = if p + gap + size <= hi {
+            p + gap
+        } else {
+            p - gap - size
+        };
+        start.clamp(lo, (hi - size).max(lo))
+    };
+    POINT {
+        x: axis(point.x, work.left, work.right, 108.0),
+        y: axis(point.y, work.top, work.bottom, 30.0),
     }
 }
-
-struct ToolbarPainter<'a> {
-    scale: f32,
-    title: &'a IDWriteTextFormat,
-    detail: &'a IDWriteTextFormat,
-    button: &'a IDWriteTextFormat,
-    icons: &'a IDWriteTextFormat,
-    spanish: bool,
-    frozen: bool,
-    selection: Option<(i32, i32)>,
-    eyedropper: bool,
-    sampled_color: Option<&'a str>,
-    hovered: Option<Action>,
-    pressed: Option<Action>,
-}
-
-impl ToolbarPainter<'_> {
-    fn draw(&self, target: &ID2D1DCRenderTarget) -> Result<()> {
-        const PALETTE: MenuPalette = MenuPalette::for_dark(true);
-        let scale = self.scale;
-        let brush = unsafe { target.CreateSolidColorBrush(&rgb(PALETTE.text), None)? };
-        let rect = |left, top, right, bottom| PxRect::new(left, top, right, bottom);
-        let fill = |area: PxRect, radius, color| unsafe {
-            brush.SetColor(&rgb(color));
-            target.FillRoundedRectangle(&area.scaled(scale).as_rounded(radius * scale), &brush);
-        };
-        let draw_text = |text: &[u16], area: PxRect, font: &IDWriteTextFormat, color| unsafe {
-            brush.SetColor(&rgb(color));
-            target.DrawText(
-                text,
-                font,
-                &area.scaled(scale).as_d2d(),
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        };
-        let text = |value: &str, area, font, color| {
-            draw_text(&value.encode_utf16().collect::<Vec<_>>(), area, font, color);
-        };
-
-        let tr = |es, en| if self.spanish { es } else { en };
-        let panel = rect(0.0, 0.0, TOOLBAR_WIDTH, TOOLBAR_HEIGHT);
-        fill(panel, 14.0, 0x45464b);
-        fill(panel.inset(1.0), 13.0, 0x191a1d);
-        let accent = 0xff9348;
-        let mut swatch = accent;
-        if self.eyedropper
-            && let Some(color) = self
-                .sampled_color
-                .and_then(|s| u32::from_str_radix(s.trim_start_matches('#'), 16).ok())
-        {
-            swatch = color;
-            fill(rect(20.0, 28.0, 36.0, 44.0), 3.0, color);
-        } else {
-            fill(rect(22.0, 35.0, 34.0, 37.0), 1.0, accent);
-            fill(rect(27.0, 30.0, 29.0, 42.0), 1.0, accent);
-        }
-        // Four viewfinder corners match the live selection.
-        for (x, dx) in [(15.0, 1.0), (41.0, -1.0)] {
-            for (y, dy) in [(23.0, 1.0), (49.0, -1.0)] {
-                let h = x + dx * 9.0_f32;
-                let v = y + dy * 9.0_f32;
-                fill(rect(h.min(x), y - 1.0, h.max(x), y + 1.0), 1.0, swatch);
-                fill(rect(x - 1.0, v.min(y), x + 1.0, v.max(y)), 1.0, swatch);
-            }
-        }
-        let dimensions = self.selection.map(|(w, h)| format!("{w} × {h} px"));
-        let (heading, detail) = if let Some(size) = dimensions.as_deref() {
-            (size, tr("Enter para guardar", "Enter to save"))
-        } else if self.eyedropper {
-            (
-                self.sampled_color
-                    .unwrap_or(tr("Elegir color", "Pick a color")),
-                tr("Clic para copiar", "Click to copy"),
-            )
-        } else {
-            (
-                if self.frozen {
-                    tr("Imagen fija", "Frozen screen")
-                } else {
-                    tr("Recorte", "Screen snip")
-                },
-                tr("Arrastra para seleccionar", "Drag to select"),
-            )
-        };
-        text(
-            heading,
-            rect(56.0, 11.0, 212.0, 38.0),
-            self.title,
-            PALETTE.text,
-        );
-        text(detail, rect(56.0, 36.0, 212.0, 58.0), self.detail, 0xbabcc2);
-        for x in [213.0, 456.0] {
-            fill(rect(x, 18.0, x + 1.0, 54.0), 0.0, 0x3c3e43);
-        }
-        for action in [
-            Action::Freeze,
-            Action::Eyedropper,
-            Action::FullScreen,
-            Action::Cancel,
-        ] {
-            let area = button_rect(action);
-            let selected = match action {
-                Action::Freeze => self.frozen,
-                Action::Eyedropper => self.eyedropper,
-                _ => false,
-            };
-            let save = action == Action::FullScreen && self.selection.is_some();
-            let hot = self.hovered == Some(action);
-            let pressed = hot && self.pressed == Some(action);
-            if save || hot || selected {
-                let background = if save {
-                    if pressed {
-                        0xe47c31
-                    } else if hot {
-                        0xffae72
-                    } else {
-                        accent
-                    }
-                } else if pressed {
-                    0x46484e
-                } else if hot {
-                    0x33353a
-                } else {
-                    0x402c20
-                };
-                fill(area, 9.0, background);
-            }
-            if action == Action::Cancel {
-                draw_text(
-                    &[0xe711],
-                    area,
-                    self.icons,
-                    if hot { 0xffffff } else { 0xbabcc2 },
-                );
-                continue;
-            }
-            let (glyph, label) = match action {
-                Action::Freeze if self.frozen => (0xe768, tr("En vivo", "Live")),
-                Action::Freeze => (0xe769, tr("Fijar", "Freeze")),
-                Action::Eyedropper => (0, tr("Pipeta", "Pipette")),
-                _ if save => (0xe73e, tr("Guardar", "Save")),
-                _ => (0, tr("Pantalla", "Full screen")),
-            };
-            let ink = if save {
-                0x1e130a
-            } else if selected {
-                accent
-            } else {
-                0xf2f2f4
-            };
-            let icon_area = rect(area.left, 12.0, area.right, 40.0);
-            if glyph == 0 {
-                use super::icons::LineIcon;
-                let icon = if action == Action::Eyedropper {
-                    LineIcon::Pipette
-                } else {
-                    LineIcon::Monitor
-                };
-                unsafe {
-                    brush.SetColor(&rgb(ink));
-                }
-                icon.draw(target, &brush, icon_area.scaled(scale), scale);
-            } else {
-                draw_text(&[glyph], icon_area, self.icons, ink);
-            }
-            text(
-                label,
-                rect(area.left, 38.0, area.right, 60.0),
-                self.button,
-                ink,
-            );
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entrance_crosses_rest_position_before_settling() {
+        let start = entrance(0., 1.);
+        assert!(start.offset <= -64 && start.radius > 0);
+        let crossing = entrance(0.1325, 1.);
+        assert!(crossing.active && crossing.offset == 0);
+        let bounce = entrance(0.177, 1.);
+        assert!((1..=3).contains(&bounce.offset));
+        assert_eq!(bounce.radius, 0);
+        assert_eq!(entrance(0.265, 1.), Motion::default());
+    }
+
+    #[test]
+    fn blur_preserves_premultiplied_edges_and_column_isolation() {
+        let mut pixels = [0; 24];
+        pixels[8..12].copy_from_slice(&[30, 60, 90, 255]);
+        vertical_blur(&mut pixels, 2, 1);
+        for &row in pixels.as_chunks::<8>().0 {
+            assert_eq!(row, [10, 20, 30, 85, 0, 0, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn hint_flips_inside_negative_monitor_edges() {
+        let bounds = RECT {
+            left: -1600,
+            top: -900,
+            right: 0,
+            bottom: 0,
+        };
+        let origin = hint_origin(POINT { x: -1, y: -1 }, bounds, 2.);
+        assert!(origin.x + 216 < -1 && origin.y + 60 < -1);
+        let origin = hint_origin(POINT { x: -1600, y: -900 }, bounds, 2.);
+        assert!(origin.x > -1600 && origin.y > -900);
+    }
+
+    #[test]
+    fn icon_variants_share_alpha() {
+        let (white, black) = ICONS.split_at(7 * 48 * 48 * 4);
+        assert_eq!(white.len(), black.len());
+        for (&a, &b) in white
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(black.as_chunks::<4>().0)
+        {
+            assert_eq!(a, [a[3]; 4]);
+            assert_eq!(b, [0, 0, 0, a[3]]);
+        }
+    }
 
     #[test]
     fn toolbar_geometry_centers_and_fits_at_common_dpi_scales() {
@@ -437,13 +605,11 @@ mod tests {
             assert!(scale > 0.0);
             assert!(size.cx <= width - 16);
             assert_eq!(origin.x, work.left + (width - size.cx) / 2);
-            assert_eq!(size.cy, (TOOLBAR_HEIGHT * scale).round().max(1.0) as i32);
-            for action in [
-                Action::FullScreen,
-                Action::Freeze,
-                Action::Eyedropper,
-                Action::Cancel,
-            ] {
+            assert_eq!(
+                size.cy,
+                ((TOOLBAR_HEIGHT + 2.0 * PAD) * scale).round().max(1.0) as i32
+            );
+            for action in ACTIONS {
                 let area = button_rect(action).scaled(scale);
                 assert!(area.left >= 0.0 && area.right <= size.cx as f32);
                 assert!(area.top >= 0.0 && area.bottom <= size.cy as f32);

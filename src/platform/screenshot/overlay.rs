@@ -26,7 +26,7 @@ use windows::{
 
 use super::{
     DESKTOP_SHADE_ALPHA,
-    pixels::{CapturePixels, DesktopFrame, color_hex, dimensions, intersect},
+    pixels::{CapturePixels, DesktopFrame, color_hex, dimensions, intersect, sample_color},
     register_window_class,
 };
 use crate::ui::screenshot::{Action, CaptureToolbar};
@@ -67,6 +67,7 @@ struct OverlayState {
     completed: Cell<Option<Completion>>,
     eyedropper: Cell<bool>,
     eyedropper_click: Cell<bool>,
+    preview_point: Cell<Option<POINT>>,
     sample_requested: Cell<Option<POINT>>,
     hiding_for_capture: Cell<bool>,
 }
@@ -81,7 +82,37 @@ pub(super) struct CaptureSession {
     hwnd: HWND,
     owner: HWND,
     toolbar: Option<CaptureToolbar>,
+    picker_frame: Option<DesktopFrame>,
     state: Box<OverlayState>,
+}
+
+fn show_sample(
+    toolbar: &mut CaptureToolbar,
+    point: POINT,
+    desktop: RECT,
+    pixel: [u8; 4],
+    copied: bool,
+) -> Result<(), String> {
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let bounds = if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        info.rcMonitor
+    } else {
+        desktop
+    };
+    let [b, g, r, _] = pixel;
+    toolbar
+        .show_color(
+            point,
+            bounds,
+            u32::from_be_bytes([0, r, g, b]),
+            &color_hex(pixel),
+            copied,
+        )
+        .map_err(|e| e.to_string())
 }
 
 impl CaptureSession {
@@ -140,6 +171,7 @@ impl CaptureSession {
             completed: Cell::new(None),
             eyedropper: Cell::new(false),
             eyedropper_click: Cell::new(false),
+            preview_point: Cell::new(None),
             sample_requested: Cell::new(None),
             hiding_for_capture: Cell::new(false),
         });
@@ -168,6 +200,7 @@ impl CaptureSession {
             hwnd,
             owner,
             toolbar: None,
+            picker_frame: None,
             state,
         };
         unsafe {
@@ -207,8 +240,11 @@ impl CaptureSession {
             CaptureToolbar::new(hwnd, info.rcWork, dpi, spanish, freeze)
                 .map_err(|error| format!("No se pudo abrir la barra de captura: {error}"))?,
         );
-        unsafe {
-            SetTimer(Some(hwnd), ENTRANCE_TIMER, 15, None);
+        if let Some(toolbar) = &mut session.toolbar
+            && toolbar.entering()
+            && unsafe { SetTimer(Some(hwnd), ENTRANCE_TIMER, 15, None) } == 0
+        {
+            toolbar.finish_entrance().map_err(|e| e.to_string())?;
         }
         super::CAPTURE_SESSION_ACTIVE.set(true);
         Ok(session)
@@ -224,6 +260,15 @@ impl CaptureSession {
 
     pub(super) fn sync_toolbar(&mut self) -> Result<(), String> {
         if let Some(toolbar) = &mut self.toolbar {
+            if let Some(point) = self.state.preview_point.take()
+                && self.state.eyedropper.get()
+                && let Ok(pixel) = sample_color(
+                    self.state.frame.as_ref().or(self.picker_frame.as_ref()),
+                    point,
+                )
+            {
+                show_sample(toolbar, point, self.state.desktop, pixel, false)?;
+            }
             let entering = toolbar.entering();
             toolbar
                 .set_selecting(
@@ -256,16 +301,12 @@ impl CaptureSession {
             ),
             Some(Action::Cancel) => self.state.finish(self.hwnd, Completion::Cancel),
             Some(Action::Freeze) => self.toggle_frozen()?,
-            Some(Action::Eyedropper) => {
+            Some(Action::Eyedropper | Action::Region) => {
                 self.state.pending.set(None);
                 self.state.visual_selection(self.hwnd, None);
-                let active = !self.state.eyedropper.get();
-                self.state.eyedropper.set(active);
-                if let Some(toolbar) = &mut self.toolbar {
-                    toolbar
-                        .set_eyedropper(active)
-                        .map_err(|error| error.to_string())?;
-                }
+                self.set_picker(
+                    action == Some(Action::Eyedropper) && !self.state.eyedropper.get(),
+                )?;
             }
             None => {}
         }
@@ -277,32 +318,50 @@ impl CaptureSession {
     }
 
     pub(super) fn sample_at(&mut self, point: POINT) -> Result<(), String> {
-        let rect = RECT {
-            left: point.x,
-            top: point.y,
-            right: point.x.saturating_add(1),
-            bottom: point.y.saturating_add(1),
-        };
-        let pixels = if let Some(frame) = &self.state.frame {
-            frame.pixels(rect)?
-        } else {
-            self.capture_hidden(rect, false)?.pixels(rect)?
-        };
-        let pixel = pixels
-            .bgra
-            .get(..4)
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-            .ok_or("No se pudo leer el color de ese punto.")?;
-        let color = color_hex(pixel);
+        let pixel = sample_color(
+            self.state.frame.as_ref().or(self.picker_frame.as_ref()),
+            point,
+        )?;
+        crate::platform::clipboard::try_copy_text(self.owner, &color_hex(pixel))?;
         if let Some(toolbar) = &mut self.toolbar {
-            toolbar
-                .set_sampled_color(color.clone())
-                .map_err(|error| error.to_string())?;
+            show_sample(toolbar, point, self.state.desktop, pixel, true)?;
         }
-        crate::platform::clipboard::try_copy_text(self.owner, &color)
+        Ok(())
+    }
+
+    fn set_picker(&mut self, active: bool) -> Result<(), String> {
+        if self.state.eyedropper.get() == active {
+            return Ok(());
+        }
+        self.state.preview_point.set(None);
+        if self.state.frame.is_none() {
+            if active {
+                // Keep the dimmer visible while reading the original desktop pixels.
+                let mut affinity = 0;
+                let excluded = unsafe {
+                    SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
+                        && GetWindowDisplayAffinity(self.hwnd, &mut affinity).is_ok()
+                        && affinity == WDA_EXCLUDEFROMCAPTURE.0
+                };
+                if !excluded {
+                    // Older Windows versions can only mask the overlay with black.
+                    let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE) };
+                    self.picker_frame = Some(self.capture_hidden(self.state.desktop, false)?);
+                }
+            } else if self.picker_frame.take().is_none() {
+                unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE) }
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        self.state.eyedropper.set(active);
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar.set_eyedropper(active).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     fn toggle_frozen(&mut self) -> Result<(), String> {
+        self.set_picker(false)?;
         let frozen = self.state.frame.is_none();
         let next_frame = if frozen {
             Some(self.capture_hidden(self.state.desktop, true)?)
@@ -314,12 +373,6 @@ impl CaptureSession {
         if let Some(toolbar) = &mut self.toolbar {
             toolbar
                 .set_frozen(frozen)
-                .map_err(|error| error.to_string())?;
-        }
-        self.state.eyedropper.set(false);
-        if let Some(toolbar) = &mut self.toolbar {
-            toolbar
-                .set_eyedropper(false)
                 .map_err(|error| error.to_string())?;
         }
         crate::settings::CaptureSettings::set_freeze_captures(frozen);
@@ -507,7 +560,7 @@ unsafe extern "system" fn window_proc(
                 }
                 if let Some(rect) = rect {
                     let _ = FrameRect(hdc, &expand(rect, 2), HBRUSH(GetStockObject(BLACK_BRUSH).0));
-                    SetDCBrushColor(hdc, COLORREF(0x00428dff));
+                    SetDCBrushColor(hdc, COLORREF(0x00ffffff));
                     FrameRect(hdc, &expand(rect, 1), HBRUSH(GetStockObject(DC_BRUSH).0));
                 }
                 let _ = EndPaint(hwnd, &paint);
@@ -527,6 +580,7 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             if state.completed.get().is_none()
+                && !state.eyedropper.get()
                 && state.drag.get().is_none()
                 && let Some(point) = state.event_point(lparam)
             {
@@ -541,6 +595,10 @@ unsafe extern "system" fn window_proc(
                     state.finish(hwnd, Completion::Cancel);
                 }
             }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE if state.eyedropper.get() => {
+            state.preview_point.set(state.event_point(lparam));
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -718,6 +776,24 @@ mod tests {
         let send = |msg, x: isize, y: isize| unsafe {
             SendMessageW(hwnd, msg, Some(WPARAM(0)), Some(LPARAM((y << 16) | x)))
         };
+        session.set_picker(true)?;
+        for x in [30, 40] {
+            send(WM_MOUSEMOVE, x, 50);
+            session.sync_toolbar()?;
+            send(WM_LBUTTONDOWN, x, 50);
+            send(WM_LBUTTONUP, x, 50);
+            assert!(session.take_sample_request().is_some());
+            assert!(session.state.eyedropper.get());
+            assert!(session.state.drag.get().is_none());
+            assert!(session.completion().is_none());
+            assert!(
+                session
+                    .toolbar
+                    .as_ref()
+                    .is_some_and(CaptureToolbar::is_visible)
+            );
+        }
+        session.set_picker(false)?;
         send(WM_LBUTTONDOWN, 10, 10);
         session.sync_toolbar()?;
         let start = Instant::now();

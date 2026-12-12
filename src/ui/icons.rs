@@ -85,12 +85,10 @@ pub unsafe fn draw(
     };
 }
 
-/// Line icons in a 20-DIP square, shared by the reader and capture controls.
+/// Line icons in a 20-DIP square, for the PDF reader.
 pub(crate) enum LineIcon {
     Width,
     Page,
-    Pipette,
-    Monitor,
     Folder,
 }
 impl LineIcon {
@@ -129,16 +127,6 @@ impl LineIcon {
                 stroke(&[(11, 1), (11, 6), (16, 6)]);
                 stroke(&[(7, 10), (13, 10)]);
                 stroke(&[(7, 14), (12, 14)]);
-            }
-            Self::Pipette => {
-                stroke(&[(10, 7), (3, 14), (2, 18), (6, 17), (13, 10)]);
-                stroke(&[(8, 5), (15, 12)]);
-                stroke(&[(11, 7), (16, 2), (18, 2), (19, 4), (13, 10)]);
-            }
-            Self::Monitor => {
-                stroke(&[(1, 15), (1, 3), (19, 3), (19, 15), (1, 15)]);
-                stroke(&[(10, 15), (10, 18)]);
-                stroke(&[(5, 18), (15, 18)]);
             }
             Self::Folder => {
                 stroke(&[(1, 17), (1, 3), (8, 3), (10, 5), (19, 5), (19, 17), (1, 17)]);
