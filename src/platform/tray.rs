@@ -15,9 +15,10 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW,
-                GetCursorPos, IDI_APPLICATION, IsIconic, IsWindowVisible, LoadIconW, MF_STRING,
-                PostMessageW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow,
-                ShowWindowAsync, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_NULL,
+                GetCursorPos, IDI_APPLICATION, IsIconic, IsWindowVisible, LoadIconW, MF_CHECKED,
+                MF_GRAYED, MF_STRING, PostMessageW, RegisterWindowMessageW, SW_RESTORE,
+                SetForegroundWindow, ShowWindowAsync, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenu, WM_APP, WM_NULL,
             },
         },
     },
@@ -28,6 +29,7 @@ use crate::{app::VIEWER_WINDOW_CLASS, i18n::Language, platform::text::wide};
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 20;
 pub const SHOW_WINDOW_COMMAND: usize = 0x7f01;
+pub const ADMIN_SHORTCUT_COMMAND: usize = 0x7f03;
 pub const STOP_CAPTURE_COMMAND: usize = 0x7f02;
 
 const TRAY_ICON_ID: u32 = 1;
@@ -103,7 +105,11 @@ pub fn open_viewer(starting: &mut Option<Child>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn show_context_menu(hwnd: HWND, language: Language) -> Result<(), String> {
+pub fn show_context_menu(
+    hwnd: HWND,
+    language: Language,
+    admin_shortcut: Option<bool>,
+) -> Result<usize, String> {
     let menu = unsafe { CreatePopupMenu() }.map_err(|error| error.to_string())?;
     let (show, exit) = if language == Language::Spanish {
         ("Abrir KGen View", "Detener capturas")
@@ -121,6 +127,20 @@ pub fn show_context_menu(hwnd: HWND, language: Language) -> Result<(), String> {
                 PCWSTR(show_text.as_ptr()),
             )
             .map_err(|error| error.to_string())?;
+            if let Some(active) = admin_shortcut {
+                let label = if language == Language::Spanish {
+                    w!("Usar Win + Mayús + S en aplicaciones de administrador")
+                } else {
+                    w!("Use Win + Shift + S in administrator apps")
+                };
+                let flags = if active {
+                    MF_STRING | MF_CHECKED | MF_GRAYED
+                } else {
+                    MF_STRING
+                };
+                AppendMenuW(menu, flags, ADMIN_SHORTCUT_COMMAND, label)
+                    .map_err(|e| e.to_string())?;
+            }
             AppendMenuW(
                 menu,
                 MF_STRING,
@@ -131,9 +151,18 @@ pub fn show_context_menu(hwnd: HWND, language: Language) -> Result<(), String> {
             let _ = SetForegroundWindow(hwnd);
             let mut point = POINT::default();
             GetCursorPos(&mut point).map_err(|error| error.to_string())?;
-            let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, None, hwnd, None);
+            let selected = TrackPopupMenu(
+                menu,
+                TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                point.x,
+                point.y,
+                None,
+                hwnd,
+                None,
+            );
             PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0))
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            Ok(selected.0 as usize)
         })()
     };
     unsafe {

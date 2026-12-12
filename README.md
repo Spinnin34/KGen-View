@@ -105,13 +105,15 @@ La opción **Guardar como** también ofrece los codificadores disponibles y cons
 
 ## Atajos de teclado
 
-Activa **Opciones → Captura rectangular** y pulsa `Ctrl + Win + Z`. La barra negra muestra cinco botones. Pasa el puntero sobre uno para ver su nombre.
+Activa **Opciones → Captura rectangular** y pulsa `Win + Mayús + S`. La barra negra muestra cinco botones. Pasa el puntero sobre uno para ver su nombre.
 
 - **Recorte** guarda la zona al soltar el botón del ratón. Un clic sin arrastrar cancela la captura.
 - **Pausa y reproducción** alternan entre congelar el escritorio y verlo en directo. También puedes cambiar este ajuste en **Opciones → Congelar capturas**.
 - **Pipeta** muestra el color y su código junto al cursor. Cada clic copia el valor hexadecimal. Vuelve a pulsar la pipeta para salir de ese modo.
 - **Monitor** prepara la captura de la pantalla donde estaba el cursor al abrir la barra. Pulsa la marca de confirmación para guardarla. También puedes pulsar `Enter` dos veces.
 - **Salir** o `Esc` cancela la captura.
+
+Si Windows abre Recortes al usar `Win + Mayús + S` sobre el Administrador de tareas u otra aplicación elevada, haz clic derecho en el icono de KGen View de la bandeja y elige **Usar Win + Mayús + S en aplicaciones de administrador**. Acepta el aviso de Windows. Solo el proceso auxiliar del atajo se eleva. Termina al detener las capturas y hay que volver a autorizarlo al reiniciarlas. Esta opción solo aparece con el atajo predeterminado y cuando el proceso de capturas se ejecuta sin elevar. No permite capturar el escritorio seguro de Windows ni contenidos protegidos.
 
 KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas**.
 
@@ -147,7 +149,7 @@ KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**.
 | Recorrer y activar los botones del reproductor | `Tab` / `Intro` |
 | Presentación | `F5` |
 | Recargar imagen | `F9` |
-| Captura rectangular (si esta activada) | `Ctrl + Win + Z` (configurable) |
+| Captura rectangular (si esta activada) | `Win + Mayús + S` (configurable) |
 | Pantalla completa | `F11` |
 | Salir de pantalla completa | `Esc` |
 | Enviar a la Papelera | `Supr` |

@@ -16,6 +16,16 @@ mod settings;
 mod ui;
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--capture-shortcut")
+    {
+        if let Err(error) = platform::screenshot::run_shortcut_helper() {
+            app::fatal_error(&error);
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().any(|arg| arg == "--capture-stop") {
         platform::screenshot::stop_background();
         return;

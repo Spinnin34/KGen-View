@@ -53,6 +53,8 @@ use crate::{
     ui::video::WM_CAPTURE_TOOLBAR_INPUT,
 };
 
+mod shortcut;
+pub use shortcut::run_shortcut_helper;
 mod overlay;
 mod pixels;
 use overlay::{CaptureSession, Completion};
@@ -546,6 +548,7 @@ unsafe extern "system" fn host_window_proc(
         return LRESULT(0);
     }
     match message {
+        shortcut::QUERY_RESERVED => LRESULT(isize::from(CAPTURE_HOOK_S_ENABLED.get())),
         WM_CAPTURE_QUERY => LRESULT(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) }),
         tray::WM_TRAY_ICON => {
             match lparam.0 as u32 {
@@ -554,8 +557,23 @@ unsafe extern "system" fn host_window_proc(
                         unsafe { PostMessageW(Some(hwnd), WM_OPEN_VIEWER, WPARAM(0), LPARAM(0)) };
                 }
                 WM_RBUTTONUP => {
-                    if let Err(error) = tray::show_context_menu(hwnd, Settings::saved_language()) {
-                        eprintln!("{error}");
+                    match tray::show_context_menu(
+                        hwnd,
+                        Settings::saved_language(),
+                        shortcut::menu_state(),
+                    ) {
+                        Ok(tray::ADMIN_SHORTCUT_COMMAND) => {
+                            if let Err(error) = shortcut::request(hwnd) {
+                                show_error(&error);
+                            }
+                        }
+                        Ok(command @ (tray::SHOW_WINDOW_COMMAND | tray::STOP_CAPTURE_COMMAND)) => {
+                            let _ = unsafe {
+                                PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(command), LPARAM(0))
+                            };
+                        }
+                        Ok(_) => {}
+                        Err(error) => eprintln!("{error}"),
                     }
                 }
                 _ => {}
