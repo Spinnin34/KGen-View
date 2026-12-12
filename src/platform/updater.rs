@@ -657,24 +657,32 @@ pub(crate) fn engine_package(cached: &Path) -> Result<Vec<u8>, String> {
     const URL: &str = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip";
     const SIZE: u64 = 45_474_481;
     const HASH: &str = "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d";
+    verified_asset(cached, URL, SIZE, HASH)
+}
+pub(crate) fn verified_asset(
+    cached: &Path,
+    url: &str,
+    size: u64,
+    hash: &str,
+) -> Result<Vec<u8>, String> {
     let verify = |data: &[u8]| -> Result<bool, String> {
         let mut sha = Sha256::new()?;
         sha.update(data)?;
-        Ok(data.len() as u64 == SIZE && sha.finish()? == HASH)
+        Ok(data.len() as u64 == size && sha.finish()? == hash)
     };
     if let Ok(file) = File::open(cached) {
         let mut data = Vec::new();
-        if file.take(SIZE + 1).read_to_end(&mut data).is_ok() && verify(&data)? {
+        if file.take(size + 1).read_to_end(&mut data).is_ok() && verify(&data)? {
             return Ok(data);
         }
     }
     let data = get_https(
-        URL,
-        SIZE,
+        url,
+        size,
         Instant::now() + std::time::Duration::from_secs(180),
     )?;
     if !verify(&data)? {
-        return Err("Real-ESRGAN: tamaño o SHA-256 incorrecto.".into());
+        return Err("IA: tamaño o SHA-256 incorrecto.".into());
     }
     let temp = cached.with_extension(format!(
         "{}.tmp",

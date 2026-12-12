@@ -31,6 +31,73 @@ impl Drop for Workspace {
     }
 }
 
+const CATALOG: &str = include_str!("esgan.json");
+fn cache_root() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("KGenESGAN"))
+}
+pub(crate) fn install_status(model: &str) -> u8 {
+    let Some(root) = cache_root() else { return 0 };
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(CATALOG) else {
+        return 0;
+    };
+    let Some(tag) = data["version"].as_str() else {
+        return 0;
+    };
+    let path = root.join(tag);
+    if ["kgen.exe", "DirectML.dll", &format!("fp16/{model}.onnx")]
+        .iter()
+        .all(|f| path.join(f).is_file())
+    {
+        2
+    } else if root.read_dir().is_ok_and(|dirs| {
+        dirs.flatten().any(|entry| {
+            entry.path() != path
+                && entry
+                    .path()
+                    .join("fp16")
+                    .join(format!("{model}.onnx"))
+                    .is_file()
+        })
+    }) {
+        3
+    } else if root.exists() {
+        1
+    } else {
+        0
+    }
+}
+fn install(model: &str, work: &std::path::Path) -> ImageResult<()> {
+    let data: serde_json::Value =
+        serde_json::from_str(CATALOG).map_err(|e| ImageError(e.to_string()))?;
+    let tag = data["version"].as_str().ok_or("Versión no disponible")?;
+    let root = cache_root().ok_or("LOCALAPPDATA no disponible")?.join(tag);
+    fs::create_dir_all(root.join("fp16"))?;
+    fs::create_dir(work.join("fp16"))?;
+    for name in ["kgen.exe", "DirectML.dll", &format!("{model}.onnx")] {
+        let entry = &data["files"][name];
+        let size = entry["size"]
+            .as_u64()
+            .filter(|v| (1..=100_000_000).contains(v))
+            .ok_or("Tamaño incorrecto")?;
+        let hash = entry["sha256"].as_str().ok_or("Falta SHA-256")?;
+        let url = format!("https://github.com/Spinnin34/KGen-ESGAN/releases/download/{tag}/{name}");
+        let rel = if name.ends_with(".onnx") {
+            PathBuf::from("fp16").join(name)
+        } else {
+            PathBuf::from(name)
+        };
+        let bytes = crate::platform::updater::verified_asset(&root.join(&rel), &url, size, hash)
+            .map_err(ImageError)?;
+        fs::write(work.join(rel), bytes)?;
+    }
+    Ok(())
+}
+impl Engine {
+    pub(crate) fn esgan(self) -> bool {
+        self.model.starts_with("KGen-") || self.model == "Paragon-Nano_x2"
+    }
+}
+
 fn prepare(engine: Engine) -> ImageResult<Workspace> {
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA no disponible")?)
         .join("KGenView")
@@ -43,6 +110,10 @@ fn prepare(engine: Engine) -> ImageResult<Workspace> {
     ));
     fs::create_dir(&dir)?;
     let work = Workspace(dir);
+    if engine.esgan() {
+        install(engine.model, &work.0)?;
+        return Ok(work);
+    }
     let package =
         crate::platform::updater::engine_package(&root.join("20220424.zip")).map_err(ImageError)?;
     let invalid = |e| ImageError(format!("Real-ESRGAN ZIP: {e}"));
@@ -98,7 +169,11 @@ pub(super) fn run(frame: &Frame, engine: Engine, cancel: &impl Fn() -> bool) -> 
         )
         .map_err(|e| ImageError(format!("Real-ESRGAN PNG: {e}")))?;
     }
-    let mut cmd = Command::new(work.0.join("realesrgan-ncnn-vulkan.exe"));
+    let mut cmd = Command::new(work.0.join(if engine.esgan() {
+        "kgen.exe"
+    } else {
+        "realesrgan-ncnn-vulkan.exe"
+    }));
     cmd.current_dir(&work.0).creation_flags(0x08000000).args([
         "-i",
         "input.png",
@@ -110,18 +185,23 @@ pub(super) fn run(frame: &Frame, engine: Engine, cancel: &impl Fn() -> bool) -> 
         &engine.scale.to_string(),
         "-t",
         &engine.tile.to_string(),
-        "-j",
-        "1:1:1",
     ]);
-    if engine.tta {
-        cmd.arg("-x");
+    if engine.esgan() {
+        cmd.args(["--fast", "--alpha", "bicubic"]);
+    } else {
+        cmd.args(["-j", "1:1:1"]);
+        if engine.tta {
+            cmd.arg("-x");
+        }
     }
     let mut child = cmd.spawn()?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             if !status.success() || !work.0.join("output.png").is_file() {
-                return Err("Real-ESRGAN: comprueba Vulkan y la memoria de la GPU.".into());
+                return Err(
+                    "No se pudo ampliar la imagen. Prueba un bloque menor o el motor local.".into(),
+                );
             }
             break;
         }
@@ -191,4 +271,34 @@ mod tests {
         assert_eq!(engine.dimensions((4000, 3000)), None);
         assert_eq!(engine.dimensions((u32::MAX, 1)), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Downloads the optional model and verifies local inference"]
+fn esgan_install_check() -> ImageResult<()> {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    let frame = Frame {
+        width: 64,
+        height: 64,
+        delay_ms: 50,
+        pixels: crate::resources::PixelBuffer::from_vec([40, 90, 160, 255].repeat(4096))?,
+    };
+    let output = run(
+        &frame,
+        Engine {
+            model: "KGen-Portrait_x4",
+            scale: 4,
+            tile: 64,
+            tta: false,
+        },
+        &|| false,
+    )?;
+    assert_eq!(
+        (output.width, output.height, output.delay_ms),
+        (256, 256, 50)
+    );
+    unsafe { CoUninitialize() };
+    Ok(())
 }

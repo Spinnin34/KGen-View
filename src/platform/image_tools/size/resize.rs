@@ -315,9 +315,16 @@ impl ResizePanel {
                 "Real-ESRGAN · Anime Video 4×",
                 d.text("Real-ESRGAN · Foto 4×", "Real-ESRGAN · Photo 4×"),
                 "Real-ESRGAN · Anime 4×",
+                d.text("KGen ESGAN · Retrato 4×", "KGen ESGAN · Portrait 4×"),
+                "KGen ESGAN · Anime Refined 4×",
+                "KGen ESGAN · Photo 4×",
+                "KGen ESGAN · Fusion 4×",
+                "KGen ESGAN · Paragon Nano 2×",
+                "KGen ESGAN · Anime Lite 4×",
+                "KGen ESGAN · Anime Detail 4×",
             ],
             0,
-            [20, 383, 276, 162],
+            [20, 383, 292, 300],
         );
         d.label(hwnd, 0, d.text("Bloque", "Tile"), [333, 387, 54, 18]);
         d.combo(
@@ -557,6 +564,13 @@ impl ResizePanel {
             n @ 1..=3 => ("realesr-animevideov3", n as u32 + 1),
             4 => ("realesrgan-x4plus", 4),
             5 => ("realesrgan-x4plus-anime", 4),
+            6 => ("KGen-Portrait_x4", 4),
+            7 => ("KGen-AnimeRefined_x4", 4),
+            8 => ("KGen-Photo_x4", 4),
+            9 => ("KGen-Fusion_x4", 4),
+            10 => ("Paragon-Nano_x2", 2),
+            11 => ("KGen-AnimeLite_x4", 4),
+            12 => ("KGen-AnimeDetail_x4", 4),
             _ => return None,
         };
         Some(crate::imaging::upscale::Engine {
@@ -611,7 +625,19 @@ impl ResizePanel {
     fn refresh(&self, hwnd: HWND, d: &Dialog) {
         let ai = self.engine(hwnd);
         enable(hwnd, TILE, ai.is_some());
-        enable(hwnd, TTA, ai.is_some());
+        enable(hwnd, TTA, ai.is_some_and(|e| !e.esgan()));
+        let status = ai
+            .filter(|e| e.esgan())
+            .map(|e| crate::imaging::upscale::install_status(e.model));
+        set_text(
+            control(hwnd, ACCEPT),
+            match status {
+                Some(0) => d.text("Instalar", "Install"),
+                Some(1) => d.text("Descargar", "Download"),
+                Some(3) => d.text("Actualizar", "Update"),
+                _ => d.text("Aceptar", "OK"),
+            },
+        );
         let is_mp = self.mode == Mode::Megapixels;
         let quality = !checked(hwnd, FAST);
         for id in [WIDTH, HEIGHT] {
@@ -653,6 +679,12 @@ impl ResizePanel {
                 )
             } else if dpi.is_none() {
                 d.text("Introduce un valor DPI válido.", "Enter a valid DPI value.")
+            } else if let Some(state) = status {
+                match state{
+                3=>d.text("Nueva versión disponible · Actualiza este perfil desde GitHub y amplía.","Update available · Update this profile from GitHub and upscale."),
+                2=>d.text("KGen ESGAN instalado · Procesamiento local sin conexión.","KGen ESGAN installed · Offline processing."),
+                1=>d.text("Instalar o actualizar solo los componentes pendientes desde GitHub y ampliar.","Download missing or updated components from GitHub and upscale."),
+                _=>d.text("Opcional · Instalar motor y modelo desde GitHub (42–44 MB) y ampliar.","Optional · Install engine and selected model from GitHub (42–44 MB) and upscale.")}
             } else if ai.is_some() {
                 d.text("Vulkan · Al aceptar se descarga el motor si falta (45 MB). Procesamiento local.","Vulkan · OK downloads the engine if missing (45 MB). Processing stays local.")
             } else {

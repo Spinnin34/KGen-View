@@ -90,9 +90,9 @@ impl AppState {
                 }
             );
             self.update_status(Some(if ai && spanish {
-                "Real-ESRGAN · Preparando el motor y ampliando la imagen…"
+                "IA · Preparando el motor y ampliando la imagen…"
             } else if ai {
-                "Real-ESRGAN · Preparing the engine and upscaling…"
+                "AI · Preparing the engine and upscaling…"
             } else if spanish {
                 "Aplicando cambios a la imagen…"
             } else {

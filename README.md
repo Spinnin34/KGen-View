@@ -287,3 +287,11 @@ Consulta el [código de conducta](CODE_OF_CONDUCT.md), la [guía para contribuir
 ## Licencia
 
 KGen View se distribuye bajo la licencia MIT. Consulta [LICENSE](LICENSE) para ver el texto completo.
+
+## Reescalado opcional con KGen ESGAN
+
+En Tamaño de imagen elige un motor en la lista inferior. Local funciona sin descargas. Los perfiles de [KGen ESGAN](https://github.com/Spinnin34/KGen-ESGAN) permiten ampliar retratos, fotografías y anime a 4× o usar Paragon Nano a 2×. Ajusta las dimensiones finales si necesitas otra escala. El límite intermedio es de 32 megapíxeles.
+
+Al pulsar Instalar se descargan desde GitHub el motor de Windows x64, DirectML y únicamente el modelo elegido. La primera descarga ronda los 42 MB. Las imágenes se procesan en el PC. Una vez instalado, el perfil puede usarse sin conexión. El modo TTA solo está disponible con el motor Vulkan.
+
+Las nuevas versiones del visor incorporan un catálogo de versiones y SHA-256 aprobados. Si hay una versión pendiente del perfil instalado se muestra Actualizar. No se descargan modelos al iniciar el visor. Se verifica la copia local antes de usarla y se vuelve a descargar si está dañada. Para desinstalar, cierra el visor y elimina la versión correspondiente en %LOCALAPPDATA%\KGenESGAN. Esa ubicación también se comparte con el instalador independiente.
