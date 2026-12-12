@@ -47,7 +47,7 @@ pub fn folder_file_names(
     preferred_window: usize,
     should_cancel: &impl Fn() -> bool,
 ) -> Option<Vec<OsString>> {
-    let folder = comparable_path(folder);
+    let folder = shell_path_units(folder);
     let mut best = None;
     for browser in folder_windows().ok()? {
         if should_cancel() {
@@ -101,17 +101,17 @@ fn folder_view(browser: &IWebBrowser2, folder: &[u16]) -> Option<(IFolderView, u
     let pidl = unsafe { persist.GetCurFolder().ok()? };
     let location = unsafe { SHGetNameFromIDList(pidl, SIGDN_FILESYSPATH) };
     unsafe { CoTaskMemFree(Some(pidl.cast())) };
-    let path = comparable_path(&take_shell_path(location.ok()?));
+    let path = shell_path_units(&take_shell_path(location.ok()?));
     if unsafe { CompareStringOrdinal(folder, &path, true) } != CSTR_EQUAL {
         return None;
     }
     Some((view, window, unsafe { shell_view.GetWindow().ok()? }))
 }
 
-fn comparable_path(path: &Path) -> Vec<u16> {
+pub(super) fn shell_path_units(path: &Path) -> Vec<u16> {
     let path: Vec<_> = path.as_os_str().encode_wide().collect();
     // Rust canonicalizes local and UNC paths with a verbatim prefix, which
-    // Explorer normally omits.
+    // Explorer and Media Foundation expect conventional Windows paths.
     unsafe {
         if let Some(unc) = path.strip_prefix(w!(r"\\?\UNC\").as_wide()) {
             [w!(r"\\").as_wide(), unc].concat()

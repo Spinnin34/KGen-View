@@ -1,6 +1,5 @@
 //! A separate, on-demand Media Foundation reader for timeline thumbnails.
 use std::{
-    os::windows::ffi::OsStrExt,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -60,7 +59,7 @@ impl Preview {
         let sequence = Arc::new(AtomicU64::new(0));
         let result = Arc::new(Mutex::new(None));
         let (requests, latest, output) = (pending.clone(), sequence.clone(), result.clone());
-        let worker_path = path.clone();
+        let worker_path = path;
         thread::Builder::new()
             .name("video-preview".into())
             .spawn(move || {
@@ -78,7 +77,7 @@ impl Preview {
                     let request = requests.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if let Some((id, position)) = request {
                         if reader.is_none() {
-                            reader = Reader::open(worker_path.clone())
+                            reader = Reader::open(&worker_path)
                                 .inspect_err(|error| eprintln!("Opening timeline preview: {error}"))
                                 .ok();
                         }
@@ -174,8 +173,8 @@ struct Reader {
 }
 
 impl Reader {
-    fn open(path: PathBuf) -> Result<Self> {
-        Self::with_scaling(&path, true).or_else(|_| Self::with_scaling(&path, false))
+    fn open(path: &std::path::Path) -> Result<Self> {
+        Self::with_scaling(path, true).or_else(|_| Self::with_scaling(path, false))
     }
 
     fn with_scaling(path: &std::path::Path, resize: bool) -> Result<Self> {
@@ -189,7 +188,8 @@ impl Reader {
                 MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING
             };
             attrs.SetUINT32(&processing, 1)?;
-            let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let mut path = super::explorer::shell_path_units(path);
+            path.push(0);
             let source = MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), &attrs)?;
             let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             source.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
@@ -334,7 +334,11 @@ mod tests {
         let path = std::env::var_os("KGEN_VIDEO_PREVIEW_TEST_PATH")
             .map(PathBuf::from)
             .expect("set KGEN_VIDEO_PREVIEW_TEST_PATH to a supported video");
-        let mut preview = Preview::new(path).expect("start video preview worker");
+        let mut preview = Preview::new(
+            path.canonicalize()
+                .expect("resolve the test video as the viewer does"),
+        )
+        .expect("start video preview worker");
         preview.request(10_000);
 
         let deadline = Instant::now() + Duration::from_secs(12);
