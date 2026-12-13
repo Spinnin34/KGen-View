@@ -108,7 +108,7 @@ fn folder_view(browser: &IWebBrowser2, folder: &[u16]) -> Option<(IFolderView, u
     Some((view, window, unsafe { shell_view.GetWindow().ok()? }))
 }
 
-pub(super) fn shell_path_units(path: &Path) -> Vec<u16> {
+pub(crate) fn shell_path_units(path: &Path) -> Vec<u16> {
     let path: Vec<_> = path.as_os_str().encode_wide().collect();
     // Rust canonicalizes local and UNC paths with a verbatim prefix, which
     // Explorer and Media Foundation expect conventional Windows paths.

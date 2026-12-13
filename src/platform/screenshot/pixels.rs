@@ -67,9 +67,9 @@ pub(super) fn benchmark_capture(backend: &str) -> Result<(), String> {
         bottom: top.saturating_add(height),
     };
     let started = Instant::now();
-    let mut bitmap = Dib::new(width, height)?;
-    let _ = unsafe { GdiFlush() };
-    if backend == "dxgi" {
+    let bitmap = if backend == "dxgi" {
+        let mut bitmap = Dib::new(width, height)?;
+        let _ = unsafe { GdiFlush() };
         dxgi::capture(desktop, bitmap.pixels_mut())?;
         if !bitmap
             .pixels_mut()
@@ -80,30 +80,10 @@ pub(super) fn benchmark_capture(backend: &str) -> Result<(), String> {
         {
             return Err("DXGI returned a completely black image.".into());
         }
+        bitmap
     } else {
-        unsafe {
-            let screen = GetDC(None);
-            if screen.is_invalid() {
-                return Err("The desktop DC is unavailable for capture.".into());
-            }
-            let result = BitBlt(
-                bitmap.dc,
-                0,
-                0,
-                width,
-                height,
-                Some(screen),
-                desktop.left,
-                desktop.top,
-                SRCCOPY | CAPTUREBLT,
-            );
-            let _ = ReleaseDC(None, screen);
-            result.map_err(|error| format!("The desktop could not be read: {error}"))?;
-            if !GdiFlush().as_bool() {
-                return Err("The desktop blit did not finish successfully.".into());
-            }
-        }
-    }
+        DesktopFrame::grab(desktop, false)?.screen
+    };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let memory = crate::diagnostics::process_memory_snapshot()?;
     println!(
@@ -164,50 +144,29 @@ pub(super) struct DesktopFrame {
 impl DesktopFrame {
     pub(super) fn grab(desktop: RECT, frozen: bool) -> Result<Self, String> {
         let (width, height) = dimensions(desktop);
-        let mut bitmap = Dib::new(width, height)?;
-        // Flush GDI before accessing the shared DIB bits directly.
-        let _ = unsafe { GdiFlush() };
-        let dxgi_result = dxgi::capture(desktop, bitmap.pixels_mut()).and_then(|()| {
-            if bitmap
-                .pixels_mut()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| pixel[..3] != [0, 0, 0])
-            {
-                Ok(())
-            } else {
-                Err("DXGI devolvió una imagen completamente negra.".to_owned())
+        let bitmap = Dib::new(width, height)?;
+        // Desktop duplication may already contain the hardware cursor. Read the
+        // screen DC without composing a pointer, for both live and frozen grabs.
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return Err("No se pudo acceder al escritorio.".into());
             }
-        });
-        if let Err(dxgi_error) = dxgi_result {
-            if crate::diagnostics::enabled() {
-                eprintln!(
-                    "KGen View capture: DXGI unavailable, falling back to BitBlt ({dxgi_error})"
-                );
-            }
-            unsafe {
-                let screen = GetDC(None);
-                if screen.is_invalid() {
-                    return Err(
-                        "No se pudo acceder al escritorio para capturar la selección.".into(),
-                    );
-                }
-                let result = BitBlt(
-                    bitmap.dc,
-                    0,
-                    0,
-                    width,
-                    height,
-                    Some(screen),
-                    desktop.left,
-                    desktop.top,
-                    SRCCOPY | CAPTUREBLT,
-                );
-                let _ = ReleaseDC(None, screen);
-                result.map_err(|error| {
-                    format!("No se pudo leer la imagen de la pantalla: {error}; DXGI: {dxgi_error}")
-                })?;
+            let result = BitBlt(
+                bitmap.dc,
+                0,
+                0,
+                width,
+                height,
+                Some(screen),
+                desktop.left,
+                desktop.top,
+                SRCCOPY | CAPTUREBLT,
+            );
+            let _ = ReleaseDC(None, screen);
+            result.map_err(|error| format!("No se pudo leer la pantalla: {error}"))?;
+            if !GdiFlush().as_bool() {
+                return Err("No se pudo completar la captura.".into());
             }
         }
         let shade = if frozen {

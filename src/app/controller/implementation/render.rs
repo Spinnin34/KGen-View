@@ -431,6 +431,17 @@ impl AppState {
     }
 }
 
+fn overlay_size(width: f32, height: f32) -> f32 {
+    width.min(height).max(0.) * 0.62
+}
+
+#[test]
+fn resize_indicator_tracks_the_shorter_side() {
+    assert_eq!(overlay_size(800., 500.), 310.);
+    assert_eq!(overlay_size(1000., 1600.), 620.);
+    assert_eq!(overlay_size(-1., 50.), 0.);
+}
+
 fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade: f32) {
     let props = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -486,9 +497,7 @@ fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade
     let (end, current) = &animation.frames[index];
     let next = &animation.frames[(index + 1) % animation.frames.len()].1;
     let mix = ((now - start) / (end - start)).clamp(0., 1.);
-    let size = (area.right - area.left)
-        .min(area.bottom - area.top)
-        .clamp(0., 92.);
+    let size = overlay_size(area.right - area.left, area.bottom - area.top);
     let x = (area.left + area.right - size) * 0.5;
     let y = (area.top + area.bottom - size) * 0.5;
     let rect = D2D_RECT_F {
@@ -502,22 +511,25 @@ fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade
     for ((dst, &a), &b) in pixels.iter_mut().zip(current).zip(next) {
         *dst = ((u16::from(a) * (256 - weight) + u16::from(b) * weight) >> 8) as u8;
     }
-    draw(&pixels, 128, 128, &rect, fade);
+    draw(&pixels, animation.width, animation.height, &rect, fade);
 }
 
 static GIF: std::sync::OnceLock<Option<LoadingGif>> = std::sync::OnceLock::new();
 struct LoadingGif {
+    width: u32,
+    height: u32,
     frames: Vec<(f32, Vec<u8>)>,
     duration: f32,
 }
 fn loading_gif() -> Option<&'static LoadingGif> {
-    use image::AnimationDecoder;
+    use image::{AnimationDecoder, ImageDecoder};
 
     GIF.get_or_init(|| {
         let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(include_bytes!(
             "../../../../resources/resize.gif"
         )))
         .ok()?;
+        let (width, height) = decoder.dimensions();
         let mut frames = Vec::new();
         let mut duration = 0.;
         for frame in decoder.into_frames() {
@@ -530,13 +542,14 @@ fn loading_gif() -> Option<&'static LoadingGif> {
                 let mul = |v: u8| ((v as u16 * a as u16) / 255) as u8;
                 p.0 = [mul(b), mul(g), mul(r), a];
             }
-            frames.push((
-                duration,
-                image::imageops::resize(&pixels, 128, 128, image::imageops::FilterType::Triangle)
-                    .into_raw(),
-            ));
+            frames.push((duration, pixels.into_raw()));
         }
-        (!frames.is_empty()).then_some(LoadingGif { frames, duration })
+        (!frames.is_empty()).then_some(LoadingGif {
+            width,
+            height,
+            frames,
+            duration,
+        })
     })
     .as_ref()
 }

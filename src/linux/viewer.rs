@@ -29,6 +29,9 @@ type OpenedResult = Result<
 >;
 
 enum WorkerEvent {
+    Captured(Result<Option<PathBuf>, String>),
+    Trashed(Result<Option<PathBuf>, String>),
+    VideoError(String),
     Opened {
         generation: u64,
         result: Box<OpenedResult>,
@@ -40,11 +43,32 @@ enum WorkerEvent {
     },
 }
 
+fn video_command(path: &Path) -> Command {
+    let mut player = Command::new("mpv");
+    player.args(["--no-config", "--input-terminal=no", "--msg-level=all=warn"]);
+    if std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
+    {
+        player.arg("--vo=x11");
+    }
+    player.arg("--").arg(path);
+    player
+}
+
 pub(super) fn run() -> eframe::Result {
     let startup_path = std::env::args_os()
         .skip(1)
         .find(|argument| !argument.to_string_lossy().starts_with("--"))
         .map(PathBuf::from);
+    if let Some(path) = startup_path
+        .as_deref()
+        .filter(|path| crate::catalog::is_video(path))
+    {
+        use std::os::unix::process::CommandExt;
+        // Opening a video from the file manager needs just one window.
+        let error = video_command(path).exec();
+        eprintln!("No se pudo iniciar mpv: {error}");
+    }
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("kgen-view")
@@ -64,6 +88,7 @@ pub(super) fn run() -> eframe::Result {
 }
 
 enum Transition {
+    Trash,
     Open(PathBuf),
     Member(ArchiveCatalog, usize),
     Close,
@@ -190,6 +215,7 @@ impl LinuxViewer {
             Transition::Member(archive, index) => {
                 self.start_open_archive_member(archive, index, ctx)
             }
+            Transition::Trash => self.trash(ctx),
             Transition::Close => {
                 self.document = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -199,10 +225,20 @@ impl LinuxViewer {
 
     fn start_open(&mut self, path: PathBuf, ctx: &egui::Context) {
         if crate::catalog::is_video(&path) {
-            self.status = match Command::new("xdg-open").arg(&path).spawn() {
-                Ok(_) => "Vídeo abierto en el reproductor del sistema.".to_owned(),
-                Err(error) => format!("No se pudo abrir el reproductor del sistema: {error}"),
-            };
+            let sender = self.sender.clone();
+            let repaint = ctx.clone();
+            if let Err(error) = thread::Builder::new().name("video".into()).spawn(move || {
+                let result = video_command(&path).status();
+                let message = match result {
+                    Ok(status) if status.success() => return,
+                    Ok(status) => format!("No se pudo reproducir el vídeo ({status})."),
+                    Err(error) => format!("No se pudo iniciar mpv: {error}"),
+                };
+                let _ = sender.send(WorkerEvent::VideoError(message));
+                repaint.request_repaint();
+            }) {
+                self.status = format!("No se pudo iniciar el vídeo: {error}");
+            }
             return;
         }
         if ArchiveCatalog::is_archive_path(&path) {
@@ -244,6 +280,101 @@ impl LinuxViewer {
             self.loading = false;
             self.status = format!("No se pudo iniciar la carga: {error}");
         }
+    }
+
+    fn desktop_job(
+        &mut self,
+        ctx: &egui::Context,
+        job: impl FnOnce() -> WorkerEvent + Send + 'static,
+    ) {
+        let sender = self.sender.clone();
+        let repaint = ctx.clone();
+        self.loading = true;
+        match thread::Builder::new()
+            .name("kgen-desktop".into())
+            .spawn(move || {
+                let _ = sender.send(job());
+                repaint.request_repaint();
+            }) {
+            Ok(_) => ctx.request_repaint(),
+            Err(error) => {
+                self.loading = false;
+                self.status = format!("No se pudo iniciar la operación: {error}");
+            }
+        }
+    }
+
+    fn capture(&mut self, ctx: &egui::Context) {
+        self.slideshow = false;
+        self.desktop_job(ctx, || {
+            WorkerEvent::Captured(
+                Command::new("/usr/lib/kgen-view/capture")
+                    .output()
+                    .map_err(|e| e.to_string())
+                    .and_then(|output| {
+                        if output.status.code() == Some(2) {
+                            return Ok(None);
+                        }
+                        if !output.status.success() {
+                            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+                        }
+                        let path =
+                            PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end());
+                        if !path.is_file() {
+                            return Err("No se recibió la captura.".into());
+                        }
+                        Ok(Some(path))
+                    }),
+            )
+        });
+    }
+
+    fn confirm_trash(&mut self, ctx: &egui::Context) {
+        if !self.loading
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.member_name.is_none())
+        {
+            self.slideshow = false;
+            self.pending = Some(Transition::Trash);
+            ctx.request_repaint();
+        }
+    }
+
+    fn trash(&mut self, ctx: &egui::Context) {
+        let Some(doc) = self
+            .document
+            .as_ref()
+            .filter(|doc| doc.member_name.is_none())
+        else {
+            return;
+        };
+        let path = doc.path.clone();
+        let (size, modified) = (doc.file_size, doc.modified);
+        let next = self.catalog.adjacent_wrapped(1);
+        self.desktop_job(ctx, move || {
+            let recycle = || {
+                let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+                if !metadata.is_file()
+                    || metadata.len() != size
+                    || metadata.modified().ok() != modified
+                {
+                    return Err("El archivo ha cambiado. Ábrelo de nuevo.".into());
+                }
+                let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+                let result = Command::new("gio")
+                    .arg("trash")
+                    .arg(absolute)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !result.status.success() {
+                    return Err(String::from_utf8_lossy(&result.stderr).trim().to_owned());
+                }
+                Ok(next)
+            };
+            WorkerEvent::Trashed(recycle())
+        });
     }
 
     fn start_open_pdf(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -466,6 +597,39 @@ impl LinuxViewer {
     fn poll_workers(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.receiver.try_recv() {
             match event {
+                WorkerEvent::VideoError(message) => self.status = message,
+                WorkerEvent::Captured(result) => {
+                    self.loading = false;
+                    match result {
+                        Ok(Some(path)) => self.request(Transition::Open(path), ctx),
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.status = format!("No se pudo realizar la captura: {error}")
+                        }
+                    }
+                }
+                WorkerEvent::Trashed(result) => {
+                    self.loading = false;
+                    match result {
+                        Ok(next) => {
+                            self.document = None;
+                            self.status = "Imagen enviada a la Papelera.".into();
+                            self.show_resize = false;
+                            self.show_canvas = false;
+                            self.crop_mode = false;
+                            self.crop_drag = None;
+                            self.texture = None;
+                            self.catalog = FolderCatalog::default();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Title("KGen View".into()));
+                            if let Some(path) = next {
+                                self.start_open(path, ctx);
+                            }
+                        }
+                        Err(error) => {
+                            self.status = format!("No se pudo enviar a la Papelera: {error}")
+                        }
+                    }
+                }
                 WorkerEvent::Opened { generation, result } if generation == self.generation => {
                     self.loading = false;
                     match *result {
@@ -594,6 +758,10 @@ impl LinuxViewer {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if ctx.input(|input| input.key_released(egui::Key::Delete) && input.modifiers.is_none()) {
+            self.confirm_trash(ctx);
             return;
         }
         let shortcuts = ctx.input(|input| {
@@ -1014,6 +1182,20 @@ impl LinuxViewer {
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
+            if ui.button("Captura").clicked() {
+                self.capture(ctx);
+            }
+            if ui
+                .add_enabled(
+                    self.document
+                        .as_ref()
+                        .is_some_and(|doc| doc.member_name.is_none()),
+                    egui::Button::new("Papelera"),
+                )
+                .clicked()
+            {
+                self.confirm_trash(ctx);
+            }
             if ui.button("Abrir").clicked() {
                 self.pick_and_open(ctx);
             }
@@ -1521,13 +1703,29 @@ impl eframe::App for LinuxViewer {
         }
         if self.pending.is_some() {
             egui::Modal::new(egui::Id::unique("leave")).show(&ctx, |ui| {
-                ui.heading("Hay cambios sin guardar");
-                ui.label("Si continúas se perderán las ediciones de esta imagen.");
+                let trash = matches!(self.pending, Some(Transition::Trash));
+                if trash {
+                    ui.heading("¿Enviar esta imagen a la Papelera?");
+                    if let Some(doc) = &self.document {
+                        ui.label(display_source(doc));
+                    }
+                } else {
+                    ui.heading("Hay cambios sin guardar");
+                }
+                if self.document.as_ref().is_some_and(|doc| doc.changed) {
+                    ui.label("Si continúas se perderán las ediciones de esta imagen.");
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Volver a la imagen").clicked() {
                         self.pending = None;
                     }
-                    if ui.button("Descartar y continuar").clicked()
+                    if ui
+                        .button(if trash {
+                            "Enviar a la Papelera"
+                        } else {
+                            "Descartar y continuar"
+                        })
+                        .clicked()
                         && let Some(action) = self.pending.take()
                     {
                         self.proceed(action, &ctx);
@@ -1615,6 +1813,21 @@ fn display_source(document: &Document) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trash_requires_confirmation_and_excludes_archive_members() -> Result<(), String> {
+        let ctx = egui::Context::default();
+        let mut viewer = LinuxViewer::new(None);
+        viewer.document = Some(Document::load(Path::new("resources/kgen-view-logo.png"))?);
+        viewer.slideshow = true;
+        viewer.confirm_trash(&ctx);
+        assert!(matches!(viewer.pending.take(), Some(Transition::Trash)));
+        assert!(!viewer.slideshow);
+        viewer.document.as_mut().unwrap().member_name = Some("image.png".into());
+        viewer.confirm_trash(&ctx);
+        assert!(viewer.pending.is_none());
+        Ok(())
+    }
 
     #[test]
     fn navigating_or_closing_requires_a_decision_after_editing() -> Result<(), String> {

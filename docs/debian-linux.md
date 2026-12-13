@@ -20,10 +20,15 @@ kgen-view /ruta/a/imagen.png
 
 El paquete incluye PDFium y sus avisos de licencia. APT instala las bibliotecas
 de escritorio necesarias. Para reproducir vídeo, KGen View abre el reproductor
-predeterminado del sistema; puedes instalar `mpv` o `vlc` si Debian aún no tiene
-uno configurado.
+mpv en una ventana aparte. APT lo instala junto con el visor.
 
 ## Funciones disponibles
+
+- Captura permite seleccionar una región sin puntero en X11 y guarda el PNG en
+  Imágenes/KGen. En Wayland usa el portal de captura del escritorio, que
+  controla la selección, el puntero y la ubicación del archivo.
+- Papelera o Supr pide confirmación antes de mover una imagen local a la
+  papelera del escritorio. No elimina miembros de ZIP o CBZ.
 
 - Abre imágenes raster, SVG, AVIF, DDS y JPEG XL, entre otros formatos.
 - Recorre imágenes de una carpeta o miembros de archivos ZIP y CBZ. Los GIF se
@@ -45,8 +50,8 @@ Atajos principales: `Ctrl+O` abre, `Ctrl+Mayús+S` guarda como, `Ctrl+Z` deshace
 ## Diferencias con Windows
 
 Este port todavía no ofrece todas las funciones de Windows. La reproducción de
-vídeo se delega al reproductor del sistema y aún faltan el reproductor integrado,
-captura y anotación de pantalla, servidor MCP, actualización automática,
+vídeo se delega a mpv y aún faltan el reproductor integrado,
+anotación de pantalla, servidor MCP, actualización automática,
 ampliación ESRGAN y varias herramientas avanzadas de PDF y preferencias.
 
 Las actualizaciones Linux se instalan descargando el `.deb` más reciente y

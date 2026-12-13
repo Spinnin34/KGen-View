@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub(super) fn delete_current(&mut self) {
-        if self.file_busy {
+        if self.file_busy || self.loading_path.is_some() || self.remote_catalog.is_some() {
             return;
         }
         let Some(document) = &self.document else {
@@ -16,15 +16,25 @@ impl AppState {
             });
             return;
         }
-        if self.settings.confirm_delete {
-            let text = wide(tr(self.lang(), Text::ConfirmDelete));
+        let Some(source) = document.source.clone() else {
+            return;
+        };
+        let path = document.path.clone();
+        if self.settings.confirm_delete || document.dirty || document.metadata_dirty {
+            let text = wide(&format!(
+                "{}\n\n{}",
+                tr(self.lang(), Text::ConfirmDelete),
+                path.display()
+            ));
             let caption = wide(tr(self.lang(), Text::AppTitle));
             if unsafe {
                 MessageBoxW(
                     Some(self.hwnd),
                     PCWSTR(text.as_ptr()),
                     PCWSTR(caption.as_ptr()),
-                    MB_YESNO | MB_ICONQUESTION,
+                    MB_YESNO
+                        | MB_ICONQUESTION
+                        | windows::Win32::UI::WindowsAndMessaging::MB_DEFBUTTON2,
                 )
             }
             .0 != 6
@@ -32,8 +42,8 @@ impl AppState {
                 return;
             }
         }
-        let path = document.path.clone();
-        self.file_busy = self.file_service.submit(FileTask::Delete(path));
+        self.cancel_wheel_navigation();
+        self.file_busy = self.file_service.submit(FileTask::Delete(path, source));
         if self.file_busy {
             self.update_status(Some(if self.lang() == Language::Spanish {
                 "Enviando a la Papelera…"
@@ -241,6 +251,11 @@ impl AppState {
             }
             FileResult::Deleted { path, result } => match result {
                 Ok(true) => {
+                    if self.current_path() != Some(path.as_path()) || self.loading_path.is_some() {
+                        self.update_status(None);
+                        return;
+                    }
+                    self.catalog.update_index(&path);
                     let index = self.catalog.index.unwrap_or(0);
                     self.catalog.remove(&path);
                     self.document = None;
@@ -253,6 +268,7 @@ impl AppState {
                     self.final_preview_generation = None;
                     self.loading_path = None;
                     self.active_path = None;
+                    updater::register_restart(None, None);
                     self.failed_paths.remove(&path);
                     self.cache.clear();
                     self.cache_bytes = 0;

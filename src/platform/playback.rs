@@ -731,9 +731,9 @@ impl Player {
             let phase = match (api.libvlc_media_player_get_state)(player) {
                 3 => Phase::Playing,
                 4 => Phase::Paused,
-                5 | 6 if self.had_output || self.end_ms > 0 => Phase::Ended,
+                5 | 6 if self.had_output => Phase::Ended,
                 // Some demuxers report end-of-file after finding no playable stream.
-                6 | 7 => Phase::Failed,
+                5..=7 => Phase::Failed,
                 _ => Phase::Opening,
             };
             if phase == Phase::Failed {

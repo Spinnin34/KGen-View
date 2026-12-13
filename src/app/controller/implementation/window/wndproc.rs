@@ -242,6 +242,9 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_KEYDOWN => {
+            if wparam.0 == VK_DELETE.0 as usize && lparam.0 & (1 << 30) != 0 {
+                return LRESULT(0);
+            }
             if wparam.0 == VK_F10.0 as usize {
                 if lparam.0 & (1 << 30) == 0 {
                     post_menu(hwnd, KEYBOARD_MENU);

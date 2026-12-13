@@ -24,6 +24,7 @@ pdfium_runtime="$temporary_root/pdfium-runtime"
 bash "$project_root/scripts/prepare-pdf-runtime.sh" "$pdfium_runtime"
 
 install -Dm755 "$binary" "$package_root/usr/bin/kgen-view"
+install -Dm755 "$project_root/scripts/linux-capture.py" "$package_root/usr/lib/kgen-view/capture"
 install -Dm755 "$pdfium_runtime/libpdfium.so" \
     "$package_root/usr/lib/kgen-view/libpdfium.so"
 install -Dm644 "$project_root/resources/linux/kgen-view.desktop" \
@@ -51,14 +52,13 @@ Architecture: amd64
 Installed-Size: $installed_size
 Maintainer: Spinnin34 <123275059+Spinnin34@users.noreply.github.com>
 Homepage: https://github.com/Spinnin34/KGen-View
-Depends: libc6 (>= 2.35), libdbus-1-3, libegl1, libegl-mesa0, libfontconfig1, libfreetype6, libgcc-s1, libgl1, libgl1-mesa-dri, libglx-mesa0, libstdc++6, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon-x11-0, libxkbcommon0, shared-mime-info, xdg-utils
-Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-kde | zenity
-Suggests: mpv | vlc
+Depends: libc6 (>= 2.35), libdbus-1-3, libegl1, libegl-mesa0, libfontconfig1, libfreetype6, libgcc-s1, libgl1, libgl1-mesa-dri, libglx-mesa0, libstdc++6, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon-x11-0, libxkbcommon0, shared-mime-info, xdg-utils, libglib2.0-bin, mpv, scrot, python3-gi, xdg-desktop-portal
+Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-kde
 Description: Native image and PDF viewer
  KGen View opens common raster formats, SVG, JPEG XL, AVIF and DDS images.
  It also reads PDF documents with page navigation, text search and zoom.
  Image editing includes folder navigation, zoom, crop, rotation and image export.
- Video playback is delegated to the configured system media player.
+ Video playback uses mpv.
 EOF
 
 mkdir -p "$dist_dir"

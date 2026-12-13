@@ -106,7 +106,7 @@ impl ImageSource {
             modified: metadata.modified().ok(),
         })
     }
-    fn verify(&self) -> ImageResult<()> {
+    pub(crate) fn verify(&self) -> ImageResult<()> {
         let metadata = fs::metadata(&self.path)?;
         if metadata.len() != self.bytes || metadata.modified().ok() != self.modified {
             return Err(ImageError("El archivo cambió. Recárgalo antes de continuar. / The file changed. Reload it before continuing.".into()));

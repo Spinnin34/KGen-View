@@ -39,7 +39,7 @@ pub(super) enum FileTask {
         document: ImageDocument,
         operation: EditOperation,
     },
-    Delete(PathBuf),
+    Delete(PathBuf, crate::imaging::ImageSource),
     Rename {
         id: DocumentId,
         from: PathBuf,
@@ -86,6 +86,48 @@ pub(super) struct FileService {
     results: Arc<Mailbox<FileResult>>,
     worker: Option<JoinHandle<()>>,
     busy: AtomicBool,
+}
+
+fn recycle_image(path: &std::path::Path, owner: HWND) -> Result<bool, String> {
+    use windows::Win32::{
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        UI::Shell::{
+            FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD,
+            FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem,
+            SHCreateItemFromParsingName,
+        },
+    };
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    if !absolute.is_file() {
+        return Err("La imagen ya no está disponible.".into());
+    }
+    let mut wide = crate::platform::explorer::shell_path_units(&absolute);
+    wide.push(0);
+    // The file worker owns this STA. Keep the shell item alive until completion.
+    let perform = || -> windows::core::Result<bool> {
+        unsafe {
+            let item: IShellItem =
+                SHCreateItemFromParsingName(windows::core::PCWSTR(wide.as_ptr()), None)?;
+            let operation: IFileOperation =
+                CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+            operation.SetOwnerWindow(owner)?;
+            operation.SetOperationFlags(
+                FOFX_RECYCLEONDELETE
+                    | FOFX_ADDUNDORECORD
+                    | FOF_WANTNUKEWARNING
+                    | FOF_NOCONFIRMATION
+                    | FOF_SILENT,
+            )?;
+            operation.DeleteItem(&item, None)?;
+            operation.PerformOperations()?;
+            Ok(!operation.GetAnyOperationsAborted()?.as_bool())
+        }
+    };
+    let done = perform().map_err(|e| format!("Papelera / Recycle Bin: {e}"))?;
+    if done && absolute.try_exists().map_err(|e| e.to_string())? {
+        return Err("La imagen sigue en su ubicación original.".into());
+    }
+    Ok(done)
 }
 
 impl FileService {
@@ -244,26 +286,14 @@ impl FileService {
                                     result,
                                 }
                             }
-                            FileTask::Delete(path) => {
-                                let mut from = crate::imaging::wide_path(&path);
-                                from.push(0);
-                                use windows::Win32::UI::Shell::{
-                                    FO_DELETE, FOF_ALLOWUNDO, FOF_NOERRORUI, SHFILEOPSTRUCTW,
-                                    SHFileOperationW,
-                                };
-                                let mut operation = SHFILEOPSTRUCTW {
-                                    wFunc: FO_DELETE,
-                                    pFrom: windows::core::PCWSTR(from.as_ptr()),
-                                    fFlags: (FOF_ALLOWUNDO.0 | FOF_NOERRORUI.0) as u16,
-                                    ..Default::default()
-                                };
-                                let code = unsafe { SHFileOperationW(&mut operation) };
-                                let result = if operation.fAnyOperationsAborted.as_bool() {
-                                    Ok(false)
-                                } else if code == 0 {
-                                    Ok(true)
+                            FileTask::Delete(path, source) => {
+                                let result = if initialized {
+                                    source
+                                        .verify()
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|()| recycle_image(&path, HWND(hwnd as *mut _)))
                                 } else {
-                                    Err(std::io::Error::from_raw_os_error(code).to_string())
+                                    Err("No se pudo iniciar la Papelera.".into())
                                 };
                                 FileResult::Deleted { path, result }
                             }
@@ -375,6 +405,23 @@ fn generate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "Moves a temporary test PNG to the Windows Recycle Bin"]
+    fn recycle_local_png() {
+        let path = std::env::temp_dir().join(format!(
+            "KGen prueba ñ {}.png",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        image::RgbImage::new(4, 4).save(&path).unwrap();
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .unwrap();
+        let result = recycle_image(&path.canonicalize().unwrap(), HWND::default());
+        unsafe { CoUninitialize() };
+        assert!(result.unwrap());
+        assert!(!path.try_exists().unwrap());
+    }
+
     #[test]
     #[ignore = "Uses optional DirectML weights"]
     fn generated_copies_are_unique() {
