@@ -31,6 +31,9 @@ pub(crate) enum Edit {
     RotateLeft,
     FlipHorizontal,
     FlipVertical,
+    Resize {
+        size: (u32, u32),
+    },
     Crop {
         bounds: (u32, u32, u32, u32),
         source_size: (u32, u32),
@@ -166,12 +169,18 @@ impl Document {
             .iter()
             .fold(self.size, |(width, height), edit| match *edit {
                 Edit::RotateRight | Edit::RotateLeft => (height, width),
+                Edit::Resize { size } => size,
                 Edit::Crop { bounds, .. } => (bounds.2 - bounds.0, bounds.3 - bounds.1),
                 Edit::FlipHorizontal | Edit::FlipVertical => (width, height),
             })
     }
 
     pub fn apply(&mut self, edit: Edit) {
+        if let Edit::Resize { size } = edit
+            && validate_dimensions(size).is_err()
+        {
+            return;
+        }
         self.undo.push(self.edits.clone());
         self.edits.push(edit);
         self.redo.clear();
@@ -214,6 +223,7 @@ impl Edit {
     fn output_size(self, source: (u32, u32)) -> (u32, u32) {
         match self {
             Self::RotateRight | Self::RotateLeft => (source.1, source.0),
+            Self::Resize { size } => size,
             Self::Crop { bounds, .. } => (bounds.2 - bounds.0, bounds.3 - bounds.1),
             Self::FlipHorizontal | Self::FlipVertical => source,
         }
@@ -535,6 +545,15 @@ fn apply_edit_to_preview(image: RgbaImage, logical_size: (u32, u32), edit: Edit)
         Edit::RotateLeft => image::imageops::rotate270(&image),
         Edit::FlipHorizontal => image::imageops::flip_horizontal(&image),
         Edit::FlipVertical => image::imageops::flip_vertical(&image),
+        Edit::Resize { size } => {
+            let preview_size = preview_size(logical_size, size, image.dimensions());
+            image::imageops::resize(
+                &image,
+                preview_size.0,
+                preview_size.1,
+                image::imageops::FilterType::Lanczos3,
+            )
+        }
         Edit::Crop { bounds, .. } => {
             let (left, top, right, bottom) = scale_bounds(bounds, logical_size, image.dimensions());
             image::imageops::crop_imm(&image, left, top, right - left, bottom - top).to_image()
@@ -570,6 +589,9 @@ fn apply_edits_bounded(
     let mut logical_size = image.dimensions();
     for edit in edits {
         let output_size = edit.output_size(logical_size);
+        if matches!(edit, Edit::Resize { .. }) {
+            validate_dimensions(output_size)?;
+        }
         let next_memory = crate::resources::cpu_budget()
             .reserve(pixel_bytes(output_size)?)
             .map_err(str::to_owned)?;
@@ -578,6 +600,12 @@ fn apply_edits_bounded(
             Edit::RotateLeft => image::imageops::rotate270(&image),
             Edit::FlipHorizontal => image::imageops::flip_horizontal(&image),
             Edit::FlipVertical => image::imageops::flip_vertical(&image),
+            Edit::Resize { size } => image::imageops::resize(
+                &image,
+                size.0,
+                size.1,
+                image::imageops::FilterType::Lanczos3,
+            ),
             Edit::Crop {
                 bounds,
                 source_size,
@@ -602,6 +630,28 @@ fn apply_edits_bounded(
         logical_size = output_size;
     }
     Ok((image, image_memory))
+}
+
+fn preview_size(
+    source_size: (u32, u32),
+    output_size: (u32, u32),
+    source_preview_size: (u32, u32),
+) -> (u32, u32) {
+    let width =
+        f64::from(source_preview_size.0) * f64::from(output_size.0) / f64::from(source_size.0);
+    let height =
+        f64::from(source_preview_size.1) * f64::from(output_size.1) / f64::from(source_size.1);
+    let scale = (MAX_PREVIEW_DIMENSION as f64 / width)
+        .min(MAX_PREVIEW_DIMENSION as f64 / height)
+        .min(1.0);
+    (
+        (width * scale)
+            .round()
+            .clamp(1.0, f64::from(MAX_PREVIEW_DIMENSION)) as u32,
+        (height * scale)
+            .round()
+            .clamp(1.0, f64::from(MAX_PREVIEW_DIMENSION)) as u32,
+    )
 }
 
 fn format_for_path(path: &Path) -> Result<ImageFormat, String> {
@@ -802,6 +852,41 @@ mod tests {
         assert_eq!(document.view_size(), (4, 8));
         assert!(document.redo());
         assert_eq!(document.view_size(), (3, 5));
+
+        drop(document);
+        fs::remove_dir_all(directory).expect("remove temporary image directory");
+    }
+
+    #[test]
+    fn resize_is_undoable_and_saved_at_the_requested_resolution() {
+        let directory = test_directory();
+        fs::create_dir(&directory).expect("create temporary image directory");
+        let source = directory.join("source.png");
+        let destination = directory.join("resized.png");
+        RgbaImage::from_pixel(3, 2, image::Rgba([32, 96, 160, 255]))
+            .save(&source)
+            .expect("write source image");
+
+        let mut document = Document::load(&source).expect("load source image");
+        document.apply(Edit::Resize { size: (6, 4) });
+        assert_eq!(document.view_size(), (6, 4));
+        assert_eq!(document.preview.dimensions(), (6, 4));
+        assert!(document.undo());
+        assert_eq!(document.view_size(), (3, 2));
+        assert!(document.redo());
+
+        save(
+            &document.path,
+            document.file_size,
+            document.modified,
+            &document.edits,
+            &destination,
+        )
+        .expect("save resized image");
+        assert_eq!(
+            image::image_dimensions(&destination).expect("read saved image"),
+            (6, 4)
+        );
 
         drop(document);
         fs::remove_dir_all(directory).expect("remove temporary image directory");

@@ -80,6 +80,10 @@ struct LinuxViewer {
     crop_mode: bool,
     crop_drag: Option<(Pos2, Pos2)>,
     show_information: bool,
+    show_resize: bool,
+    resize_width: String,
+    resize_height: String,
+    resize_lock_aspect: bool,
     dark_theme: bool,
     fullscreen: bool,
     slideshow: bool,
@@ -121,6 +125,10 @@ impl LinuxViewer {
             crop_mode: false,
             crop_drag: None,
             show_information: false,
+            show_resize: false,
+            resize_width: String::new(),
+            resize_height: String::new(),
+            resize_lock_aspect: true,
             dark_theme: true,
             fullscreen: false,
             slideshow: false,
@@ -679,6 +687,104 @@ impl LinuxViewer {
         }
     }
 
+    fn open_resize_dialog(&mut self) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let (width, height) = document.view_size();
+        self.resize_width = width.to_string();
+        self.resize_height = height.to_string();
+        self.resize_lock_aspect = true;
+        self.show_resize = true;
+    }
+
+    fn show_resize_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_resize {
+            return;
+        }
+        let Some(document) = &self.document else {
+            self.show_resize = false;
+            return;
+        };
+        let current_size = document.view_size();
+        let mut open = self.show_resize;
+        let mut close = false;
+        let mut apply_size = None;
+        egui::Window::new("Cambiar tamaño")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let width_changed = ui
+                    .horizontal(|ui| {
+                        ui.label("Ancho:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.resize_width).desired_width(100.0),
+                        )
+                        .changed()
+                    })
+                    .inner;
+                let height_changed = ui
+                    .horizontal(|ui| {
+                        ui.label("Alto:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.resize_height)
+                                .desired_width(100.0),
+                        )
+                        .changed()
+                    })
+                    .inner;
+                ui.checkbox(&mut self.resize_lock_aspect, "Mantener proporciones");
+
+                if self.resize_lock_aspect && width_changed {
+                    if let Ok(width) = self.resize_width.parse::<u32>() {
+                        let height = (f64::from(width) * f64::from(current_size.1)
+                            / f64::from(current_size.0))
+                        .round()
+                        .clamp(1.0, 100_000.0) as u32;
+                        self.resize_height = height.to_string();
+                    }
+                } else if self.resize_lock_aspect && height_changed {
+                    if let Ok(height) = self.resize_height.parse::<u32>() {
+                        let width = (f64::from(height) * f64::from(current_size.0)
+                            / f64::from(current_size.1))
+                        .round()
+                        .clamp(1.0, 100_000.0) as u32;
+                        self.resize_width = width.to_string();
+                    }
+                }
+
+                ui.label("Los valores válidos están entre 1 y 100 000 píxeles.");
+                ui.horizontal(|ui| {
+                    if ui.button("Aplicar").clicked() {
+                        match (
+                            self.resize_width.parse::<u32>(),
+                            self.resize_height.parse::<u32>(),
+                        ) {
+                            (Ok(width), Ok(height))
+                                if (1..=100_000).contains(&width)
+                                    && (1..=100_000).contains(&height) =>
+                            {
+                                apply_size = Some((width, height));
+                                close = true;
+                            }
+                            _ => {
+                                self.status =
+                                    "Introduce un ancho y un alto entre 1 y 100 000.".into();
+                            }
+                        }
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        self.show_resize = open && !close;
+        if let Some(size) = apply_size {
+            self.apply_edit(Edit::Resize { size });
+        }
+    }
+
     fn refresh_texture(&mut self, ctx: &egui::Context) {
         if self.texture.is_some() {
             return;
@@ -750,6 +856,12 @@ impl LinuxViewer {
                 .clicked()
             {
                 self.apply_edit(Edit::RotateLeft);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("Cambiar tamaño"))
+                .clicked()
+            {
+                self.open_resize_dialog();
             }
             if ui
                 .add_enabled(self.document.is_some(), egui::Button::new("Girar derecha"))
@@ -1183,6 +1295,7 @@ impl eframe::App for LinuxViewer {
             self.draw_canvas(ui, &ctx);
         });
         self.show_information(&ctx);
+        self.show_resize_dialog(&ctx);
         self.show_error(&ctx);
 
         let dropped_files = ctx.input(|input| {
