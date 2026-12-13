@@ -508,8 +508,10 @@ fn estimate_decode_bytes(
         .ok_or_else(|| "Las dimensiones de la imagen no son válidas.".to_owned())?;
     let bytes_per_pixel = match format {
         ImageFormat::OpenExr | ImageFormat::Tiff => 16,
+        // A partial frame can need a source frame, a compositing canvas, and the previous frame.
+        ImageFormat::Gif => 12,
         ImageFormat::Hdr => 12,
-        ImageFormat::Farbfeld | ImageFormat::Gif | ImageFormat::Pnm | ImageFormat::Png => 8,
+        ImageFormat::Farbfeld | ImageFormat::Pnm | ImageFormat::Png => 8,
         _ => 4,
     };
     usize::try_from(
@@ -832,7 +834,7 @@ mod tests {
 
     #[test]
     fn gif_decode_budget_includes_partial_frame_compositing() {
-        assert_eq!(estimate_decode_bytes((2, 1), ImageFormat::Gif), Ok(16));
+        assert_eq!(estimate_decode_bytes((2, 1), ImageFormat::Gif), Ok(24));
     }
 
     #[test]
