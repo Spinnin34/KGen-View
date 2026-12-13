@@ -74,7 +74,7 @@ impl ArchiveCatalog {
             };
             let member_path = Path::new(raw_name.as_ref());
             if !crate::linux::image::is_supported(member_path)
-                || member_path.enclosed_name().is_none()
+                || file.enclosed_name().is_none()
                 || file.size() > MAX_MEMBER_BYTES
             {
                 continue;
