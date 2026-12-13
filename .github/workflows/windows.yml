@@ -43,6 +43,8 @@ jobs:
   debian-quality:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    env:
+      SYSTEM_DEPS_DAV1D_BUILD_INTERNAL: auto
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
