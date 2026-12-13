@@ -1,14 +1,17 @@
+#[cfg(windows)]
+use std::ffi::OsString;
 use std::{
     cmp::Ordering,
     collections::HashMap,
-    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+#[cfg(windows)]
+use crate::formats::IMAGE_EXTENSIONS;
+use crate::formats::PDF_EXTENSIONS;
 pub use crate::formats::VIDEO_EXTENSIONS;
-use crate::formats::{IMAGE_EXTENSIONS, PDF_EXTENSIONS};
 
 #[derive(Default, Debug, Clone)]
 pub struct FolderCatalog {
@@ -73,6 +76,7 @@ impl FolderCatalog {
                 entries.push(path);
             }
         }
+        #[cfg(windows)]
         if kind == MediaKind::Image
             && !should_cancel()
             && let Some(names) =
@@ -81,6 +85,8 @@ impl FolderCatalog {
         {
             return Self::from_files(files, Some(current), kind);
         }
+        #[cfg(not(windows))]
+        let _ = explorer_window;
         if should_cancel() {
             return Self::default();
         }
@@ -163,6 +169,7 @@ impl FolderCatalog {
     }
 }
 
+#[cfg(windows)]
 fn files_in_view_order(
     entries: &[PathBuf],
     current: &Path,
@@ -186,14 +193,20 @@ fn files_in_view_order(
 }
 
 pub fn is_supported(path: &Path) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .map(|value| {
-            IMAGE_EXTENSIONS
-                .iter()
-                .any(|extension| value.eq_ignore_ascii_case(extension))
-        })
-        .unwrap_or(false)
+    #[cfg(windows)]
+    {
+        path.extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| {
+                IMAGE_EXTENSIONS
+                    .iter()
+                    .any(|extension| value.eq_ignore_ascii_case(extension))
+            })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::image::is_supported(path)
+    }
 }
 
 pub fn is_video(path: &Path) -> bool {
@@ -224,14 +237,28 @@ fn display_name(path: &Path) -> String {
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
-    left == right
-        || left
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy())
+    #[cfg(windows)]
+    {
+        left == right
+            || left
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 fn path_key(path: &Path) -> String {
-    path.to_string_lossy().to_ascii_lowercase()
+    #[cfg(windows)]
+    {
+        path.to_string_lossy().to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
 }
 
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
@@ -297,6 +324,7 @@ mod tests {
         assert_eq!(natural_cmp("a000", "a0b"), Ordering::Less);
     }
 
+    #[cfg(windows)]
     #[test]
     fn explorer_order_filters_the_scan_and_keeps_the_open_file_as_anchor() {
         let files: Vec<_> = ["image1.png", "image2.png", "image10.png", "hidden.png"]
@@ -414,5 +442,21 @@ mod tests {
         assert_eq!(catalog.adjacent_wrapped(1), Some(folder.join(names[0])));
         assert_eq!(MediaKind::of(Path::new("REPORT.PDF")), MediaKind::Pdf);
         assert!(!is_supported(Path::new("REPORT.PDF")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn case_sensitive_paths_remain_distinct_on_linux() {
+        let upper = PathBuf::from("photos/Photo.png");
+        let lower = PathBuf::from("photos/photo.png");
+        let catalog = FolderCatalog::from_files(
+            vec![upper.clone(), lower.clone()],
+            Some(&upper),
+            MediaKind::Image,
+        );
+
+        assert!(catalog.contains(&upper));
+        assert!(catalog.contains(&lower));
+        assert_eq!(catalog.adjacent_wrapped(1), Some(lower));
     }
 }

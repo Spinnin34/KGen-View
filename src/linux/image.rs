@@ -1,0 +1,677 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+
+use crate::resources::Reservation;
+
+const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION: u32 = 100_000;
+const MAX_PREVIEW_DIMENSION: u32 = 2_048;
+const MAX_SVG_BYTES: usize = 64 * 1024 * 1024;
+const SUPPORTED_EXTENSIONS: &[&str] = &[
+    "avif", "bmp", "dds", "dib", "exr", "ff", "gif", "hdr", "ico", "jpe", "jpeg", "jpg", "jxl",
+    "pbm", "pam", "pgm", "png", "pnm", "ppm", "qoi", "svg", "tga", "tif", "tiff", "webp",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edit {
+    RotateRight,
+    RotateLeft,
+    FlipHorizontal,
+    FlipVertical,
+    Crop {
+        bounds: (u32, u32, u32, u32),
+        source_size: (u32, u32),
+    },
+}
+
+pub(crate) struct Document {
+    pub path: PathBuf,
+    pub size: (u32, u32),
+    pub file_size: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub format: String,
+    pub base_preview: RgbaImage,
+    pub preview: RgbaImage,
+    pub edits: Vec<Edit>,
+    pub undo: Vec<Vec<Edit>>,
+    pub redo: Vec<Vec<Edit>>,
+    pub changed: bool,
+    _preview_memory: Reservation,
+}
+
+impl Document {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+        if metadata.len() > MAX_FILE_BYTES {
+            return Err("El archivo supera el límite de 512 MiB.".into());
+        }
+
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let (source, size, format) = match extension.as_str() {
+            "svg" => {
+                let (source, size) = decode_svg(path, true)?;
+                (source, size, "SVG".to_owned())
+            }
+            "jxl" => {
+                let source = decode_jxl(path)?;
+                let size = source.dimensions();
+                (source, size, "JPEG XL".to_owned())
+            }
+            _ => {
+                let (source, format) = decode_raster(path)?;
+                let size = source.dimensions();
+                (source, size, format)
+            }
+        };
+        let (preview, preview_memory) = make_preview_bounded(source)?;
+
+        Ok(Self {
+            path: path.to_path_buf(),
+            size,
+            file_size: metadata.len(),
+            modified: metadata.modified().ok(),
+            format,
+            base_preview: preview.clone(),
+            preview,
+            edits: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            changed: false,
+            _preview_memory: preview_memory,
+        })
+    }
+
+    pub fn view_size(&self) -> (u32, u32) {
+        self.edits
+            .iter()
+            .fold(self.size, |(width, height), edit| match *edit {
+                Edit::RotateRight | Edit::RotateLeft => (height, width),
+                Edit::Crop { bounds, .. } => (bounds.2 - bounds.0, bounds.3 - bounds.1),
+                Edit::FlipHorizontal | Edit::FlipVertical => (width, height),
+            })
+    }
+
+    pub fn apply(&mut self, edit: Edit) {
+        self.undo.push(self.edits.clone());
+        self.edits.push(edit);
+        self.redo.clear();
+        self.rebuild_preview();
+        self.changed = true;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(&mut self.edits, previous));
+        self.rebuild_preview();
+        self.changed = !self.edits.is_empty();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.edits, next));
+        self.rebuild_preview();
+        self.changed = true;
+        true
+    }
+
+    fn rebuild_preview(&mut self) {
+        let mut preview = self.base_preview.clone();
+        let mut logical_size = self.size;
+        for edit in &self.edits {
+            preview = apply_edit_to_preview(preview, logical_size, *edit);
+            logical_size = edit.output_size(logical_size);
+        }
+        self.preview = preview;
+    }
+}
+
+impl Edit {
+    fn output_size(self, source: (u32, u32)) -> (u32, u32) {
+        match self {
+            Self::RotateRight | Self::RotateLeft => (source.1, source.0),
+            Self::Crop { bounds, .. } => (bounds.2 - bounds.0, bounds.3 - bounds.1),
+            Self::FlipHorizontal | Self::FlipVertical => source,
+        }
+    }
+}
+
+pub(crate) fn supported_extensions() -> Vec<String> {
+    SUPPORTED_EXTENSIONS
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect()
+}
+
+pub(crate) fn writable_extensions() -> Vec<String> {
+    SUPPORTED_EXTENSIONS
+        .iter()
+        .filter(|extension| {
+            ImageFormat::from_extension(**extension)
+                .is_some_and(|format| format.can_write() && format.writing_enabled())
+        })
+        .map(|extension| (*extension).to_owned())
+        .collect()
+}
+
+pub(crate) fn save(
+    source: &Path,
+    expected_size: u64,
+    expected_modified: Option<std::time::SystemTime>,
+    edits: &[Edit],
+    destination: &Path,
+) -> Result<(), String> {
+    let metadata = fs::metadata(source).map_err(|error| error.to_string())?;
+    if metadata.len() != expected_size || metadata.modified().ok() != expected_modified {
+        return Err("El archivo de origen cambió. Vuelve a abrirlo antes de guardar.".into());
+    }
+
+    let image = decode_full(source)?;
+    let (image, image_memory) = apply_edits_bounded(image, edits)?;
+    let format = format_for_path(destination)?;
+    write_image_atomic(destination, image, image_memory, format)
+}
+
+fn decode_raster(path: &Path) -> Result<(RgbaImage, String), String> {
+    let reader = ImageReader::open(path)
+        .and_then(|reader| reader.with_guessed_format())
+        .map_err(|error| error.to_string())?;
+    let format = reader
+        .format()
+        .ok_or_else(|| "No se reconoce el formato de imagen.".to_owned())?;
+    let mut decoder = reader.into_decoder().map_err(|error| error.to_string())?;
+    let dimensions = decoder.dimensions();
+    validate_dimensions(dimensions)?;
+    let orientation = decoder.orientation().map_err(|error| error.to_string())?;
+    let decoder_bytes = estimate_decode_bytes(dimensions, format)?;
+    let estimated = decoder_bytes
+        .checked_add(pixel_bytes(dimensions)?)
+        .ok_or_else(|| "La imagen requiere demasiada memoria.".to_owned())?;
+    let _decode_memory = crate::resources::cpu_budget()
+        .reserve(estimated)
+        .map_err(str::to_owned)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_alloc = Some(decoder_bytes as u64);
+    decoder
+        .set_limits(limits)
+        .map_err(|error| error.to_string())?;
+    let mut decoded = DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
+    decoded.apply_orientation(orientation);
+    let rgba = decoded.into_rgba8();
+    Ok((
+        rgba,
+        path.extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("img")
+            .to_ascii_uppercase(),
+    ))
+}
+
+fn decode_full(path: &Path) -> Result<RgbaImage, String> {
+    match path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "svg" => decode_svg(path, false).map(|(image, _)| image),
+        "jxl" => decode_jxl(path),
+        _ => decode_raster(path).map(|(image, _)| image),
+    }
+}
+
+fn decode_svg(path: &Path, preview: bool) -> Result<(RgbaImage, (u32, u32)), String> {
+    let data = fs::read(path).map_err(|error| error.to_string())?;
+    if data.len() > MAX_SVG_BYTES {
+        return Err("El archivo SVG supera el límite de 64 MiB.".into());
+    }
+    let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default())
+        .map_err(|error| format!("No se pudo interpretar el SVG: {error}"))?;
+    let size = tree.size();
+    let source_size = (size.width().ceil() as u32, size.height().ceil() as u32);
+    validate_dimensions(source_size)?;
+    let (width, height) = if preview {
+        fitted_preview_size(source_size)
+    } else {
+        source_size
+    };
+    let bytes = pixel_bytes((width, height))?;
+    let _pixel_memory = crate::resources::cpu_budget()
+        .reserve(bytes)
+        .map_err(str::to_owned)?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| "No se pudo reservar memoria para mostrar el SVG.".to_owned())?;
+    let scale = resvg::tiny_skia::Transform::from_scale(
+        width as f32 / source_size.0 as f32,
+        height as f32 / source_size.1 as f32,
+    );
+    resvg::render(&tree, scale, &mut pixmap.as_mut());
+    let mut pixels = pixmap.take();
+    unpremultiply_rgba(&mut pixels);
+    let image = RgbaImage::from_raw(width, height, pixels)
+        .ok_or_else(|| "El renderizador SVG devolvió datos incompletos.".to_owned())?;
+    Ok((image, source_size))
+}
+
+fn decode_jxl(path: &Path) -> Result<RgbaImage, String> {
+    let file_size = fs::metadata(path).map_err(|error| error.to_string())?.len();
+    if file_size > MAX_FILE_BYTES {
+        return Err("El archivo JPEG XL supera el límite de 512 MiB.".into());
+    }
+    let tracker_bytes = 256 * crate::resources::MIB;
+    let _decoder_memory = crate::resources::cpu_budget()
+        .reserve(tracker_bytes)
+        .map_err(str::to_owned)?;
+    let tracker = jxl_oxide::AllocTracker::with_limit(tracker_bytes);
+    let mut decoder = jxl_oxide::JxlImage::builder()
+        .alloc_tracker(tracker)
+        .open(path)
+        .map_err(|error| format!("No se pudo decodificar JPEG XL: {error}"))?;
+    let dimensions = (decoder.width(), decoder.height());
+    validate_dimensions(dimensions)?;
+    let byte_len = pixel_bytes(dimensions)?;
+    decoder.set_cms(jxl_oxide::Moxcms);
+    decoder.request_color_encoding(jxl_oxide::EnumColourEncoding::srgb(
+        jxl_oxide::RenderingIntent::Relative,
+    ));
+    let rendered = decoder
+        .render_frame(0)
+        .map_err(|error| format!("No se pudo renderizar JPEG XL: {error}"))?;
+    let mut stream = rendered.stream();
+    let channels = stream.channels() as usize;
+    if !(3..=4).contains(&channels) {
+        return Err("JPEG XL produjo un formato de píxel no compatible.".into());
+    }
+    let samples = (dimensions.0 as usize)
+        .checked_mul(dimensions.1 as usize)
+        .and_then(|pixels| pixels.checked_mul(channels))
+        .ok_or_else(|| "Las dimensiones JPEG XL no son válidas.".to_owned())?;
+    let _raw_memory = crate::resources::cpu_budget()
+        .reserve(samples)
+        .map_err(str::to_owned)?;
+    let _pixels_memory = crate::resources::cpu_budget()
+        .reserve(byte_len)
+        .map_err(str::to_owned)?;
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(samples)
+        .map_err(|error| format!("No se pudo reservar JPEG XL: {error}"))?;
+    raw.resize(samples, 0);
+    if stream.write_to_buffer(&mut raw) != samples {
+        return Err("No se pudieron leer todos los píxeles JPEG XL.".into());
+    }
+    let rgba_len = byte_len;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(rgba_len)
+        .map_err(|error| format!("No se pudo reservar la imagen JPEG XL: {error}"))?;
+    for pixel in raw.chunks_exact(channels) {
+        if channels == 3 {
+            rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+        } else {
+            rgba.extend_from_slice(&pixel[..4]);
+        }
+    }
+    RgbaImage::from_raw(dimensions.0, dimensions.1, rgba)
+        .ok_or_else(|| "El decodificador JPEG XL devolvió datos incompletos.".to_owned())
+}
+
+fn make_preview(image: RgbaImage) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    let (preview_width, preview_height) = fitted_preview_size((width, height));
+    if (preview_width, preview_height) == (width, height) {
+        image
+    } else {
+        DynamicImage::ImageRgba8(image)
+            .resize(
+                preview_width,
+                preview_height,
+                image::imageops::FilterType::Lanczos3,
+            )
+            .into_rgba8()
+    }
+}
+
+fn make_preview_bounded(image: RgbaImage) -> Result<(RgbaImage, Reservation), String> {
+    let source_memory = crate::resources::cpu_budget()
+        .reserve(pixel_bytes(image.dimensions())?)
+        .map_err(str::to_owned)?;
+    let preview_size = fitted_preview_size(image.dimensions());
+    let preview_memory_bytes = pixel_bytes(preview_size)?
+        .checked_mul(2)
+        .ok_or_else(|| "La previsualización requiere demasiada memoria.".to_owned())?;
+    let preview_memory = crate::resources::cpu_budget()
+        .reserve(preview_memory_bytes)
+        .map_err(str::to_owned)?;
+    let preview = make_preview(image);
+    drop(source_memory);
+    Ok((preview, preview_memory))
+}
+
+fn fitted_preview_size((width, height): (u32, u32)) -> (u32, u32) {
+    let scale = (MAX_PREVIEW_DIMENSION as f64 / f64::from(width.max(height))).min(1.0);
+    (
+        (f64::from(width) * scale).round().max(1.0) as u32,
+        (f64::from(height) * scale).round().max(1.0) as u32,
+    )
+}
+
+fn estimate_decode_bytes(
+    (width, height): (u32, u32),
+    format: ImageFormat,
+) -> Result<usize, String> {
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or_else(|| "Las dimensiones de la imagen no son válidas.".to_owned())?;
+    let bytes_per_pixel = match format {
+        ImageFormat::OpenExr | ImageFormat::Tiff => 16,
+        ImageFormat::Hdr => 12,
+        ImageFormat::Farbfeld | ImageFormat::Pnm | ImageFormat::Png => 8,
+        _ => 4,
+    };
+    usize::try_from(
+        pixels
+            .checked_mul(bytes_per_pixel)
+            .ok_or_else(|| "La imagen requiere demasiada memoria.".to_owned())?,
+    )
+    .map_err(|error| format!("La imagen requiere demasiada memoria: {error}"))
+}
+
+fn pixel_bytes((width, height): (u32, u32)) -> Result<usize, String> {
+    usize::try_from(
+        u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| "Las dimensiones de la imagen no son válidas.".to_owned())?,
+    )
+    .map_err(|error| format!("La imagen requiere demasiada memoria: {error}"))
+}
+
+fn validate_dimensions((width, height): (u32, u32)) -> Result<(), String> {
+    if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err(format!(
+            "Dimensiones de imagen no válidas: {width} × {height}."
+        ));
+    }
+    Ok(())
+}
+
+fn apply_edit_to_preview(image: RgbaImage, logical_size: (u32, u32), edit: Edit) -> RgbaImage {
+    match edit {
+        Edit::RotateRight => image::imageops::rotate90(&image),
+        Edit::RotateLeft => image::imageops::rotate270(&image),
+        Edit::FlipHorizontal => image::imageops::flip_horizontal(&image),
+        Edit::FlipVertical => image::imageops::flip_vertical(&image),
+        Edit::Crop { bounds, .. } => {
+            let (left, top, right, bottom) = scale_bounds(bounds, logical_size, image.dimensions());
+            image::imageops::crop_imm(&image, left, top, right - left, bottom - top).to_image()
+        }
+    }
+}
+
+fn scale_bounds(
+    (left, top, right, bottom): (u32, u32, u32, u32),
+    logical: (u32, u32),
+    preview: (u32, u32),
+) -> (u32, u32, u32, u32) {
+    let l = (u64::from(left) * u64::from(preview.0) / u64::from(logical.0)) as u32;
+    let t = (u64::from(top) * u64::from(preview.1) / u64::from(logical.1)) as u32;
+    let r = (u64::from(right) * u64::from(preview.0))
+        .div_ceil(u64::from(logical.0))
+        .max(u64::from(l + 1))
+        .min(u64::from(preview.0)) as u32;
+    let b = (u64::from(bottom) * u64::from(preview.1))
+        .div_ceil(u64::from(logical.1))
+        .max(u64::from(t + 1))
+        .min(u64::from(preview.1)) as u32;
+    (l, t, r, b)
+}
+
+fn apply_edits_bounded(
+    mut image: RgbaImage,
+    edits: &[Edit],
+) -> Result<(RgbaImage, Reservation), String> {
+    let mut image_memory = crate::resources::cpu_budget()
+        .reserve(pixel_bytes(image.dimensions())?)
+        .map_err(str::to_owned)?;
+    let mut logical_size = image.dimensions();
+    for edit in edits {
+        let output_size = edit.output_size(logical_size);
+        let next_memory = crate::resources::cpu_budget()
+            .reserve(pixel_bytes(output_size)?)
+            .map_err(str::to_owned)?;
+        let next_image = match *edit {
+            Edit::RotateRight => image::imageops::rotate90(&image),
+            Edit::RotateLeft => image::imageops::rotate270(&image),
+            Edit::FlipHorizontal => image::imageops::flip_horizontal(&image),
+            Edit::FlipVertical => image::imageops::flip_vertical(&image),
+            Edit::Crop {
+                bounds,
+                source_size,
+            } => {
+                if source_size != logical_size {
+                    return Err("La selección de recorte no coincide con la imagen.".into());
+                }
+                let (left, top, right, bottom) = bounds;
+                if right > logical_size.0
+                    || bottom > logical_size.1
+                    || right <= left
+                    || bottom <= top
+                {
+                    return Err("Los límites de recorte no son válidos.".into());
+                }
+                image::imageops::crop_imm(&image, left, top, right - left, bottom - top).to_image()
+            }
+        };
+        image = next_image;
+        drop(image_memory);
+        image_memory = next_memory;
+        logical_size = output_size;
+    }
+    Ok((image, image_memory))
+}
+
+fn format_for_path(path: &Path) -> Result<ImageFormat, String> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "El nombre de destino necesita una extensión de imagen.".to_owned())?;
+    let format = ImageFormat::from_extension(extension)
+        .ok_or_else(|| format!("El formato .{extension} no está disponible."))?;
+    if !format.can_write() || !format.writing_enabled() {
+        return Err(format!("No hay codificador disponible para .{extension}."));
+    }
+    Ok(format)
+}
+
+fn write_image_atomic(
+    destination: &Path,
+    image: RgbaImage,
+    image_memory: Reservation,
+    format: ImageFormat,
+) -> Result<(), String> {
+    static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
+
+    let (dynamic, output_memory) = if format == ImageFormat::Jpeg {
+        let rgb_bytes = pixel_bytes(image.dimensions())?
+            .checked_mul(3)
+            .map(|bytes| bytes / 4)
+            .ok_or_else(|| "La imagen requiere demasiada memoria.".to_owned())?;
+        let rgb_memory = crate::resources::cpu_budget()
+            .reserve(rgb_bytes)
+            .map_err(str::to_owned)?;
+        let mut rgb = image::RgbImage::new(image.width(), image.height());
+        for (x, y, pixel) in image.enumerate_pixels() {
+            let [red, green, blue, alpha] = pixel.0;
+            let blend = |color: u8| {
+                ((u16::from(color) * u16::from(alpha) + 255 * u16::from(255 - alpha) + 127) / 255)
+                    as u8
+            };
+            rgb.put_pixel(x, y, image::Rgb([blend(red), blend(green), blend(blue)]));
+        }
+        drop(image);
+        drop(image_memory);
+        (DynamicImage::ImageRgb8(rgb), rgb_memory)
+    } else {
+        (DynamicImage::ImageRgba8(image), image_memory)
+    };
+
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = destination
+        .file_name()
+        .ok_or_else(|| "La ruta de destino no contiene un nombre de archivo.".to_owned())?;
+    let mut temporary = None;
+    for _ in 0..8 {
+        let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
+        let mut candidate = file_name.to_os_string();
+        candidate.push(format!(".kgen-{}-{sequence}.tmp", std::process::id()));
+        let path = parent.join(candidate);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => {
+                temporary = Some((path, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("No se pudo crear el archivo temporal: {error}")),
+        }
+    }
+    let (temporary, mut file) =
+        temporary.ok_or_else(|| "No se pudo crear un archivo temporal único.".to_owned())?;
+    let result = dynamic
+        .write_to(&mut file, format)
+        .map_err(|error| error.to_string())
+        .and_then(|()| file.sync_all().map_err(|error| error.to_string()));
+    drop(file);
+    drop(dynamic);
+    drop(output_memory);
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("No se pudo guardar la imagen: {error}"));
+    }
+    if let Err(error) = fs::rename(&temporary, destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("No se pudo reemplazar el destino: {error}"));
+    }
+    Ok(())
+}
+
+fn unpremultiply_rgba(bytes: &mut [u8]) {
+    for pixel in bytes.chunks_exact_mut(4) {
+        let alpha = pixel[3];
+        if alpha == 0 {
+            pixel[..3].fill(0);
+        } else if alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = (u16::from(*channel) * 255 / u16::from(alpha)).min(255) as u8;
+            }
+        }
+    }
+}
+
+pub(crate) fn is_supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| {
+            SUPPORTED_EXTENSIONS
+                .iter()
+                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_directory() -> PathBuf {
+        static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "kgen-linux-image-{}-{sequence}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn crop_bounds_scale_outward_to_preview_pixels() {
+        assert_eq!(scale_bounds((1, 1, 4, 3), (4, 4), (2, 2)), (0, 0, 2, 2));
+        assert_eq!(scale_bounds((2, 2, 8, 8), (8, 8), (4, 4)), (1, 1, 4, 4));
+    }
+
+    #[test]
+    fn edit_history_rebuilds_preview_and_reports_rotated_crop_size() {
+        let directory = test_directory();
+        fs::create_dir(&directory).expect("create temporary image directory");
+        let source = directory.join("source.png");
+        RgbaImage::from_pixel(8, 4, image::Rgba([32, 96, 160, 255]))
+            .save(&source)
+            .expect("write source image");
+
+        let mut document = Document::load(&source).expect("load source image");
+        document.apply(Edit::RotateRight);
+        assert_eq!(document.view_size(), (4, 8));
+        document.apply(Edit::Crop {
+            bounds: (1, 2, 4, 7),
+            source_size: (4, 8),
+        });
+        assert_eq!(document.view_size(), (3, 5));
+        assert_eq!(document.preview.dimensions(), (3, 5));
+        assert!(document.undo());
+        assert_eq!(document.view_size(), (4, 8));
+        assert!(document.redo());
+        assert_eq!(document.view_size(), (3, 5));
+
+        drop(document);
+        fs::remove_dir_all(directory).expect("remove temporary image directory");
+    }
+
+    #[test]
+    fn saving_rotation_writes_the_full_resolution_image_atomically() {
+        let directory = test_directory();
+        fs::create_dir(&directory).expect("create temporary image directory");
+        let source = directory.join("source.png");
+        let destination = directory.join("rotated.png");
+        let mut pixels = RgbaImage::new(3, 2);
+        pixels.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        pixels.put_pixel(2, 1, image::Rgba([0, 0, 255, 255]));
+        pixels.save(&source).expect("write source image");
+
+        let mut document = Document::load(&source).expect("load source image");
+        document.apply(Edit::RotateRight);
+        save(
+            &document.path,
+            document.file_size,
+            document.modified,
+            &document.edits,
+            &destination,
+        )
+        .expect("save rotated image");
+
+        let saved = image::open(&destination)
+            .expect("read saved image")
+            .into_rgba8();
+        assert_eq!(saved.dimensions(), (2, 3));
+        assert_eq!(saved.get_pixel(1, 0), &image::Rgba([255, 0, 0, 255]));
+        assert_eq!(saved.get_pixel(0, 2), &image::Rgba([0, 0, 255, 255]));
+
+        drop(document);
+        fs::remove_dir_all(directory).expect("remove temporary image directory");
+    }
+}

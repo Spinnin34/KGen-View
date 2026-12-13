@@ -1,20 +1,38 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
+#[cfg(windows)]
 mod app;
 mod catalog;
+#[cfg(windows)]
 mod commands;
+#[cfg(windows)]
 mod diagnostics;
 mod formats;
+#[cfg(windows)]
 mod i18n;
+#[cfg(windows)]
 mod imaging;
+#[cfg(windows)]
 mod mailbox;
+#[cfg(windows)]
 mod mcp;
+#[cfg(windows)]
 mod pdf;
+#[cfg(windows)]
 mod platform;
 mod resources;
+#[cfg(windows)]
 mod settings;
+#[cfg(windows)]
 mod ui;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(windows)]
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -66,3 +84,11 @@ fn main() {
         app::fatal_error(&error.to_string());
     }
 }
+
+#[cfg(target_os = "linux")]
+fn main() -> eframe::Result {
+    linux::run()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("KGen View currently supports Windows and Linux only.");

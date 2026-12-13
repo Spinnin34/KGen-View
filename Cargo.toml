@@ -2,7 +2,7 @@
 name = "kgen-view"
 version = "1.2.0"
 edition = "2024"
-description = "Visor nativo de imágenes y vídeo para Windows"
+description = "Visor nativo de imágenes para Windows y Linux"
 license = "MIT"
 build = "build.rs"
 
@@ -22,6 +22,7 @@ resvg = "0.45.0"
 roxmltree = "0.20.0"
 serde_json = "1.0"
 zip = { version = "9.3.0", default-features = false, features = ["deflate"] }
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
@@ -70,6 +71,18 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "=0.38.0", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "wayland",
+    "x11",
+] }
+image = { version = "0.25.8", default-features = false, features = ["avif", "avif-native", "dds"] }
+rfd = "=0.18.0"
 
 [build-dependencies]
 embed-resource = "3.0.6"

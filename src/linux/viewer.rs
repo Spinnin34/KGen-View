@@ -1,0 +1,791 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{
+    self, Color32, ColorImage, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2,
+};
+
+use crate::catalog::FolderCatalog;
+
+use super::image::{self, Document, Edit};
+
+enum WorkerEvent {
+    Opened {
+        generation: u64,
+        result: Result<(Document, FolderCatalog), String>,
+    },
+    Saved {
+        generation: u64,
+        path: PathBuf,
+        result: Result<(), String>,
+    },
+}
+
+pub(super) fn run() -> eframe::Result {
+    let startup_path = std::env::args_os()
+        .skip(1)
+        .find(|argument| !argument.to_string_lossy().starts_with("--"))
+        .map(PathBuf::from);
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_app_id("kgen-view")
+            .with_inner_size([1_050.0, 740.0])
+            .with_min_inner_size([640.0, 440.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "KGen View",
+        native_options,
+        Box::new(move |creation| {
+            creation.egui_ctx.set_visuals(egui::Visuals::dark());
+            Ok(Box::new(LinuxViewer::new(startup_path)))
+        }),
+    )
+}
+
+struct LinuxViewer {
+    sender: Sender<WorkerEvent>,
+    receiver: Receiver<WorkerEvent>,
+    generation: u64,
+    document: Option<Document>,
+    catalog: FolderCatalog,
+    texture: Option<TextureHandle>,
+    loading: bool,
+    status: String,
+    zoom: Option<f32>,
+    crop_mode: bool,
+    crop_drag: Option<(Pos2, Pos2)>,
+    show_information: bool,
+    dark_theme: bool,
+    fullscreen: bool,
+    slideshow: bool,
+    slideshow_interval: Duration,
+    last_slideshow_tick: Instant,
+    startup_path: Option<PathBuf>,
+}
+
+impl LinuxViewer {
+    fn new(startup_path: Option<PathBuf>) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let viewer = Self {
+            sender,
+            receiver,
+            generation: 0,
+            document: None,
+            catalog: FolderCatalog::default(),
+            texture: None,
+            loading: false,
+            status: String::new(),
+            zoom: None,
+            crop_mode: false,
+            crop_drag: None,
+            show_information: false,
+            dark_theme: true,
+            fullscreen: false,
+            slideshow: false,
+            slideshow_interval: Duration::from_secs(3),
+            last_slideshow_tick: Instant::now(),
+            startup_path,
+        };
+        viewer
+    }
+
+    fn start_open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if !image::is_supported(&path) {
+            self.status = format!("El formato no está admitido en Linux: {}", path.display());
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let sender = self.sender.clone();
+        let repaint = ctx.clone();
+        self.loading = true;
+        self.status = format!(
+            "Abriendo {}…",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+
+        let result = thread::Builder::new()
+            .name("kgen-linux-open-image".into())
+            .spawn(move || {
+                let result = Document::load(&path).map(|document| {
+                    let catalog = FolderCatalog::scan_cancellable(&path, 0, &|| false);
+                    (document, catalog)
+                });
+                let _ = sender.send(WorkerEvent::Opened { generation, result });
+                repaint.request_repaint();
+            });
+        if let Err(error) = result {
+            self.loading = false;
+            self.status = format!("No se pudo iniciar la carga: {error}");
+        }
+    }
+
+    fn start_save(&mut self, destination: PathBuf, ctx: &egui::Context) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let sender = self.sender.clone();
+        let repaint = ctx.clone();
+        let source = document.path.clone();
+        let expected_size = document.file_size;
+        let expected_modified = document.modified;
+        let edits = document.edits.clone();
+        self.loading = true;
+        self.status = format!(
+            "Guardando {}…",
+            destination
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        );
+
+        let result = thread::Builder::new()
+            .name("kgen-linux-save-image".into())
+            .spawn(move || {
+                let result = image::save(
+                    &source,
+                    expected_size,
+                    expected_modified,
+                    &edits,
+                    &destination,
+                );
+                let _ = sender.send(WorkerEvent::Saved {
+                    generation,
+                    path: destination,
+                    result,
+                });
+                repaint.request_repaint();
+            });
+        if let Err(error) = result {
+            self.loading = false;
+            self.status = format!("No se pudo iniciar el guardado: {error}");
+        }
+    }
+
+    fn pick_and_open(&mut self, ctx: &egui::Context) {
+        let extensions = image::supported_extensions();
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Imágenes admitidas", &extensions)
+            .pick_file()
+        {
+            self.start_open(path, ctx);
+        }
+    }
+
+    fn pick_save_path(&mut self, ctx: &egui::Context) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let extensions: Vec<String> = ImageFormatChoice::extensions();
+        let suggested = document
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "imagen.png".to_owned());
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Formatos de imagen", &extensions)
+            .set_file_name(suggested)
+            .save_file()
+        {
+            let path = ensure_image_extension(path);
+            self.start_save(path, ctx);
+        }
+    }
+
+    fn poll_workers(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.receiver.try_recv() {
+            match event {
+                WorkerEvent::Opened { generation, result } if generation == self.generation => {
+                    self.loading = false;
+                    match result {
+                        Ok((document, catalog)) => {
+                            self.status = format!(
+                                "{} · {} × {} · {}",
+                                document.format,
+                                document.size.0,
+                                document.size.1,
+                                human_bytes(document.file_size)
+                            );
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                                "{} — KGen View",
+                                document
+                                    .path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                            )));
+                            self.document = Some(document);
+                            self.catalog = catalog;
+                            self.texture = None;
+                            self.zoom = None;
+                            self.crop_mode = false;
+                            self.crop_drag = None;
+                        }
+                        Err(error) => self.status = error,
+                    }
+                }
+                WorkerEvent::Saved {
+                    generation,
+                    path,
+                    result,
+                } if generation == self.generation => {
+                    self.loading = false;
+                    match result {
+                        Ok(()) => self.start_open(path, ctx),
+                        Err(error) => self.status = error,
+                    }
+                }
+                WorkerEvent::Opened { .. } | WorkerEvent::Saved { .. } => {}
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let shortcuts = ctx.input(|input| {
+            (
+                input.modifiers.command && input.key_pressed(egui::Key::O),
+                input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::S),
+                input.modifiers.command && input.key_pressed(egui::Key::Z),
+                input.modifiers.command && input.key_pressed(egui::Key::Y),
+                input.key_pressed(egui::Key::ArrowLeft),
+                input.key_pressed(egui::Key::ArrowRight),
+                input.key_pressed(egui::Key::Home),
+                input.key_pressed(egui::Key::End),
+                input.key_pressed(egui::Key::F),
+                input.key_pressed(egui::Key::F11),
+                input.key_pressed(egui::Key::I),
+                input.key_pressed(egui::Key::Escape),
+            )
+        });
+        if shortcuts.0 {
+            self.pick_and_open(ctx);
+        }
+        if shortcuts.1 {
+            self.pick_save_path(ctx);
+        }
+        if shortcuts.2 {
+            self.undo();
+        }
+        if shortcuts.3 {
+            self.redo();
+        }
+        if shortcuts.4 {
+            self.navigate(-1, ctx);
+        }
+        if shortcuts.5 {
+            self.navigate(1, ctx);
+        }
+        if shortcuts.6 {
+            if let Some(path) = self.catalog.first() {
+                self.start_open(path, ctx);
+            }
+        }
+        if shortcuts.7 {
+            if let Some(path) = self.catalog.last() {
+                self.start_open(path, ctx);
+            }
+        }
+        if shortcuts.8 {
+            self.zoom = None;
+        }
+        if shortcuts.9 {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        if shortcuts.10 {
+            self.show_information = !self.show_information;
+        }
+        if shortcuts.11 {
+            self.crop_mode = false;
+            self.crop_drag = None;
+            if self.fullscreen {
+                self.fullscreen = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+        }
+    }
+
+    fn navigate(&mut self, offset: isize, ctx: &egui::Context) {
+        if let Some(path) = self.catalog.adjacent_wrapped(offset) {
+            self.start_open(path, ctx);
+        }
+    }
+
+    fn undo(&mut self) {
+        if let Some(document) = self.document.as_mut() {
+            if document.undo() {
+                self.texture = None;
+                self.status = "Se deshizo la edición".to_owned();
+            }
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(document) = self.document.as_mut() {
+            if document.redo() {
+                self.texture = None;
+                self.status = "Se rehizo la edición".to_owned();
+            }
+        }
+    }
+
+    fn apply_edit(&mut self, edit: Edit) {
+        if let Some(document) = self.document.as_mut() {
+            document.apply(edit);
+            self.texture = None;
+            self.zoom = None;
+            self.status = "Cambios sin guardar".to_owned();
+        }
+    }
+
+    fn refresh_texture(&mut self, ctx: &egui::Context) {
+        let Some(document) = &self.document else {
+            self.texture = None;
+            return;
+        };
+        if self.texture.is_some() {
+            return;
+        }
+        let image = ColorImage::from_rgba_unmultiplied(
+            [
+                document.preview.width() as usize,
+                document.preview.height() as usize,
+            ],
+            document.preview.as_raw(),
+        );
+        self.texture = Some(ctx.load_texture("kgen-linux-image", image, TextureOptions::LINEAR));
+    }
+
+    fn draw_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Abrir").clicked() {
+                self.pick_and_open(ctx);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("Guardar como"))
+                .clicked()
+            {
+                self.pick_save_path(ctx);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("Anterior"))
+                .clicked()
+            {
+                self.navigate(-1, ctx);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("Siguiente"))
+                .clicked()
+            {
+                self.navigate(1, ctx);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    self.document.is_some(),
+                    egui::Button::new("Girar izquierda"),
+                )
+                .clicked()
+            {
+                self.apply_edit(Edit::RotateLeft);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("Girar derecha"))
+                .clicked()
+            {
+                self.apply_edit(Edit::RotateRight);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("Voltear H"))
+                .clicked()
+            {
+                self.apply_edit(Edit::FlipHorizontal);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("Voltear V"))
+                .clicked()
+            {
+                self.apply_edit(Edit::FlipVertical);
+            }
+            if ui
+                .add_enabled(
+                    self.document
+                        .as_ref()
+                        .is_some_and(|doc| !doc.undo.is_empty()),
+                    egui::Button::new("Deshacer"),
+                )
+                .clicked()
+            {
+                self.undo();
+            }
+            if ui
+                .add_enabled(
+                    self.document
+                        .as_ref()
+                        .is_some_and(|doc| !doc.redo.is_empty()),
+                    egui::Button::new("Rehacer"),
+                )
+                .clicked()
+            {
+                self.redo();
+            }
+            let crop_button = egui::Button::new(if self.crop_mode {
+                "Selecciona recorte…"
+            } else {
+                "Recortar"
+            })
+            .selected(self.crop_mode);
+            if ui
+                .add_enabled(self.document.is_some(), crop_button)
+                .clicked()
+            {
+                self.crop_mode = !self.crop_mode;
+                self.crop_drag = None;
+            }
+            ui.separator();
+            if ui.button("Ajustar").clicked() {
+                self.zoom = None;
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("100 %"))
+                .clicked()
+            {
+                self.zoom = Some(1.0);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("−"))
+                .clicked()
+            {
+                self.zoom = Some(self.zoom.unwrap_or(1.0).max(0.1) / 1.2);
+            }
+            if ui
+                .add_enabled(self.document.is_some(), egui::Button::new("+"))
+                .clicked()
+            {
+                self.zoom = Some((self.zoom.unwrap_or(1.0) * 1.2).min(16.0));
+            }
+            if ui.button("Información").clicked() {
+                self.show_information = true;
+            }
+            if ui
+                .button(if self.dark_theme {
+                    "Tema claro"
+                } else {
+                    "Tema oscuro"
+                })
+                .clicked()
+            {
+                self.dark_theme = !self.dark_theme;
+                ctx.set_visuals(if self.dark_theme {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                });
+            }
+            if ui
+                .button(if self.fullscreen {
+                    "Salir pantalla completa"
+                } else {
+                    "Pantalla completa"
+                })
+                .clicked()
+            {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            if ui
+                .button(if self.slideshow {
+                    "Detener presentación"
+                } else {
+                    "Presentación"
+                })
+                .clicked()
+            {
+                self.slideshow = !self.slideshow;
+                self.last_slideshow_tick = Instant::now();
+            }
+        });
+    }
+
+    fn draw_canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.refresh_texture(ctx);
+        let status_height = 25.0;
+        let canvas_height = (ui.available_height() - status_height - 6.0).max(80.0);
+        let (canvas, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), canvas_height),
+            Sense::hover(),
+        );
+        ui.painter()
+            .rect_filled(canvas, 0.0, ui.visuals().extreme_bg_color);
+
+        let Some(document) = self.document.as_ref() else {
+            let message = if self.loading {
+                "Cargando imagen…"
+            } else {
+                "Abre una imagen o arrástrala aquí"
+            };
+            ui.painter().text(
+                canvas.center(),
+                egui::Align2::CENTER_CENTER,
+                message,
+                egui::FontId::proportional(22.0),
+                ui.visuals().weak_text_color(),
+            );
+            let _ = ui.interact(
+                canvas,
+                ui.make_persistent_id("kgen-drop-target"),
+                Sense::click(),
+            );
+            self.draw_status(ui);
+            return;
+        };
+        let Some(texture) = self.texture.as_ref() else {
+            self.draw_status(ui);
+            return;
+        };
+        let logical_size = document.view_size();
+        let fit_scale = (canvas.width() / logical_size.0 as f32)
+            .min(canvas.height() / logical_size.1 as f32)
+            .min(1.0);
+        let scale = self.zoom.unwrap_or(fit_scale).clamp(0.05, 16.0);
+        let display_size = Vec2::new(logical_size.0 as f32 * scale, logical_size.1 as f32 * scale);
+        let image_rect = Rect::from_center_size(canvas.center(), display_size);
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter()
+            .with_clip_rect(canvas)
+            .image(texture.id(), image_rect, uv, Color32::WHITE);
+        let response = ui.interact(
+            image_rect.intersect(canvas),
+            ui.make_persistent_id("kgen-image-canvas"),
+            if self.crop_mode {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            },
+        );
+        if self.crop_mode {
+            if response.drag_started()
+                && let Some(position) = response.interact_pointer_pos()
+            {
+                self.crop_drag = Some((position, position));
+            }
+            if response.dragged()
+                && let (Some((start, _)), Some(position)) =
+                    (self.crop_drag, response.interact_pointer_pos())
+            {
+                self.crop_drag = Some((start, position));
+            }
+            if let Some((start, end)) = self.crop_drag {
+                let selection = Rect::from_two_pos(start, end).intersect(image_rect);
+                ui.painter().with_clip_rect(canvas).rect_stroke(
+                    selection,
+                    0.0,
+                    egui::Stroke::new(2.0, Color32::from_rgb(255, 140, 50)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if response.drag_stopped() {
+                if let (Some((start, _)), Some(end)) = (
+                    self.crop_drag,
+                    ctx.input(|input| input.pointer.latest_pos()),
+                ) {
+                    let start = start.clamp(image_rect.min, image_rect.max);
+                    let end = end.clamp(image_rect.min, image_rect.max);
+                    let left = start.x.min(end.x);
+                    let right = start.x.max(end.x);
+                    let top = start.y.min(end.y);
+                    let bottom = start.y.max(end.y);
+                    let bounds = (
+                        ((left - image_rect.left()) / image_rect.width() * logical_size.0 as f32)
+                            .floor()
+                            .max(0.0) as u32,
+                        ((top - image_rect.top()) / image_rect.height() * logical_size.1 as f32)
+                            .floor()
+                            .max(0.0) as u32,
+                        ((right - image_rect.left()) / image_rect.width() * logical_size.0 as f32)
+                            .ceil()
+                            .min(logical_size.0 as f32) as u32,
+                        ((bottom - image_rect.top()) / image_rect.height() * logical_size.1 as f32)
+                            .ceil()
+                            .min(logical_size.1 as f32) as u32,
+                    );
+                    if bounds.2 > bounds.0 && bounds.3 > bounds.1 {
+                        self.apply_edit(Edit::Crop {
+                            bounds,
+                            source_size: logical_size,
+                        });
+                    }
+                }
+                self.crop_drag = None;
+                self.crop_mode = false;
+            }
+        }
+        self.draw_status(ui);
+    }
+
+    fn draw_status(&self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if let Some(document) = &self.document {
+                let current_size = document.view_size();
+                let index = self
+                    .catalog
+                    .index
+                    .map(|index| format!(" · {} / {}", index + 1, self.catalog.files.len()))
+                    .unwrap_or_default();
+                ui.label(format!(
+                    "{}{} · {} × {} · {}{}",
+                    document.format,
+                    if document.changed { " *" } else { "" },
+                    current_size.0,
+                    current_size.1,
+                    human_bytes(document.file_size),
+                    index,
+                ));
+                ui.separator();
+                ui.label(document.path.to_string_lossy());
+            } else {
+                ui.label("KGen View para Debian");
+            }
+            if self.loading {
+                ui.spinner();
+            }
+        });
+    }
+
+    fn show_information(&mut self, ctx: &egui::Context) {
+        if !self.show_information {
+            return;
+        }
+        let Some(document) = self.document.as_ref() else {
+            self.show_information = false;
+            return;
+        };
+        let mut open = self.show_information;
+        egui::Window::new("Información de imagen")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(format!("Archivo: {}", document.path.display()));
+                ui.label(format!("Formato: {}", document.format));
+                ui.label(format!(
+                    "Tamaño original: {} × {}",
+                    document.size.0, document.size.1
+                ));
+                let current = document.view_size();
+                ui.label(format!("Tamaño editado: {} × {}", current.0, current.1));
+                ui.label(format!("Peso: {}", human_bytes(document.file_size)));
+                if document.changed {
+                    ui.label("Hay cambios pendientes de guardar.");
+                }
+            });
+        self.show_information = open;
+    }
+
+    fn show_error(&mut self, ctx: &egui::Context) {
+        if self.status.is_empty() || self.loading {
+            return;
+        }
+        if self.status.starts_with("No se pudo") || self.status.starts_with("El archivo") {
+            egui::Window::new("KGen View")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 60.0))
+                .show(ctx, |ui| {
+                    ui.label(&self.status);
+                    if ui.button("Cerrar").clicked() {
+                        self.status.clear();
+                    }
+                });
+        }
+    }
+
+    fn tick_slideshow(&mut self, ctx: &egui::Context) {
+        if !self.slideshow {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+        if self.last_slideshow_tick.elapsed() >= self.slideshow_interval {
+            self.last_slideshow_tick = Instant::now();
+            self.navigate(1, ctx);
+        }
+    }
+}
+
+impl eframe::App for LinuxViewer {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if let Some(path) = self.startup_path.take() {
+            self.start_open(path, &ctx);
+        }
+        self.poll_workers(&ctx);
+        self.handle_shortcuts(&ctx);
+        self.tick_slideshow(&ctx);
+
+        ui.vertical(|ui| {
+            self.draw_toolbar(ui, &ctx);
+            ui.separator();
+            self.draw_canvas(ui, &ctx);
+        });
+        self.show_information(&ctx);
+        self.show_error(&ctx);
+
+        let dropped_files = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect::<Vec<_>>()
+        });
+        if let Some(path) = dropped_files.into_iter().next() {
+            self.start_open(path, &ctx);
+        }
+    }
+}
+
+enum ImageFormatChoice {}
+
+impl ImageFormatChoice {
+    fn extensions() -> Vec<String> {
+        image::writable_extensions()
+    }
+}
+
+fn ensure_image_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_some() {
+        return path;
+    }
+    path.with_extension("png")
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+#[allow(dead_code)]
+fn _is_image_path(path: &Path) -> bool {
+    image::is_supported(path)
+}

@@ -6,21 +6,9 @@ mod filetypes;
 mod formats;
 
 fn main() {
-    println!("cargo:rerun-if-changed=resources/app.manifest");
-    println!("cargo:rerun-if-changed=resources/kgen-view-logo.png");
-    println!("cargo:rerun-if-changed=resources/toolbar");
-    println!("cargo:rerun-if-changed=resources/capture-icons");
-    println!("cargo:rerun-if-changed=resources/filetype_pack");
     println!("cargo:rerun-if-env-changed=KGEN_BUILD_ID");
     println!("cargo:rerun-if-env-changed=KGEN_RELEASE_TAG");
 
-    let version = env::var("CARGO_PKG_VERSION").expect("Cargo package version");
-    let mut components = version.split(['.', '-', '+']);
-    let version_numbers = [
-        components.next().unwrap_or("1").parse::<u32>().unwrap_or(1),
-        components.next().unwrap_or("0").parse::<u32>().unwrap_or(0),
-        components.next().unwrap_or("0").parse::<u32>().unwrap_or(0),
-    ];
     let build_id = env::var("KGEN_BUILD_ID").unwrap_or_else(|_| "local".to_string());
     if build_id.is_empty()
         || !build_id
@@ -39,6 +27,23 @@ fn main() {
         println!("cargo:rustc-env=KGEN_RELEASE_TAG={tag}");
     }
 
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
+        return;
+    }
+
+    println!("cargo:rerun-if-changed=resources/app.manifest");
+    println!("cargo:rerun-if-changed=resources/kgen-view-logo.png");
+    println!("cargo:rerun-if-changed=resources/toolbar");
+    println!("cargo:rerun-if-changed=resources/capture-icons");
+    println!("cargo:rerun-if-changed=resources/filetype_pack");
+    let version = env::var("CARGO_PKG_VERSION").expect("Cargo package version");
+    let mut components = version.split(['.', '-', '+']);
+    let version_numbers = [
+        components.next().unwrap_or("1").parse::<u32>().unwrap_or(1),
+        components.next().unwrap_or("0").parse::<u32>().unwrap_or(0),
+        components.next().unwrap_or("0").parse::<u32>().unwrap_or(0),
+    ];
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let icon = out.join("kgen-view.ico");
     let rc = out.join("kgen-view.rc");
