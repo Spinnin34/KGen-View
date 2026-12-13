@@ -1,11 +1,15 @@
 use std::{
-    fs,
+    fs::{self, File},
+    io::BufReader,
     path::{Path, PathBuf},
     sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use image::{
+    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
+    codecs::gif::GifDecoder,
+};
 
 use super::archive::ExtractedMember;
 use crate::resources::Reservation;
@@ -14,6 +18,8 @@ const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 100_000;
 const MAX_PREVIEW_DIMENSION: u32 = 2_048;
 const MAX_SVG_BYTES: usize = 64 * 1024 * 1024;
+const MAX_GIF_FRAMES: usize = 512;
+const MAX_GIF_PREVIEW_BYTES: usize = 32 * crate::resources::MIB;
 const SUPPORTED_EXTENSIONS: &[&str] = &[
     "avif", "bmp", "dds", "dib", "exr", "ff", "gif", "hdr", "ico", "jpe", "jpeg", "jpg", "jxl",
     "pbm", "pam", "pgm", "png", "pnm", "ppm", "qoi", "svg", "tga", "tif", "tiff", "webp",
@@ -41,12 +47,20 @@ pub(crate) struct Document {
     pub format: String,
     pub base_preview: RgbaImage,
     pub preview: RgbaImage,
+    pub animation_frames: Vec<AnimationFrame>,
+    pub frame_index: usize,
     pub edits: Vec<Edit>,
     pub undo: Vec<Vec<Edit>>,
     pub redo: Vec<Vec<Edit>>,
     pub changed: bool,
     _preview_memory: Reservation,
     _archive_source: Option<Arc<ExtractedMember>>,
+}
+
+pub(crate) struct AnimationFrame {
+    pub preview: RgbaImage,
+    pub delay: std::time::Duration,
+    _memory: Reservation,
 }
 
 impl Document {
@@ -61,20 +75,29 @@ impl Document {
             .and_then(|value| value.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let (source, size, format) = match extension.as_str() {
+        let (source, size, format, animation_frames) = match extension.as_str() {
+            "gif" => {
+                let (frames, size) = decode_gif_frames(path)?;
+                let first = frames
+                    .first()
+                    .ok_or_else(|| "El GIF no contiene fotogramas decodificables.".to_owned())?
+                    .preview
+                    .clone();
+                (first, size, "GIF".to_owned(), frames)
+            }
             "svg" => {
                 let (source, size) = decode_svg(path, true)?;
-                (source, size, "SVG".to_owned())
+                (source, size, "SVG".to_owned(), Vec::new())
             }
             "jxl" => {
                 let source = decode_jxl(path)?;
                 let size = source.dimensions();
-                (source, size, "JPEG XL".to_owned())
+                (source, size, "JPEG XL".to_owned(), Vec::new())
             }
             _ => {
                 let (source, format) = decode_raster(path)?;
                 let size = source.dimensions();
-                (source, size, format)
+                (source, size, format, Vec::new())
             }
         };
         let (preview, preview_memory) = make_preview_bounded(source)?;
@@ -89,6 +112,8 @@ impl Document {
             format,
             base_preview: preview.clone(),
             preview,
+            animation_frames,
+            frame_index: 0,
             edits: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -108,6 +133,32 @@ impl Document {
 
     pub fn source_lease(&self) -> Option<Arc<ExtractedMember>> {
         self._archive_source.clone()
+    }
+
+    pub fn set_frame(&mut self, index: usize) -> bool {
+        if index >= self.animation_frames.len() || index == self.frame_index {
+            return false;
+        }
+        self.frame_index = index;
+        self.base_preview = self.animation_frames[index].preview.clone();
+        self.rebuild_preview();
+        true
+    }
+
+    pub fn step_frame(&mut self, offset: isize) -> bool {
+        if self.animation_frames.len() < 2 {
+            return false;
+        }
+        let next = (self.frame_index as isize + offset)
+            .rem_euclid(self.animation_frames.len() as isize) as usize;
+        self.set_frame(next)
+    }
+
+    pub fn frame_delay(&self) -> std::time::Duration {
+        self.animation_frames
+            .get(self.frame_index)
+            .map(|frame| frame.delay)
+            .unwrap_or_default()
     }
 
     pub fn view_size(&self) -> (u32, u32) {
@@ -240,6 +291,54 @@ fn decode_raster(path: &Path) -> Result<(RgbaImage, String), String> {
             .unwrap_or("img")
             .to_ascii_uppercase(),
     ))
+}
+
+fn decode_gif_frames(path: &Path) -> Result<(Vec<AnimationFrame>, (u32, u32)), String> {
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let mut decoder = GifDecoder::new(BufReader::new(file)).map_err(|error| error.to_string())?;
+    let dimensions = decoder.dimensions();
+    validate_dimensions(dimensions)?;
+    let decoder_bytes = estimate_decode_bytes(dimensions, ImageFormat::Gif)?;
+    let _decode_memory = crate::resources::cpu_budget()
+        .reserve(decoder_bytes)
+        .map_err(str::to_owned)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_alloc = Some(decoder_bytes as u64);
+    decoder
+        .set_limits(limits)
+        .map_err(|error| error.to_string())?;
+
+    let mut frames = Vec::new();
+    let mut preview_bytes = 0usize;
+    for frame in decoder.into_frames().take(MAX_GIF_FRAMES) {
+        let frame = frame.map_err(|error| error.to_string())?;
+        let (numerator, denominator) = frame.delay().numer_denom_ms();
+        let delay_ms = (numerator / denominator.max(1)).clamp(10, 60_000);
+        let (preview, memory) = match make_preview_bounded(frame.into_buffer()) {
+            Ok(frame) => frame,
+            Err(_) if !frames.is_empty() => break,
+            Err(error) => return Err(error),
+        };
+        let frame_bytes = pixel_bytes(preview.dimensions())?;
+        let next_bytes = preview_bytes
+            .checked_add(frame_bytes)
+            .ok_or_else(|| "La animación GIF requiere demasiada memoria.".to_owned())?;
+        if next_bytes > MAX_GIF_PREVIEW_BYTES && !frames.is_empty() {
+            break;
+        }
+        frames.push(AnimationFrame {
+            preview,
+            delay: std::time::Duration::from_millis(u64::from(delay_ms)),
+            _memory: memory,
+        });
+        preview_bytes = next_bytes;
+    }
+    if frames.is_empty() {
+        return Err("El GIF no contiene fotogramas decodificables.".into());
+    }
+    Ok((frames, dimensions))
 }
 
 fn decode_full(path: &Path) -> Result<RgbaImage, String> {
@@ -627,6 +726,52 @@ mod tests {
             "kgen-linux-image-{}-{sequence}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn animated_gif_frames_play_and_step_independently() {
+        let directory = test_directory();
+        fs::create_dir(&directory).expect("create temporary GIF directory");
+        let path = directory.join("motion.gif");
+        let mut encoder =
+            image::codecs::gif::GifEncoder::new(File::create(&path).expect("create test GIF"));
+        let frames = [
+            image::Frame::from_parts(
+                RgbaImage::from_pixel(2, 1, image::Rgba([255, 0, 0, 255])),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(100, 1),
+            ),
+            image::Frame::from_parts(
+                RgbaImage::from_pixel(2, 1, image::Rgba([0, 0, 255, 255])),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(200, 1),
+            ),
+        ];
+        encoder.encode_frames(frames).expect("encode animated GIF");
+        drop(encoder);
+
+        let mut document = Document::load(&path).expect("load animated GIF");
+        assert_eq!(document.animation_frames.len(), 2);
+        assert_eq!(
+            document.frame_delay(),
+            std::time::Duration::from_millis(100)
+        );
+        assert!(document.step_frame(1));
+        assert_eq!(
+            document.frame_delay(),
+            std::time::Duration::from_millis(200)
+        );
+        assert_eq!(
+            document.preview.get_pixel(0, 0),
+            &image::Rgba([0, 0, 255, 255])
+        );
+        assert!(document.step_frame(1));
+        assert_eq!(document.frame_index, 0);
+
+        drop(document);
+        fs::remove_dir_all(directory).expect("remove temporary GIF directory");
     }
 
     #[test]

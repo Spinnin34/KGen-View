@@ -79,6 +79,8 @@ struct LinuxViewer {
     slideshow: bool,
     slideshow_interval: Duration,
     last_slideshow_tick: Instant,
+    animation_playing: bool,
+    last_animation_tick: Instant,
     startup_path: Option<PathBuf>,
 }
 
@@ -105,6 +107,8 @@ impl LinuxViewer {
             slideshow: false,
             slideshow_interval: Duration::from_secs(3),
             last_slideshow_tick: Instant::now(),
+            animation_playing: true,
+            last_animation_tick: Instant::now(),
             startup_path,
         };
         viewer
@@ -336,6 +340,8 @@ impl LinuxViewer {
                             self.catalog = catalog;
                             self.archive = archive;
                             self.archive_index = archive_index;
+                            self.last_animation_tick = Instant::now();
+                            self.animation_playing = true;
                             self.texture = None;
                             self.zoom = None;
                             self.crop_mode = false;
@@ -393,10 +399,10 @@ impl LinuxViewer {
             self.redo();
         }
         if shortcuts.4 {
-            self.navigate(-1, ctx);
+            self.step_frame_or_navigate(-1, ctx);
         }
         if shortcuts.5 {
-            self.navigate(1, ctx);
+            self.step_frame_or_navigate(1, ctx);
         }
         if shortcuts.6 {
             if let Some(path) = self.catalog.first() {
@@ -437,6 +443,29 @@ impl LinuxViewer {
         }
         if let Some(path) = self.catalog.adjacent_wrapped(offset) {
             self.start_open(path, ctx);
+        }
+    }
+
+    fn step_frame(&mut self, offset: isize) {
+        if self
+            .document
+            .as_mut()
+            .is_some_and(|document| document.step_frame(offset))
+        {
+            self.texture = None;
+            self.last_animation_tick = Instant::now();
+        }
+    }
+
+    fn step_frame_or_navigate(&mut self, offset: isize, ctx: &egui::Context) {
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|document| document.animation_frames.len() > 1)
+        {
+            self.step_frame(offset);
+        } else {
+            self.navigate(offset, ctx);
         }
     }
 
@@ -507,6 +536,18 @@ impl LinuxViewer {
                 .clicked()
             {
                 self.navigate(1, ctx);
+            }
+            if self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.animation_frames.len() > 1)
+            {
+                if ui.button("Fotograma anterior").clicked() {
+                    self.step_frame(-1);
+                }
+                if ui.button("Fotograma siguiente").clicked() {
+                    self.step_frame(1);
+                }
             }
             ui.separator();
             if ui
@@ -632,6 +673,21 @@ impl LinuxViewer {
             {
                 self.slideshow = !self.slideshow;
                 self.last_slideshow_tick = Instant::now();
+            }
+            if self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.animation_frames.len() > 1)
+                && ui
+                    .button(if self.animation_playing {
+                        "Pausar GIF"
+                    } else {
+                        "Reproducir GIF"
+                    })
+                    .clicked()
+            {
+                self.animation_playing = !self.animation_playing;
+                self.last_animation_tick = Instant::now();
             }
         });
     }
@@ -770,14 +826,24 @@ impl LinuxViewer {
                             .map(|index| format!(" · {} / {}", index + 1, self.catalog.files.len()))
                     })
                     .unwrap_or_default();
+                let frame = if document.animation_frames.len() > 1 {
+                    format!(
+                        " · fotograma {} / {}",
+                        document.frame_index + 1,
+                        document.animation_frames.len()
+                    )
+                } else {
+                    String::new()
+                };
                 ui.label(format!(
-                    "{}{} · {} × {} · {}{}",
+                    "{}{} · {} × {} · {}{}{}",
                     document.format,
                     if document.changed { " *" } else { "" },
                     current_size.0,
                     current_size.1,
                     human_bytes(document.file_size),
                     index,
+                    frame,
                 ));
                 ui.separator();
                 ui.label(display_source(document));
@@ -815,6 +881,13 @@ impl LinuxViewer {
                 if document.changed {
                     ui.label("Hay cambios pendientes de guardar.");
                 }
+                if document.animation_frames.len() > 1 {
+                    ui.label(format!(
+                        "Fotograma: {} / {}",
+                        document.frame_index + 1,
+                        document.animation_frames.len()
+                    ));
+                }
             });
         self.show_information = open;
     }
@@ -847,6 +920,23 @@ impl LinuxViewer {
             self.navigate(1, ctx);
         }
     }
+
+    fn tick_animation(&mut self, ctx: &egui::Context) {
+        if !self.animation_playing {
+            return;
+        }
+        let Some(document) = &self.document else {
+            return;
+        };
+        if document.animation_frames.len() < 2 {
+            return;
+        }
+        let delay = document.frame_delay();
+        ctx.request_repaint_after(delay);
+        if self.last_animation_tick.elapsed() >= delay {
+            self.step_frame(1);
+        }
+    }
 }
 
 impl eframe::App for LinuxViewer {
@@ -858,6 +948,7 @@ impl eframe::App for LinuxViewer {
         self.poll_workers(&ctx);
         self.handle_shortcuts(&ctx);
         self.tick_slideshow(&ctx);
+        self.tick_animation(&ctx);
 
         ui.vertical(|ui| {
             self.draw_toolbar(ui, &ctx);

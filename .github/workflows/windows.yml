@@ -70,38 +70,31 @@ jobs:
           import sys
 
           diagnostics = 0
-          plain_errors = []
+          plain_lines = []
           with open(sys.argv[1], encoding="utf-8") as log:
               for line in log:
                   try:
                       event = json.loads(line)
                   except json.JSONDecodeError:
-                      lowered = line.lower()
-                      if any(marker in lowered for marker in ("error", "failed", "not found", "no such")):
-                          plain_errors.append(line.strip())
+                      plain_lines.append(line.strip())
                       continue
-                  if event.get("reason") != "compiler-message":
-                      continue
-                  diagnostic = event.get("message", {})
-                  if diagnostic.get("level") not in {"error", "warning"}:
-                      continue
-                  diagnostics += 1
-                  spans = diagnostic.get("spans", [])
-                  span = next((item for item in spans if item.get("is_primary")), None)
-                  if span:
-                      location = (
-                          f" file={span['file_name']},line={span['line_start']}"
-                          f",col={span['column_start']}"
-                      )
-                  else:
-                      location = ""
-                  message = diagnostic.get("message", "Clippy diagnostic")
-                  print(f"::{diagnostic['level']}{location}::{message}")
+                  if event.get("reason") == "compiler-message":
+                      diagnostic = event.get("message", {})
+                      level = diagnostic.get("level")
+                      if level not in {"error", "warning", "failure-note"}:
+                          continue
+                      diagnostics += 1
+                      message = diagnostic.get("message", "Clippy diagnostic")
+                      annotation = "warning" if level == "warning" else "error"
+                      print(f"::{annotation}::{message}")
+                  elif event.get("reason") == "build-finished" and not event.get("success", True):
+                      plain_lines.append("Cargo reported that the build failed.")
           if diagnostics == 0:
-              for message in plain_errors[-25:]:
-                  print(f"::error::{message.strip().replace('%', '%25')}")
-          if diagnostics == 0 and not plain_errors:
-              print("::error::Clippy failed without emitting structured diagnostics; inspect the Clippy step log.")
+              for message in plain_lines[-40:]:
+                  if message:
+                      print(f"::error::{message.replace('%', '%25')}")
+          if diagnostics == 0 and not plain_lines:
+              print("::error::Clippy failed without emitting diagnostics; inspect the Clippy step log.")
           PY
           exit "$clippy_status"
       - name: Tests
