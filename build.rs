@@ -34,11 +34,10 @@ fn main() {
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
-        return;
+    } else {
+        #[cfg(windows)]
+        build_windows_resources();
     }
-
-    #[cfg(windows)]
-    build_windows_resources();
 }
 
 #[cfg(windows)]
