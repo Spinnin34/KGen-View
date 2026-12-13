@@ -346,20 +346,27 @@ fn esgan_install_check() -> ImageResult<()> {
         delay_ms: 50,
         pixels: crate::resources::PixelBuffer::from_vec([40, 90, 160, 255].repeat(4096))?,
     };
-    let output = run(
-        &frame,
-        Engine {
-            model: "KGen-Portrait_x4",
-            scale: 4,
-            tile: 64,
-            tta: false,
-        },
-        &|| false,
-    )?;
-    assert_eq!(
-        (output.width, output.height, output.delay_ms),
-        (256, 256, 50)
-    );
+    for model in [
+        "KGen-Portrait_x4",
+        "KGen-PhotoCleanEdge_x4",
+        "KGen-AnimeCleanEdge_x4",
+    ] {
+        let output = run(
+            &frame,
+            Engine {
+                model,
+                scale: 4,
+                tile: 64,
+                tta: false,
+            },
+            &|| false,
+        )?;
+        assert_eq!(
+            (output.width, output.height, output.delay_ms),
+            (256, 256, 50),
+            "Unexpected output for {model}"
+        );
+    }
     unsafe { CoUninitialize() };
     Ok(())
 }
