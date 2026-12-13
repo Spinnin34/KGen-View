@@ -191,7 +191,7 @@ jobs:
 
   publish:
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    needs: [quality, debian-quality]
+    needs: quality
     runs-on: windows-latest
     timeout-minutes: 30
     outputs:
@@ -273,9 +273,31 @@ jobs:
           & gh @arguments
           if ($LASTEXITCODE -ne 0) { throw 'No se pudo publicar la release de GitHub.' }
 
+  linux-desktop:
+    needs: debian-quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: kgen-view-debian-amd64
+          path: package
+      - name: Install package and open image, comic and PDF
+        run: |
+          docker run --rm -v "$PWD/package:/package:ro" \
+            -v "$PWD/scripts/check-linux-desktop.sh:/check.sh:ro" \
+            '${{ matrix.distro }}' bash /check.sh
+
   publish-debian:
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    needs: [debian-quality, publish]
+    needs: [linux-desktop, publish]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:

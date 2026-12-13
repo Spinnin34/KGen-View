@@ -144,7 +144,6 @@ fn run_worker(
                         repaint.request_repaint();
                     }
                     Err(message) => {
-                        document = None;
                         let _ = events.send(PdfEvent::Failed {
                             generation,
                             message,

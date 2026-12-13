@@ -1,6 +1,8 @@
 # KGen View en Debian
 
-La versión Linux es un port nativo beta para Debian 12 o posterior en `amd64`.
+La versión Linux es una beta nativa para Ubuntu 22.04 y 24.04 y Debian 12 en `amd64`.
+El mismo paquete sirve para Ubuntu y Debian. Antes de adjuntarlo, GitHub Actions
+lo instala en entornos limpios y abre un PNG, un PDF y un CBZ en X11 virtual.
 GitHub Actions crea el paquete `KGenView-Debian-amd64.deb` al publicar una beta
 o una versión estable. Descárgalo desde los recursos de la versión en GitHub
 Releases e instálalo con:
@@ -31,7 +33,10 @@ uno configurado.
   historial de edición. Exporta el resultado a un formato de imagen disponible.
 - Lee PDF con navegación por páginas, zoom y búsqueda de texto.
 - Incluye zoom, vista de información, pantalla completa, presentación y apertura
-  mediante arrastrar y soltar.
+  mediante arrastrar y soltar. Arrastra la imagen o el PDF ampliado para
+  desplazarte. Pulsa F para volver a ver el contenido completo.
+  Si cambias de archivo o cierras con ediciones pendientes, puedes volver a
+  la imagen para guardarla o descartar los cambios.
 
 Atajos principales: `Ctrl+O` abre, `Ctrl+Mayús+S` guarda como, `Ctrl+Z` deshace,
 `Ctrl+Y` rehace, las flechas recorren imágenes o páginas, `F` ajusta la imagen,

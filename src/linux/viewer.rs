@@ -63,7 +63,17 @@ pub(super) fn run() -> eframe::Result {
     )
 }
 
+enum Transition {
+    Open(PathBuf),
+    Member(ArchiveCatalog, usize),
+    Close,
+}
+
 struct LinuxViewer {
+    pending: Option<Transition>,
+    pan: Vec2,
+    fit_scale: f32,
+    saving: bool,
     sender: Sender<WorkerEvent>,
     receiver: Receiver<WorkerEvent>,
     pdf_events: Receiver<PdfEvent>,
@@ -116,6 +126,10 @@ impl LinuxViewer {
         let (sender, receiver) = mpsc::channel();
         let (pdf_sender, pdf_events) = mpsc::channel();
         Self {
+            pending: None,
+            pan: Vec2::ZERO,
+            fit_scale: 1.0,
+            saving: false,
             sender,
             receiver,
             pdf_events,
@@ -157,6 +171,32 @@ impl LinuxViewer {
         }
     }
 
+    fn request(&mut self, action: Transition, ctx: &egui::Context) {
+        if self.loading || self.pending.is_some() {
+            return;
+        }
+        if self.document.as_ref().is_some_and(|doc| doc.changed) {
+            self.slideshow = false;
+            self.pending = Some(action);
+            ctx.request_repaint();
+        } else {
+            self.proceed(action, ctx);
+        }
+    }
+
+    fn proceed(&mut self, action: Transition, ctx: &egui::Context) {
+        match action {
+            Transition::Open(path) => self.start_open(path, ctx),
+            Transition::Member(archive, index) => {
+                self.start_open_archive_member(archive, index, ctx)
+            }
+            Transition::Close => {
+                self.document = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
     fn start_open(&mut self, path: PathBuf, ctx: &egui::Context) {
         if crate::catalog::is_video(&path) {
             self.status = match Command::new("xdg-open").arg(&path).spawn() {
@@ -182,7 +222,6 @@ impl LinuxViewer {
         let sender = self.sender.clone();
         let repaint = ctx.clone();
         self.loading = true;
-        self.pdf = None;
         self.status = format!(
             "Abriendo {}…",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -334,6 +373,9 @@ impl LinuxViewer {
     }
 
     fn start_save(&mut self, destination: PathBuf, ctx: &egui::Context) {
+        if self.loading {
+            return;
+        }
         let Some(document) = &self.document else {
             return;
         };
@@ -346,6 +388,7 @@ impl LinuxViewer {
         let expected_size = document.file_size;
         let expected_modified = document.modified;
         let edits = document.edits.clone();
+        self.saving = true;
         self.loading = true;
         self.status = format!(
             "Guardando {}…",
@@ -375,6 +418,7 @@ impl LinuxViewer {
             });
         if let Err(error) = result {
             self.loading = false;
+            self.saving = false;
             self.status = format!("No se pudo iniciar el guardado: {error}");
         }
     }
@@ -391,7 +435,7 @@ impl LinuxViewer {
             .add_filter("Archivos admitidos", &extensions)
             .pick_file()
         {
-            self.start_open(path, ctx);
+            self.request(Transition::Open(path), ctx);
         }
     }
 
@@ -439,6 +483,9 @@ impl LinuxViewer {
                                 display_source(&document)
                             )));
                             self.document = Some(document);
+                            self.show_resize = false;
+                            self.show_canvas = false;
+                            self.pan = Vec2::ZERO;
                             self.catalog = catalog;
                             self.archive = archive;
                             self.archive_index = archive_index;
@@ -449,7 +496,7 @@ impl LinuxViewer {
                             self.crop_mode = false;
                             self.crop_drag = None;
                         }
-                        Err(error) => self.status = error,
+                        Err(error) => self.status = format!("No se pudo abrir: {error}"),
                     }
                 }
                 WorkerEvent::Saved {
@@ -457,10 +504,16 @@ impl LinuxViewer {
                     path,
                     result,
                 } if generation == self.generation => {
+                    self.saving = false;
                     self.loading = false;
                     match result {
-                        Ok(()) => self.start_open(path, ctx),
-                        Err(error) => self.status = error,
+                        Ok(()) => {
+                            if let Some(doc) = &mut self.document {
+                                doc.changed = false;
+                            }
+                            self.start_open(path, ctx);
+                        }
+                        Err(error) => self.status = format!("No se pudo guardar: {error}"),
                     }
                 }
                 WorkerEvent::Opened { .. } | WorkerEvent::Saved { .. } => {}
@@ -529,7 +582,7 @@ impl LinuxViewer {
                     message,
                 } if generation == self.generation => {
                     self.loading = false;
-                    self.status = message;
+                    self.status = format!("No se pudo procesar el PDF: {message}");
                 }
                 PdfEvent::Opened { .. }
                 | PdfEvent::Rendered { .. }
@@ -581,14 +634,14 @@ impl LinuxViewer {
             if self.pdf.is_some() {
                 self.request_pdf_page(0, ctx);
             } else if let Some(path) = self.catalog.first() {
-                self.start_open(path, ctx);
+                self.request(Transition::Open(path), ctx);
             }
         }
         if shortcuts.7 {
             if let Some(pdf) = self.pdf.as_ref() {
                 self.request_pdf_page(pdf.page_count.saturating_sub(1), ctx);
             } else if let Some(path) = self.catalog.last() {
-                self.start_open(path, ctx);
+                self.request(Transition::Open(path), ctx);
             }
         }
         if shortcuts.8 {
@@ -615,15 +668,18 @@ impl LinuxViewer {
         if let (Some(archive), Some(index)) = (&self.archive, self.archive_index)
             && let Some(next) = archive.adjacent_index(index, offset)
         {
-            self.start_open_archive_member(archive.clone(), next, ctx);
+            self.request(Transition::Member(archive.clone(), next), ctx);
             return;
         }
         if let Some(path) = self.catalog.adjacent_wrapped(offset) {
-            self.start_open(path, ctx);
+            self.request(Transition::Open(path), ctx);
         }
     }
 
     fn request_pdf_page(&mut self, page: usize, ctx: &egui::Context) {
+        if self.loading {
+            return;
+        }
         let Some(pdf) = self.pdf.as_ref() else {
             return;
         };
@@ -647,6 +703,9 @@ impl LinuxViewer {
     }
 
     fn search_pdf(&mut self) {
+        if self.loading || self.pdf_search.trim().is_empty() {
+            return;
+        }
         let Some(pdf) = self.pdf.as_ref() else {
             return;
         };
@@ -907,7 +966,7 @@ impl LinuxViewer {
                                 } else {
                                     self.canvas_fill
                                 };
-                                apply = Some((width, height, fill.to_array()));
+                                apply = Some((width, height, fill.to_srgba_unmultiplied()));
                                 close = true;
                             }
                             _ => {
@@ -1077,22 +1136,32 @@ impl LinuxViewer {
                 self.zoom = None;
             }
             if ui
-                .add_enabled(self.document.is_some(), egui::Button::new("100 %"))
+                .add_enabled(
+                    self.document.is_some() || self.pdf.is_some(),
+                    egui::Button::new("100 %"),
+                )
                 .clicked()
             {
                 self.zoom = Some(1.0);
             }
             if ui
-                .add_enabled(self.document.is_some(), egui::Button::new("−"))
+                .add_enabled(
+                    self.document.is_some() || self.pdf.is_some(),
+                    egui::Button::new("−"),
+                )
                 .clicked()
             {
-                self.zoom = Some(self.zoom.unwrap_or(1.0).max(0.1) / 1.2);
+                self.zoom =
+                    Some((self.zoom.unwrap_or(self.fit_scale) / 1.2).max(self.fit_scale.min(0.05)));
             }
             if ui
-                .add_enabled(self.document.is_some(), egui::Button::new("+"))
+                .add_enabled(
+                    self.document.is_some() || self.pdf.is_some(),
+                    egui::Button::new("+"),
+                )
                 .clicked()
             {
-                self.zoom = Some((self.zoom.unwrap_or(1.0) * 1.2).min(16.0));
+                self.zoom = Some((self.zoom.unwrap_or(self.fit_scale) * 1.2).min(16.0));
             }
             if ui.button("Información").clicked() {
                 self.show_information = true;
@@ -1206,9 +1275,12 @@ impl LinuxViewer {
         let fit_scale = (canvas.width() / logical_size.0 as f32)
             .min(canvas.height() / logical_size.1 as f32)
             .min(1.0);
-        let scale = self.zoom.unwrap_or(fit_scale).clamp(0.05, 16.0);
+        self.fit_scale = fit_scale;
+        let scale = self.zoom.unwrap_or(fit_scale);
         let display_size = Vec2::new(logical_size.0 as f32 * scale, logical_size.1 as f32 * scale);
-        let image_rect = Rect::from_center_size(canvas.center(), display_size);
+        let limit = ((display_size - canvas.size()) * 0.5).max(Vec2::ZERO);
+        self.pan = self.pan.clamp(-limit, limit);
+        let image_rect = Rect::from_center_size(canvas.center() + self.pan, display_size);
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         ui.painter()
             .with_clip_rect(canvas)
@@ -1216,12 +1288,12 @@ impl LinuxViewer {
         let response = ui.interact(
             image_rect.intersect(canvas),
             ui.make_persistent_id("kgen-image-canvas"),
-            if self.crop_mode && self.document.is_some() {
-                Sense::click_and_drag()
-            } else {
-                Sense::hover()
-            },
+            Sense::click_and_drag(),
         );
+        if !self.crop_mode && response.dragged() {
+            self.pan += response.drag_delta();
+            ctx.request_repaint();
+        }
         if self.crop_mode && self.document.is_some() {
             if response.drag_started()
                 && let Some(position) = response.interact_pointer_pos()
@@ -1406,7 +1478,7 @@ impl LinuxViewer {
     }
 
     fn tick_slideshow(&mut self, ctx: &egui::Context) {
-        if !self.slideshow {
+        if !self.slideshow || self.loading {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -1441,15 +1513,49 @@ impl eframe::App for LinuxViewer {
             self.start_open(path, &ctx);
         }
         self.poll_workers(&ctx);
-        self.handle_shortcuts(&ctx);
+        if ctx.input(|i| i.viewport().close_requested())
+            && (self.saving || self.document.as_ref().is_some_and(|d| d.changed))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.request(Transition::Close, &ctx);
+        }
+        if self.pending.is_some() {
+            egui::Modal::new(egui::Id::unique("leave")).show(&ctx, |ui| {
+                ui.heading("Hay cambios sin guardar");
+                ui.label("Si continúas se perderán las ediciones de esta imagen.");
+                ui.horizontal(|ui| {
+                    if ui.button("Volver a la imagen").clicked() {
+                        self.pending = None;
+                    }
+                    if ui.button("Descartar y continuar").clicked()
+                        && let Some(action) = self.pending.take()
+                    {
+                        self.proceed(action, &ctx);
+                    }
+                });
+            });
+            if self.pending.is_none() {
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if !self.loading {
+            self.handle_shortcuts(&ctx);
+        }
         self.tick_slideshow(&ctx);
         self.tick_animation(&ctx);
 
         ui.vertical(|ui| {
+            if self.loading {
+                ui.disable();
+            }
             self.draw_toolbar(ui, &ctx);
             ui.separator();
             self.draw_canvas(ui, &ctx);
         });
+        if self.loading {
+            return;
+        }
         self.show_information(&ctx);
         self.show_resize_dialog(&ctx);
         self.show_canvas_dialog(&ctx);
@@ -1464,7 +1570,7 @@ impl eframe::App for LinuxViewer {
                 .collect::<Vec<_>>()
         });
         if let Some(path) = dropped_files.into_iter().next() {
-            self.start_open(path, &ctx);
+            self.request(Transition::Open(path), &ctx);
         }
     }
 }
@@ -1506,7 +1612,23 @@ fn display_source(document: &Document) -> String {
     }
 }
 
-#[allow(dead_code)]
-fn _is_image_path(path: &Path) -> bool {
-    image::is_supported(path)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigating_or_closing_requires_a_decision_after_editing() -> Result<(), String> {
+        let ctx = egui::Context::default();
+        let mut viewer = LinuxViewer::new(None);
+        viewer.document = Some(Document::load(Path::new("resources/kgen-view-logo.png"))?);
+        viewer.apply_edit(Edit::FlipHorizontal);
+        viewer.slideshow = true;
+        viewer.request(Transition::Open("next.pdf".into()), &ctx);
+        assert!(matches!(viewer.pending.take(), Some(Transition::Open(_))));
+        assert!(!viewer.slideshow && !viewer.loading);
+        viewer.request(Transition::Close, &ctx);
+        assert!(matches!(viewer.pending, Some(Transition::Close)));
+        assert!(viewer.document.as_ref().is_some_and(|doc| doc.changed));
+        Ok(())
+    }
 }

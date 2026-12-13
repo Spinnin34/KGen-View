@@ -683,7 +683,7 @@ fn apply_canvas_to_image(
     }
 
     let mut output = RgbaImage::from_pixel(output_size.0, output_size.1, Rgba(fill));
-    image::imageops::overlay(
+    image::imageops::replace(
         &mut output,
         &image,
         horizontal.offset(source_width, output_size.0),
@@ -1008,6 +1008,7 @@ mod tests {
         );
         assert_eq!(expanded.dimensions(), (5, 4));
         assert_eq!(expanded.get_pixel(0, 0), &Rgba([90, 80, 70, 60]));
+        assert_eq!(expanded.get_pixel(1, 1), &Rgba([0; 4]));
         assert_eq!(expanded.get_pixel(2, 2), &Rgba([10, 20, 30, 255]));
         assert_eq!(expanded.get_pixel(3, 2), &Rgba([40, 50, 60, 255]));
 

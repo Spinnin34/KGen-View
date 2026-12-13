@@ -51,7 +51,7 @@ Architecture: amd64
 Installed-Size: $installed_size
 Maintainer: Spinnin34 <123275059+Spinnin34@users.noreply.github.com>
 Homepage: https://github.com/Spinnin34/KGen-View
-Depends: libc6 (>= 2.35), libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgcc-s1, libgl1, libstdc++6, libwayland-client0, libx11-6, libxkbcommon0, shared-mime-info, xdg-utils
+Depends: libc6 (>= 2.35), libdbus-1-3, libegl1, libegl-mesa0, libfontconfig1, libfreetype6, libgcc-s1, libgl1, libgl1-mesa-dri, libglx-mesa0, libstdc++6, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon-x11-0, libxkbcommon0, shared-mime-info, xdg-utils
 Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-kde | zenity
 Suggests: mpv | vlc
 Description: Native image and PDF viewer
