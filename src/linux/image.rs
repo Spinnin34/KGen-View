@@ -509,7 +509,7 @@ fn estimate_decode_bytes(
     let bytes_per_pixel = match format {
         ImageFormat::OpenExr | ImageFormat::Tiff => 16,
         ImageFormat::Hdr => 12,
-        ImageFormat::Farbfeld | ImageFormat::Pnm | ImageFormat::Png => 8,
+        ImageFormat::Farbfeld | ImageFormat::Gif | ImageFormat::Pnm | ImageFormat::Png => 8,
         _ => 4,
     };
     usize::try_from(
@@ -828,6 +828,11 @@ mod tests {
     fn crop_bounds_scale_outward_to_preview_pixels() {
         assert_eq!(scale_bounds((1, 1, 4, 3), (4, 4), (2, 2)), (0, 0, 2, 2));
         assert_eq!(scale_bounds((2, 2, 8, 8), (8, 8), (4, 4)), (1, 1, 4, 4));
+    }
+
+    #[test]
+    fn gif_decode_budget_includes_partial_frame_compositing() {
+        assert_eq!(estimate_decode_bytes((2, 1), ImageFormat::Gif), Ok(16));
     }
 
     #[test]
