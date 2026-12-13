@@ -390,7 +390,11 @@ mod tests {
             MediaKind::Image,
         );
         let mut second = first.clone();
-        second.update_index(Path::new("C:/PHOTOS/IMAGE050000.PNG"));
+        #[cfg(windows)]
+        let current_path = Path::new("C:/PHOTOS/IMAGE050000.PNG");
+        #[cfg(not(windows))]
+        let current_path = Path::new("C:/photos/image050000.png");
+        second.update_index(current_path);
         assert_eq!(first.index, Some(99999));
         assert_eq!(second.index, Some(50000));
         first.remove(Path::new("C:/photos/image050000.png"));
@@ -400,6 +404,8 @@ mod tests {
             second.adjacent_wrapped(1),
             Some(PathBuf::from("C:/photos/image050001.png"))
         );
+        #[cfg(not(windows))]
+        assert!(!second.contains(Path::new("C:/PHOTOS/IMAGE050000.PNG")));
     }
 
     #[test]
