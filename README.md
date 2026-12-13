@@ -290,17 +290,17 @@ KGen View se distribuye bajo la licencia MIT. Consulta [LICENSE](LICENSE) para v
 
 ## Reescalado opcional con KGen ESGAN
 
-En **Redimensionar imagen**, elige **Local** para ajustar manualmente las dimensiones sin descargas. Para ampliar con IA, elige un modelo y después **2×** o **4×**. Cada perfil indica su especialidad y su escala nativa. RealESRGAN Plus selecciona los pesos correspondientes al factor elegido. Si la escala nativa de otra red es distinta, el motor ajusta el resultado. La salida admite hasta 32 megapíxeles.
+En **Redimensionar imagen**, elige **Local** para ajustar manualmente las dimensiones sin descargas. Para ampliar con IA, elige un modelo y después **2×** o **4×**. Cada perfil indica su especialidad y su escala nativa. Los perfiles opcionales **Photo Clean Edge** y **Anime Clean Edge** se ajustaron para limpiar ruido, desenfoque y JPEG en fotografía o anime; las variantes compactas siguen disponibles cuando importa más la velocidad. RealESRGAN Plus selecciona los pesos correspondientes al factor elegido. Si la escala nativa de otra red es distinta, el motor ajusta el resultado. La salida admite hasta 32 megapíxeles.
 
 **Generar** guarda un PNG junto al archivo local y abre la copia. Por ejemplo, al ampliar foto.jpg dos veces con Portrait a 4× se crean foto_Portrait_4x_001.png y foto_Portrait_4x_002.png. No se sobrescribe el original. Guarda primero las imágenes sin ruta propia en una carpeta con permiso de escritura. El modo local conserva el flujo de edición manual.
 
 ### Instalación y actualizaciones
 
-Al instalar un perfil se descargan desde [GitHub](https://github.com/Spinnin34/KGen-ESGAN) el motor, DirectML y los pesos elegidos. El botón **Descargar todos los modelos** permite instalar los 15 archivos FP16 y el motor compartido (hasta 163 MB). Cuando están disponibles todos los archivos de la versión aprobada, desaparece la fila de descargas. El visor funciona sin conexión con los perfiles instalados.
+Al instalar un perfil se descargan desde [GitHub](https://github.com/Spinnin34/KGen-ESGAN) el motor, DirectML y los pesos elegidos. El botón **Descargar todos los modelos** instala los 17 archivos FP16 y el motor compartido (unos 207 MB en total). También se puede instalar un perfil a la vez; KGen ESGAN no es obligatorio y el modo local sigue funcionando sin conexión. Cuando están disponibles todos los archivos de la versión aprobada, desaparece la fila de descargas. El visor funciona sin conexión con los perfiles instalados.
 
 El catálogo de cada versión del visor incluye las huellas SHA-256. Si se requiere otra versión aparece **Actualizar**. La verificación se realiza antes del uso y una copia dañada se descarga de nuevo. Para desinstalar cierra el visor y elimina la versión correspondiente de %LOCALAPPDATA%\KGenESGAN. El instalador independiente comparte esta ubicación.
 
 Durante el procesamiento se conserva la imagen de fondo con una onda diagonal y un GIF animado. La capa se desvanece al finalizar.
-### Perfiles de detalle 0.1.1
+### Perfiles de detalle 0.1.2
 
 Portrait, Photo y Anime Refined combinan la red específica con SPAN y un realce limitado de luminancia. Prueba primero sin marcar la nitidez adicional. La mejora de textura aumenta el tiempo de proceso y puede acentuar ruido. [Ver mediciones y condiciones](https://github.com/Spinnin34/KGen-ESGAN/blob/main/benchmarks/DETAIL.md). El visor puede reutilizar archivos de la versión 0.1.0 si coinciden tamaño y SHA-256. Conserva esa carpeta para seguir usando los componentes compartidos sin conexión.

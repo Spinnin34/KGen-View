@@ -29,7 +29,7 @@ const ENGINE: i32 = 223;
 const TILE: i32 = 224;
 const SCALE: i32 = 225;
 const HINT: i32 = 227;
-const MODELS: [(&str, &str, &str, &str); 14] = [
+const MODELS: [(&str, &str, &str, &str); 16] = [
     (
         "KGen-Portrait_x4",
         "Portrait",
@@ -43,10 +43,22 @@ const MODELS: [(&str, &str, &str, &str); 14] = [
         "Anime · defined lines",
     ),
     (
+        "KGen-AnimeCleanEdge_x4",
+        "Anime Clean Edge",
+        "Anime · reduce ruido y conserva líneas",
+        "Anime · denoise while preserving lines",
+    ),
+    (
         "KGen-Photo_x4",
         "Photo",
         "Fotos · texturas nítidas",
         "Photos · crisp textures",
+    ),
+    (
+        "KGen-PhotoCleanEdge_x4",
+        "Photo Clean Edge",
+        "Fotos · reduce ruido y conserva bordes",
+        "Photos · denoise while preserving edges",
     ),
     (
         "KGen-Fusion_x4",

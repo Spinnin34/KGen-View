@@ -1,14 +1,18 @@
 {
   "schema": 1,
-  "version": "v0.1.1",
+  "version": "v0.1.2",
   "files": {
     "kgen.exe": {
-      "size": 22892544,
-      "sha256": "8d53ed8546b44ebe3f4de8af9e01317b40104cbb4af39d9ec153645259ef7ddc"
+      "size": 22896128,
+      "sha256": "44fbb5e1e4e22681458d8952c168b570e961c2bf64fc22d3d7d02cc509af04cc"
     },
     "DirectML.dll": {
       "size": 18527776,
       "sha256": "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
+    },
+    "KGen-AnimeCleanEdge_x4.onnx": {
+      "size": 8959174,
+      "sha256": "b58d5915e494cc05925a392b8e7ac915369e373f7cb6b2c71546225e3a99b790"
     },
     "KGen-AnimeDetail_x4.onnx": {
       "size": 105225,
@@ -29,6 +33,10 @@
     "KGen-Photo_x4.onnx": {
       "size": 2115809,
       "sha256": "c48c25551120adfcd818fd7d394aaa5f7a6acaeef0f8fb33b618e06906420931"
+    },
+    "KGen-PhotoCleanEdge_x4.onnx": {
+      "size": 33484483,
+      "sha256": "8bb2260160a4d95be1d901184e5c7e70927d023239918258176e951041017ee7"
     },
     "KGen-Portrait_x4.onnx": {
       "size": 973855,
