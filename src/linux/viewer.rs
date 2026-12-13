@@ -674,20 +674,20 @@ impl LinuxViewer {
     }
 
     fn undo(&mut self) {
-        if let Some(document) = self.document.as_mut() {
-            if document.undo() {
-                self.texture = None;
-                self.status = "Se deshizo la edición".to_owned();
-            }
+        if let Some(document) = self.document.as_mut()
+            && document.undo()
+        {
+            self.texture = None;
+            self.status = "Se deshizo la edición".to_owned();
         }
     }
 
     fn redo(&mut self) {
-        if let Some(document) = self.document.as_mut() {
-            if document.redo() {
-                self.texture = None;
-                self.status = "Se rehizo la edición".to_owned();
-            }
+        if let Some(document) = self.document.as_mut()
+            && document.redo()
+        {
+            self.texture = None;
+            self.status = "Se rehizo la edición".to_owned();
         }
     }
 
