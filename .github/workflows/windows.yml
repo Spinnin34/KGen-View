@@ -137,7 +137,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"
+          cargo test --locked -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/test.log"
           test_status=${PIPESTATUS[0]}
           if [[ $test_status -ne 0 ]]; then
             {
