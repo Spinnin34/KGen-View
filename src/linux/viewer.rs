@@ -18,20 +18,20 @@ use super::{
     pdf::{PdfEvent, PdfPageImage, PdfWorker},
 };
 
+type OpenedResult = Result<
+    (
+        Document,
+        FolderCatalog,
+        Option<ArchiveCatalog>,
+        Option<usize>,
+    ),
+    String,
+>;
+
 enum WorkerEvent {
     Opened {
         generation: u64,
-        result: Box<
-            Result<
-                (
-                    Document,
-                    FolderCatalog,
-                    Option<ArchiveCatalog>,
-                    Option<usize>,
-                ),
-                String,
-            >,
-        >,
+        result: Box<OpenedResult>,
     },
     Saved {
         generation: u64,
