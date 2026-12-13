@@ -32,4 +32,3 @@ Source: $download_url
 Archive SHA-256: $archive_hash
 The upstream license and third-party notices are included in LICENSE and licenses/.
 EOF
-
