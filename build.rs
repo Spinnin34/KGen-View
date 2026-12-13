@@ -1,7 +1,12 @@
-use std::{env, fs, path::PathBuf};
+use std::env;
 
+#[cfg(windows)]
+use std::{fs, path::PathBuf};
+
+#[cfg(windows)]
 #[path = "build/filetypes.rs"]
 mod filetypes;
+#[cfg(windows)]
 #[path = "src/formats.rs"]
 mod formats;
 
@@ -32,6 +37,12 @@ fn main() {
         return;
     }
 
+    #[cfg(windows)]
+    build_windows_resources();
+}
+
+#[cfg(windows)]
+fn build_windows_resources() {
     println!("cargo:rerun-if-changed=resources/app.manifest");
     println!("cargo:rerun-if-changed=resources/kgen-view-logo.png");
     println!("cargo:rerun-if-changed=resources/toolbar");
@@ -121,6 +132,7 @@ END
         .unwrap();
 }
 
+#[cfg(windows)]
 fn build_toolbar_atlas() -> Vec<u8> {
     use image::imageops::FilterType;
 
@@ -171,6 +183,7 @@ fn build_toolbar_atlas() -> Vec<u8> {
     atlas
 }
 
+#[cfg(windows)]
 fn picker_cursor() -> Vec<u8> {
     let source = image::open("resources/capture-icons/color-picker.png")
         .expect("decode picker")
@@ -192,6 +205,7 @@ fn picker_cursor() -> Vec<u8> {
     resource
 }
 
+#[cfg(windows)]
 fn build_capture_atlas() -> Vec<u8> {
     let icons = [
         "screenshot",
@@ -224,6 +238,7 @@ fn build_capture_atlas() -> Vec<u8> {
     atlas
 }
 
+#[cfg(windows)]
 fn build_download_icon() -> image::RgbaImage {
     use image::{Rgba, RgbaImage};
 
@@ -264,6 +279,7 @@ fn build_download_icon() -> image::RgbaImage {
     image
 }
 
+#[cfg(windows)]
 fn draw_icon_stroke(
     image: &mut image::RgbaImage,
     start: (f32, f32),
@@ -292,6 +308,7 @@ fn draw_icon_stroke(
     }
 }
 
+#[cfg(windows)]
 fn build_icon(logo: &std::path::Path) -> Vec<u8> {
     let source = image::open(logo)
         .expect("decode KGen View logo")
@@ -299,6 +316,7 @@ fn build_icon(logo: &std::path::Path) -> Vec<u8> {
     encode_scaled_icon(&source)
 }
 
+#[cfg(windows)]
 fn encode_scaled_icon(source: &image::RgbaImage) -> Vec<u8> {
     use image::imageops::FilterType;
 
@@ -311,10 +329,12 @@ fn encode_scaled_icon(source: &image::RgbaImage) -> Vec<u8> {
     encode_ico(images)
 }
 
+#[cfg(windows)]
 fn icon_sizes() -> impl Iterator<Item = u32> {
     [16u32, 24, 32, 48, 64, 128, 256].into_iter()
 }
 
+#[cfg(windows)]
 fn encode_ico(images: Vec<(u32, image::RgbaImage)>) -> Vec<u8> {
     let images: Vec<_> = images
         .into_iter()

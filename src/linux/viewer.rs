@@ -11,12 +11,23 @@ use eframe::egui::{
 
 use crate::catalog::FolderCatalog;
 
-use super::image::{self, Document, Edit};
+use super::{
+    archive::ArchiveCatalog,
+    image::{self, Document, Edit},
+};
 
 enum WorkerEvent {
     Opened {
         generation: u64,
-        result: Result<(Document, FolderCatalog), String>,
+        result: Result<
+            (
+                Document,
+                FolderCatalog,
+                Option<ArchiveCatalog>,
+                Option<usize>,
+            ),
+            String,
+        >,
     },
     Saved {
         generation: u64,
@@ -54,6 +65,8 @@ struct LinuxViewer {
     generation: u64,
     document: Option<Document>,
     catalog: FolderCatalog,
+    archive: Option<ArchiveCatalog>,
+    archive_index: Option<usize>,
     texture: Option<TextureHandle>,
     loading: bool,
     status: String,
@@ -78,6 +91,8 @@ impl LinuxViewer {
             generation: 0,
             document: None,
             catalog: FolderCatalog::default(),
+            archive: None,
+            archive_index: None,
             texture: None,
             loading: false,
             status: String::new(),
@@ -96,6 +111,10 @@ impl LinuxViewer {
     }
 
     fn start_open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if ArchiveCatalog::is_archive_path(&path) {
+            self.start_open_archive(path, ctx);
+            return;
+        }
         if !image::is_supported(&path) {
             self.status = format!("El formato no está admitido en Linux: {}", path.display());
             return;
@@ -115,8 +134,96 @@ impl LinuxViewer {
             .spawn(move || {
                 let result = Document::load(&path).map(|document| {
                     let catalog = FolderCatalog::scan_cancellable(&path, 0, &|| false);
-                    (document, catalog)
+                    (document, catalog, None, None)
                 });
+                let _ = sender.send(WorkerEvent::Opened { generation, result });
+                repaint.request_repaint();
+            });
+        if let Err(error) = result {
+            self.loading = false;
+            self.status = format!("No se pudo iniciar la carga: {error}");
+        }
+    }
+
+    fn start_open_archive(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let sender = self.sender.clone();
+        let repaint = ctx.clone();
+        self.loading = true;
+        self.status = format!("Abriendo archivo comprimido {}…", path.display());
+
+        let result = thread::Builder::new()
+            .name("kgen-linux-open-archive".into())
+            .spawn(move || {
+                let result = (|| {
+                    let archive = ArchiveCatalog::open(&path)?;
+                    let mut last_error = String::new();
+                    for index in 0..archive.member_count() {
+                        let member = match archive.extract(index) {
+                            Ok(member) => member,
+                            Err(error) => {
+                                last_error = error;
+                                continue;
+                            }
+                        };
+                        match Document::load_archive_member(member) {
+                            Ok(document) => {
+                                return Ok((
+                                    document,
+                                    FolderCatalog::default(),
+                                    Some(archive),
+                                    Some(index),
+                                ));
+                            }
+                            Err(error) => last_error = error,
+                        }
+                    }
+                    Err(if last_error.is_empty() {
+                        "El archivo no contiene imágenes que se puedan abrir.".to_owned()
+                    } else {
+                        last_error
+                    })
+                })();
+                let _ = sender.send(WorkerEvent::Opened { generation, result });
+                repaint.request_repaint();
+            });
+        if let Err(error) = result {
+            self.loading = false;
+            self.status = format!("No se pudo iniciar la carga del archivo: {error}");
+        }
+    }
+
+    fn start_open_archive_member(
+        &mut self,
+        archive: ArchiveCatalog,
+        index: usize,
+        ctx: &egui::Context,
+    ) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let sender = self.sender.clone();
+        let repaint = ctx.clone();
+        self.loading = true;
+        self.status = archive
+            .member_name(index)
+            .map(|name| format!("Abriendo {name}…"))
+            .unwrap_or_else(|| "Abriendo imagen comprimida…".to_owned());
+
+        let result = thread::Builder::new()
+            .name("kgen-linux-open-archive-member".into())
+            .spawn(move || {
+                let result = archive
+                    .extract(index)
+                    .and_then(Document::load_archive_member)
+                    .map(|document| {
+                        (
+                            document,
+                            FolderCatalog::default(),
+                            Some(archive),
+                            Some(index),
+                        )
+                    });
                 let _ = sender.send(WorkerEvent::Opened { generation, result });
                 repaint.request_repaint();
             });
@@ -135,6 +242,7 @@ impl LinuxViewer {
         let sender = self.sender.clone();
         let repaint = ctx.clone();
         let source = document.path.clone();
+        let source_lease = document.source_lease();
         let expected_size = document.file_size;
         let expected_modified = document.modified;
         let edits = document.edits.clone();
@@ -150,6 +258,7 @@ impl LinuxViewer {
         let result = thread::Builder::new()
             .name("kgen-linux-save-image".into())
             .spawn(move || {
+                let _source_lease = source_lease;
                 let result = image::save(
                     &source,
                     expected_size,
@@ -171,7 +280,8 @@ impl LinuxViewer {
     }
 
     fn pick_and_open(&mut self, ctx: &egui::Context) {
-        let extensions = image::supported_extensions();
+        let mut extensions = image::supported_extensions();
+        extensions.extend(["zip".to_owned(), "cbz".to_owned()]);
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("Imágenes admitidas", &extensions)
             .pick_file()
@@ -185,8 +295,12 @@ impl LinuxViewer {
             return;
         };
         let extensions: Vec<String> = ImageFormatChoice::extensions();
-        let suggested = document
-            .path
+        let suggested_source = document
+            .member_name
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or(&document.display_path);
+        let suggested = suggested_source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "imagen.png".to_owned());
@@ -206,7 +320,7 @@ impl LinuxViewer {
                 WorkerEvent::Opened { generation, result } if generation == self.generation => {
                     self.loading = false;
                     match result {
-                        Ok((document, catalog)) => {
+                        Ok((document, catalog, archive, archive_index)) => {
                             self.status = format!(
                                 "{} · {} × {} · {}",
                                 document.format,
@@ -216,14 +330,12 @@ impl LinuxViewer {
                             );
                             ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
                                 "{} — KGen View",
-                                document
-                                    .path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
+                                display_source(&document)
                             )));
                             self.document = Some(document);
                             self.catalog = catalog;
+                            self.archive = archive;
+                            self.archive_index = archive_index;
                             self.texture = None;
                             self.zoom = None;
                             self.crop_mode = false;
@@ -317,6 +429,12 @@ impl LinuxViewer {
     }
 
     fn navigate(&mut self, offset: isize, ctx: &egui::Context) {
+        if let (Some(archive), Some(index)) = (&self.archive, self.archive_index)
+            && let Some(next) = archive.adjacent_index(index, offset)
+        {
+            self.start_open_archive_member(archive.clone(), next, ctx);
+            return;
+        }
         if let Some(path) = self.catalog.adjacent_wrapped(offset) {
             self.start_open(path, ctx);
         }
@@ -640,9 +758,17 @@ impl LinuxViewer {
             if let Some(document) = &self.document {
                 let current_size = document.view_size();
                 let index = self
-                    .catalog
-                    .index
-                    .map(|index| format!(" · {} / {}", index + 1, self.catalog.files.len()))
+                    .archive
+                    .as_ref()
+                    .and_then(|archive| {
+                        self.archive_index
+                            .map(|index| format!(" · {} / {}", index + 1, archive.member_count()))
+                    })
+                    .or_else(|| {
+                        self.catalog
+                            .index
+                            .map(|index| format!(" · {} / {}", index + 1, self.catalog.files.len()))
+                    })
                     .unwrap_or_default();
                 ui.label(format!(
                     "{}{} · {} × {} · {}{}",
@@ -654,7 +780,7 @@ impl LinuxViewer {
                     index,
                 ));
                 ui.separator();
-                ui.label(document.path.to_string_lossy());
+                ui.label(display_source(document));
             } else {
                 ui.label("KGen View para Debian");
             }
@@ -677,7 +803,7 @@ impl LinuxViewer {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.label(format!("Archivo: {}", document.path.display()));
+                ui.label(format!("Archivo: {}", display_source(document)));
                 ui.label(format!("Formato: {}", document.format));
                 ui.label(format!(
                     "Tamaño original: {} × {}",
@@ -782,6 +908,13 @@ fn human_bytes(bytes: u64) -> String {
         format!("{bytes} {}", UNITS[unit])
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn display_source(document: &Document) -> String {
+    match &document.member_name {
+        Some(member) => format!("{} · {member}", document.display_path.display()),
+        None => document.display_path.display().to_string(),
     }
 }
 

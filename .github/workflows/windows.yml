@@ -60,7 +60,39 @@ jobs:
       - name: Format
         run: cargo fmt -- --check
       - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings -A clippy::too_many_arguments
+        shell: bash
+        run: |
+          set +e
+          cargo clippy --locked --all-targets --message-format=json -- -D warnings -A clippy::too_many_arguments > "$RUNNER_TEMP/clippy.jsonl" 2>&1
+          clippy_status=$?
+          python3 - "$RUNNER_TEMP/clippy.jsonl" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as log:
+              for line in log:
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      continue
+                  if event.get("reason") != "compiler-message":
+                      continue
+                  diagnostic = event.get("message", {})
+                  if diagnostic.get("level") not in {"error", "warning"}:
+                      continue
+                  spans = diagnostic.get("spans", [])
+                  span = next((item for item in spans if item.get("is_primary")), None)
+                  if span:
+                      location = (
+                          f" file={span['file_name']},line={span['line_start']}"
+                          f",col={span['column_start']}"
+                      )
+                  else:
+                      location = ""
+                  message = diagnostic.get("message", "Clippy diagnostic")
+                  print(f"::{diagnostic['level']}{location}::{message}")
+          PY
+          exit "$clippy_status"
       - name: Tests
         run: cargo test --locked
       - name: Optimized Linux build

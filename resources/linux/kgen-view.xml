@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.comicbook+zip">
+    <comment>Comic book archive</comment>
+    <glob pattern="*.cbz"/>
+  </mime-type>
   <mime-type type="image/avif">
     <comment>AV1 image</comment>
     <glob pattern="*.avif"/>

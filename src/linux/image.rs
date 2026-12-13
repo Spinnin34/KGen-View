@@ -1,11 +1,13 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 
+use super::archive::ExtractedMember;
 use crate::resources::Reservation;
 
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -31,6 +33,8 @@ pub(crate) enum Edit {
 
 pub(crate) struct Document {
     pub path: PathBuf,
+    pub display_path: PathBuf,
+    pub member_name: Option<String>,
     pub size: (u32, u32),
     pub file_size: u64,
     pub modified: Option<std::time::SystemTime>,
@@ -42,6 +46,7 @@ pub(crate) struct Document {
     pub redo: Vec<Vec<Edit>>,
     pub changed: bool,
     _preview_memory: Reservation,
+    _archive_source: Option<Arc<ExtractedMember>>,
 }
 
 impl Document {
@@ -76,6 +81,8 @@ impl Document {
 
         Ok(Self {
             path: path.to_path_buf(),
+            display_path: path.to_path_buf(),
+            member_name: None,
             size,
             file_size: metadata.len(),
             modified: metadata.modified().ok(),
@@ -87,7 +94,20 @@ impl Document {
             redo: Vec::new(),
             changed: false,
             _preview_memory: preview_memory,
+            _archive_source: None,
         })
+    }
+
+    pub fn load_archive_member(source: ExtractedMember) -> Result<Self, String> {
+        let mut document = Self::load(&source.path)?;
+        document.display_path = source.archive_path.clone();
+        document.member_name = Some(source.name.clone());
+        document._archive_source = Some(Arc::new(source));
+        Ok(document)
+    }
+
+    pub fn source_lease(&self) -> Option<Arc<ExtractedMember>> {
+        self._archive_source.clone()
     }
 
     pub fn view_size(&self) -> (u32, u32) {

@@ -1,3 +1,4 @@
+mod archive;
 pub(crate) mod image;
 mod viewer;
 
