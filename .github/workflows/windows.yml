@@ -65,7 +65,8 @@ jobs:
         shell: bash
         run: |
           set +e
-          cargo clippy --message-format=json --locked --all-targets -- -D warnings -A clippy::too_many_arguments 2>&1 \
+          # Shared Windows modules intentionally leave some symbols unused in the Linux app.
+          cargo clippy --message-format=json --locked --all-targets -- -D warnings -A clippy::too_many_arguments -A dead_code 2>&1 \
             | tee "$RUNNER_TEMP/clippy.log"
           clippy_status=${PIPESTATUS[0]}
           if [[ $clippy_status -ne 0 ]]; then
