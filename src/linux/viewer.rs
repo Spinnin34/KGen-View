@@ -14,7 +14,7 @@ use crate::catalog::FolderCatalog;
 
 use super::{
     archive::ArchiveCatalog,
-    image::{self, Document, Edit},
+    image::{self, CanvasAnchor, Document, Edit},
     pdf::{PdfEvent, PdfPageImage, PdfWorker},
 };
 
@@ -87,6 +87,13 @@ struct LinuxViewer {
     resize_width: String,
     resize_height: String,
     resize_lock_aspect: bool,
+    show_canvas: bool,
+    canvas_width: String,
+    canvas_height: String,
+    canvas_horizontal: CanvasAnchor,
+    canvas_vertical: CanvasAnchor,
+    canvas_transparent: bool,
+    canvas_fill: Color32,
     dark_theme: bool,
     fullscreen: bool,
     slideshow: bool,
@@ -132,6 +139,13 @@ impl LinuxViewer {
             resize_width: String::new(),
             resize_height: String::new(),
             resize_lock_aspect: true,
+            show_canvas: false,
+            canvas_width: String::new(),
+            canvas_height: String::new(),
+            canvas_horizontal: CanvasAnchor::Center,
+            canvas_vertical: CanvasAnchor::Center,
+            canvas_transparent: true,
+            canvas_fill: Color32::BLACK,
             dark_theme: true,
             fullscreen: false,
             slideshow: false,
@@ -810,6 +824,114 @@ impl LinuxViewer {
         }
     }
 
+    fn open_canvas_dialog(&mut self) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let (width, height) = document.view_size();
+        self.canvas_width = width.to_string();
+        self.canvas_height = height.to_string();
+        self.canvas_horizontal = CanvasAnchor::Center;
+        self.canvas_vertical = CanvasAnchor::Center;
+        self.canvas_transparent = true;
+        self.show_canvas = true;
+    }
+
+    fn show_canvas_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_canvas {
+            return;
+        }
+        if self.document.is_none() {
+            self.show_canvas = false;
+            return;
+        }
+
+        let mut open = self.show_canvas;
+        let mut close = false;
+        let mut apply = None;
+        egui::Window::new("Tamaño del lienzo")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Ancho:");
+                    ui.add(egui::TextEdit::singleline(&mut self.canvas_width).desired_width(100.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Alto:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.canvas_height).desired_width(100.0),
+                    );
+                });
+                ui.label("Ancla horizontal");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(
+                        &mut self.canvas_horizontal,
+                        CanvasAnchor::Start,
+                        "Izquierda",
+                    );
+                    ui.selectable_value(
+                        &mut self.canvas_horizontal,
+                        CanvasAnchor::Center,
+                        "Centro",
+                    );
+                    ui.selectable_value(&mut self.canvas_horizontal, CanvasAnchor::End, "Derecha");
+                });
+                ui.label("Ancla vertical");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.canvas_vertical, CanvasAnchor::Start, "Arriba");
+                    ui.selectable_value(&mut self.canvas_vertical, CanvasAnchor::Center, "Centro");
+                    ui.selectable_value(&mut self.canvas_vertical, CanvasAnchor::End, "Abajo");
+                });
+                ui.checkbox(&mut self.canvas_transparent, "Fondo transparente");
+                if !self.canvas_transparent {
+                    ui.horizontal(|ui| {
+                        ui.label("Color de fondo:");
+                        ui.color_edit_button_srgba(&mut self.canvas_fill);
+                    });
+                }
+                ui.label("Dimensiones válidas: de 1 a 100 000 píxeles por lado.");
+                ui.horizontal(|ui| {
+                    if ui.button("Aplicar").clicked() {
+                        match (
+                            self.canvas_width.parse::<u32>(),
+                            self.canvas_height.parse::<u32>(),
+                        ) {
+                            (Ok(width), Ok(height))
+                                if (1..=100_000).contains(&width)
+                                    && (1..=100_000).contains(&height) =>
+                            {
+                                let fill = if self.canvas_transparent {
+                                    Color32::TRANSPARENT
+                                } else {
+                                    self.canvas_fill
+                                };
+                                apply = Some((width, height, fill.to_array()));
+                                close = true;
+                            }
+                            _ => {
+                                self.status =
+                                    "Introduce un ancho y un alto entre 1 y 100 000.".into();
+                            }
+                        }
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        self.show_canvas = open && !close;
+        if let Some((width, height, fill)) = apply {
+            self.apply_edit(Edit::Canvas {
+                size: (width, height),
+                horizontal: self.canvas_horizontal,
+                vertical: self.canvas_vertical,
+                fill,
+            });
+        }
+    }
+
     fn refresh_texture(&mut self, ctx: &egui::Context) {
         if self.texture.is_some() {
             return;
@@ -887,6 +1009,15 @@ impl LinuxViewer {
                 .clicked()
             {
                 self.open_resize_dialog();
+            }
+            if ui
+                .add_enabled(
+                    self.document.is_some(),
+                    egui::Button::new("Tamaño del lienzo"),
+                )
+                .clicked()
+            {
+                self.open_canvas_dialog();
             }
             if ui
                 .add_enabled(self.document.is_some(), egui::Button::new("Girar derecha"))
@@ -1321,6 +1452,7 @@ impl eframe::App for LinuxViewer {
         });
         self.show_information(&ctx);
         self.show_resize_dialog(&ctx);
+        self.show_canvas_dialog(&ctx);
         self.show_error(&ctx);
 
         let dropped_files = ctx.input(|input| {

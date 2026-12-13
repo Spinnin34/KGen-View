@@ -26,9 +26,9 @@ uno configurado.
 - Abre imágenes raster, SVG, AVIF, DDS y JPEG XL, entre otros formatos.
 - Recorre imágenes de una carpeta o miembros de archivos ZIP y CBZ. Los GIF se
   reproducen dentro del visor.
-- Recorta, gira, voltea y cambia el tamaño de las imágenes; Deshacer y Rehacer
-  mantienen el historial de edición. Exporta el resultado a un formato de imagen
-  disponible.
+- Recorta, gira, voltea, cambia el tamaño de imagen y ajusta el lienzo con
+  anclaje y fondo transparente o de color. Deshacer y Rehacer mantienen el
+  historial de edición. Exporta el resultado a un formato de imagen disponible.
 - Lee PDF con navegación por páginas, zoom y búsqueda de texto.
 - Incluye zoom, vista de información, pantalla completa, presentación y apertura
   mediante arrastrar y soltar.

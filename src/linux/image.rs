@@ -7,7 +7,7 @@ use std::{
 };
 
 use image::{
-    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
+    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage,
     codecs::gif::GifDecoder,
 };
 
@@ -26,6 +26,24 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CanvasAnchor {
+    Start,
+    Center,
+    End,
+}
+
+impl CanvasAnchor {
+    fn offset(self, source: u32, target: u32) -> i64 {
+        let difference = i64::from(target) - i64::from(source);
+        match self {
+            Self::Start => 0,
+            Self::Center => difference.div_euclid(2),
+            Self::End => difference,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     RotateRight,
     RotateLeft,
@@ -33,6 +51,12 @@ pub(crate) enum Edit {
     FlipVertical,
     Resize {
         size: (u32, u32),
+    },
+    Canvas {
+        size: (u32, u32),
+        horizontal: CanvasAnchor,
+        vertical: CanvasAnchor,
+        fill: [u8; 4],
     },
     Crop {
         bounds: (u32, u32, u32, u32),
@@ -169,14 +193,14 @@ impl Document {
             .iter()
             .fold(self.size, |(width, height), edit| match *edit {
                 Edit::RotateRight | Edit::RotateLeft => (height, width),
-                Edit::Resize { size } => size,
+                Edit::Resize { size } | Edit::Canvas { size, .. } => size,
                 Edit::Crop { bounds, .. } => (bounds.2 - bounds.0, bounds.3 - bounds.1),
                 Edit::FlipHorizontal | Edit::FlipVertical => (width, height),
             })
     }
 
     pub fn apply(&mut self, edit: Edit) {
-        if let Edit::Resize { size } = edit
+        if let Edit::Resize { size } | Edit::Canvas { size, .. } = edit
             && validate_dimensions(size).is_err()
         {
             return;
@@ -223,7 +247,7 @@ impl Edit {
     fn output_size(self, source: (u32, u32)) -> (u32, u32) {
         match self {
             Self::RotateRight | Self::RotateLeft => (source.1, source.0),
-            Self::Resize { size } => size,
+            Self::Resize { size } | Self::Canvas { size, .. } => size,
             Self::Crop { bounds, .. } => (bounds.2 - bounds.0, bounds.3 - bounds.1),
             Self::FlipHorizontal | Self::FlipVertical => source,
         }
@@ -556,6 +580,12 @@ fn apply_edit_to_preview(image: RgbaImage, logical_size: (u32, u32), edit: Edit)
                 image::imageops::FilterType::Lanczos3,
             )
         }
+        Edit::Canvas {
+            size,
+            horizontal,
+            vertical,
+            fill,
+        } => apply_canvas_to_preview(image, logical_size, size, horizontal, vertical, fill),
         Edit::Crop { bounds, .. } => {
             let (left, top, right, bottom) = scale_bounds(bounds, logical_size, image.dimensions());
             image::imageops::crop_imm(&image, left, top, right - left, bottom - top).to_image()
@@ -591,7 +621,7 @@ fn apply_edits_bounded(
     let mut logical_size = image.dimensions();
     for edit in edits {
         let output_size = edit.output_size(logical_size);
-        if matches!(edit, Edit::Resize { .. }) {
+        if matches!(edit, Edit::Resize { .. } | Edit::Canvas { .. }) {
             validate_dimensions(output_size)?;
         }
         let next_memory = crate::resources::cpu_budget()
@@ -608,6 +638,12 @@ fn apply_edits_bounded(
                 size.1,
                 image::imageops::FilterType::Lanczos3,
             ),
+            Edit::Canvas {
+                size,
+                horizontal,
+                vertical,
+                fill,
+            } => apply_canvas_to_image(image, size, horizontal, vertical, fill),
             Edit::Crop {
                 bounds,
                 source_size,
@@ -632,6 +668,64 @@ fn apply_edits_bounded(
         logical_size = output_size;
     }
     Ok((image, image_memory))
+}
+
+fn apply_canvas_to_image(
+    image: RgbaImage,
+    output_size: (u32, u32),
+    horizontal: CanvasAnchor,
+    vertical: CanvasAnchor,
+    fill: [u8; 4],
+) -> RgbaImage {
+    let (source_width, source_height) = image.dimensions();
+    if output_size == (source_width, source_height) {
+        return image;
+    }
+
+    let mut output = RgbaImage::from_pixel(output_size.0, output_size.1, Rgba(fill));
+    image::imageops::overlay(
+        &mut output,
+        &image,
+        horizontal.offset(source_width, output_size.0),
+        vertical.offset(source_height, output_size.1),
+    );
+    output
+}
+
+fn apply_canvas_to_preview(
+    image: RgbaImage,
+    logical_source_size: (u32, u32),
+    output_size: (u32, u32),
+    horizontal: CanvasAnchor,
+    vertical: CanvasAnchor,
+    fill: [u8; 4],
+) -> RgbaImage {
+    let (preview_width, preview_height) = image.dimensions();
+    let source_scale = (f64::from(preview_width) / f64::from(logical_source_size.0))
+        .min(f64::from(preview_height) / f64::from(logical_source_size.1));
+    let output_scale =
+        f64::from(MAX_PREVIEW_DIMENSION) / f64::from(output_size.0.max(output_size.1));
+    let scale = source_scale.min(output_scale);
+    let output_preview_size = scaled_preview_size(output_size, scale);
+    let content_preview_size = scaled_preview_size(logical_source_size, scale);
+    let content = image::imageops::resize(
+        &image,
+        content_preview_size.0,
+        content_preview_size.1,
+        image::imageops::FilterType::Lanczos3,
+    );
+    apply_canvas_to_image(content, output_preview_size, horizontal, vertical, fill)
+}
+
+fn scaled_preview_size(size: (u32, u32), scale: f64) -> (u32, u32) {
+    (
+        (f64::from(size.0) * scale)
+            .round()
+            .clamp(1.0, f64::from(MAX_PREVIEW_DIMENSION)) as u32,
+        (f64::from(size.1) * scale)
+            .round()
+            .clamp(1.0, f64::from(MAX_PREVIEW_DIMENSION)) as u32,
+    )
 }
 
 fn preview_size(
@@ -894,6 +988,84 @@ mod tests {
             image::image_dimensions(&destination).expect("read saved image"),
             (6, 4)
         );
+
+        drop(document);
+        fs::remove_dir_all(directory).expect("remove temporary image directory");
+    }
+
+    #[test]
+    fn canvas_alignment_expands_or_crops_without_scaling_pixels() {
+        let mut source = RgbaImage::from_pixel(3, 2, Rgba([0, 0, 0, 0]));
+        source.put_pixel(1, 1, Rgba([10, 20, 30, 255]));
+        source.put_pixel(2, 1, Rgba([40, 50, 60, 255]));
+
+        let expanded = apply_canvas_to_image(
+            source.clone(),
+            (5, 4),
+            CanvasAnchor::Center,
+            CanvasAnchor::Center,
+            [90, 80, 70, 60],
+        );
+        assert_eq!(expanded.dimensions(), (5, 4));
+        assert_eq!(expanded.get_pixel(0, 0), &Rgba([90, 80, 70, 60]));
+        assert_eq!(expanded.get_pixel(2, 2), &Rgba([10, 20, 30, 255]));
+        assert_eq!(expanded.get_pixel(3, 2), &Rgba([40, 50, 60, 255]));
+
+        let cropped = apply_canvas_to_image(
+            source,
+            (2, 1),
+            CanvasAnchor::End,
+            CanvasAnchor::End,
+            [0, 0, 0, 0],
+        );
+        assert_eq!(cropped.dimensions(), (2, 1));
+        assert_eq!(cropped.get_pixel(0, 0), &Rgba([10, 20, 30, 255]));
+        assert_eq!(cropped.get_pixel(1, 0), &Rgba([40, 50, 60, 255]));
+    }
+
+    #[test]
+    fn canvas_size_is_undoable_and_saved_at_full_resolution() {
+        let directory = test_directory();
+        fs::create_dir(&directory).expect("create temporary image directory");
+        let source = directory.join("source.png");
+        let destination = directory.join("canvas.png");
+        let mut pixels = RgbaImage::from_pixel(3, 2, Rgba([0, 0, 0, 0]));
+        pixels.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+        pixels.put_pixel(2, 1, Rgba([0, 0, 255, 255]));
+        pixels.save(&source).expect("write source image");
+
+        let mut document = Document::load(&source).expect("load source image");
+        document.apply(Edit::Canvas {
+            size: (5, 4),
+            horizontal: CanvasAnchor::Center,
+            vertical: CanvasAnchor::Center,
+            fill: [0, 0, 0, 0],
+        });
+        assert_eq!(document.view_size(), (5, 4));
+        assert_eq!(document.preview.dimensions(), (5, 4));
+        assert_eq!(document.preview.get_pixel(1, 1), &Rgba([255, 0, 0, 255]));
+        assert_eq!(document.preview.get_pixel(3, 2), &Rgba([0, 0, 255, 255]));
+        assert_eq!(document.preview.get_pixel(0, 0), &Rgba([0, 0, 0, 0]));
+
+        assert!(document.undo());
+        assert_eq!(document.view_size(), (3, 2));
+        assert!(document.redo());
+        save(
+            &document.path,
+            document.file_size,
+            document.modified,
+            &document.edits,
+            &destination,
+        )
+        .expect("save canvas image");
+
+        let saved = image::open(&destination)
+            .expect("read saved image")
+            .into_rgba8();
+        assert_eq!(saved.dimensions(), (5, 4));
+        assert_eq!(saved.get_pixel(1, 1), &Rgba([255, 0, 0, 255]));
+        assert_eq!(saved.get_pixel(3, 2), &Rgba([0, 0, 255, 255]));
+        assert_eq!(saved.get_pixel(0, 0), &Rgba([0, 0, 0, 0]));
 
         drop(document);
         fs::remove_dir_all(directory).expect("remove temporary image directory");
