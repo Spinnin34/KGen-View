@@ -60,7 +60,20 @@ jobs:
       - name: Format
         run: cargo fmt -- --check
       - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings -A clippy::too_many_arguments
+        shell: bash
+        run: |
+          set +e
+          cargo clippy --locked --all-targets -- -D warnings -A clippy::too_many_arguments 2>&1 \
+            | tee "$RUNNER_TEMP/clippy.log"
+          clippy_status=${PIPESTATUS[0]}
+          if [[ $clippy_status -ne 0 ]]; then
+            {
+              printf '### Debian Clippy output\n\n```text\n'
+              tail -n 120 "$RUNNER_TEMP/clippy.log"
+              printf '\n```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$clippy_status"
       - name: Tests
         run: cargo test --locked
       - name: Optimized Linux build

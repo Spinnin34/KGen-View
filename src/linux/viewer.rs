@@ -14,6 +14,7 @@ use crate::catalog::FolderCatalog;
 use super::{
     archive::ArchiveCatalog,
     image::{self, Document, Edit},
+    pdf::{PdfEvent, PdfPageImage, PdfWorker},
 };
 
 enum WorkerEvent {
@@ -62,8 +63,13 @@ pub(super) fn run() -> eframe::Result {
 struct LinuxViewer {
     sender: Sender<WorkerEvent>,
     receiver: Receiver<WorkerEvent>,
+    pdf_events: Receiver<PdfEvent>,
+    pdf_sender: Sender<PdfEvent>,
+    pdf_worker: Option<PdfWorker>,
     generation: u64,
     document: Option<Document>,
+    pdf: Option<PdfState>,
+    pdf_search: String,
     catalog: FolderCatalog,
     archive: Option<ArchiveCatalog>,
     archive_index: Option<usize>,
@@ -84,14 +90,27 @@ struct LinuxViewer {
     startup_path: Option<PathBuf>,
 }
 
+struct PdfState {
+    path: PathBuf,
+    page_count: usize,
+    page_index: usize,
+    image: PdfPageImage,
+}
+
 impl LinuxViewer {
     fn new(startup_path: Option<PathBuf>) -> Self {
         let (sender, receiver) = mpsc::channel();
+        let (pdf_sender, pdf_events) = mpsc::channel();
         let viewer = Self {
             sender,
             receiver,
+            pdf_events,
+            pdf_sender,
+            pdf_worker: None,
             generation: 0,
             document: None,
+            pdf: None,
+            pdf_search: String::new(),
             catalog: FolderCatalog::default(),
             archive: None,
             archive_index: None,
@@ -119,6 +138,10 @@ impl LinuxViewer {
             self.start_open_archive(path, ctx);
             return;
         }
+        if crate::catalog::is_pdf(&path) {
+            self.start_open_pdf(path, ctx);
+            return;
+        }
         if !image::is_supported(&path) {
             self.status = format!("El formato no está admitido en Linux: {}", path.display());
             return;
@@ -128,6 +151,7 @@ impl LinuxViewer {
         let sender = self.sender.clone();
         let repaint = ctx.clone();
         self.loading = true;
+        self.pdf = None;
         self.status = format!(
             "Abriendo {}…",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -146,6 +170,38 @@ impl LinuxViewer {
         if let Err(error) = result {
             self.loading = false;
             self.status = format!("No se pudo iniciar la carga: {error}");
+        }
+    }
+
+    fn start_open_pdf(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.loading = true;
+        self.status = format!("Abriendo PDF {}…", path.display());
+        if self.pdf_worker.is_none() {
+            match PdfWorker::new(self.pdf_sender.clone(), ctx.clone()) {
+                Ok(worker) => self.pdf_worker = Some(worker),
+                Err(error) => {
+                    self.loading = false;
+                    self.status = error;
+                    return;
+                }
+            }
+        }
+        match self
+            .pdf_worker
+            .as_ref()
+            .map(|worker| worker.open(generation, path))
+        {
+            Some(Ok(())) => ctx.request_repaint(),
+            Some(Err(error)) => {
+                self.loading = false;
+                self.status = error;
+            }
+            None => {
+                self.loading = false;
+                self.status = "No se pudo iniciar el lector PDF.".to_owned();
+            }
         }
     }
 
@@ -285,9 +341,9 @@ impl LinuxViewer {
 
     fn pick_and_open(&mut self, ctx: &egui::Context) {
         let mut extensions = image::supported_extensions();
-        extensions.extend(["zip".to_owned(), "cbz".to_owned()]);
+        extensions.extend(["zip".to_owned(), "cbz".to_owned(), "pdf".to_owned()]);
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Imágenes admitidas", &extensions)
+            .add_filter("Archivos admitidos", &extensions)
             .pick_file()
         {
             self.start_open(path, ctx);
@@ -325,6 +381,7 @@ impl LinuxViewer {
                     self.loading = false;
                     match result {
                         Ok((document, catalog, archive, archive_index)) => {
+                            self.pdf = None;
                             self.status = format!(
                                 "{} · {} × {} · {}",
                                 document.format,
@@ -362,6 +419,77 @@ impl LinuxViewer {
                     }
                 }
                 WorkerEvent::Opened { .. } | WorkerEvent::Saved { .. } => {}
+            }
+        }
+        self.poll_pdf_events(ctx);
+    }
+
+    fn poll_pdf_events(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.pdf_events.try_recv() {
+            match event {
+                PdfEvent::Opened {
+                    generation,
+                    path,
+                    page_count,
+                    page,
+                    image,
+                    catalog,
+                } if generation == self.generation => {
+                    self.loading = false;
+                    self.document = None;
+                    self.archive = None;
+                    self.archive_index = None;
+                    self.catalog = catalog;
+                    self.pdf = Some(PdfState {
+                        path: path.clone(),
+                        page_count,
+                        page_index: page,
+                        image,
+                    });
+                    self.texture = None;
+                    self.zoom = None;
+                    self.crop_mode = false;
+                    self.crop_drag = None;
+                    self.status = format!("PDF · página {} de {}", page + 1, page_count);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                        "{} — KGen View",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    )));
+                }
+                PdfEvent::Rendered {
+                    generation,
+                    page,
+                    image,
+                } if generation == self.generation => {
+                    self.loading = false;
+                    if let Some(pdf) = self.pdf.as_mut() {
+                        pdf.page_index = page;
+                        pdf.image = image;
+                        self.status = format!("PDF · página {} de {}", page + 1, pdf.page_count);
+                        self.texture = None;
+                    }
+                }
+                PdfEvent::SearchResult { generation, result } if generation == self.generation => {
+                    match result {
+                        Some(page) => {
+                            self.status =
+                                format!("Coincidencia encontrada en la página {}", page + 1);
+                            self.request_pdf_page(page, ctx);
+                        }
+                        None => self.status = "No se encontró el texto en el PDF.".to_owned(),
+                    }
+                }
+                PdfEvent::Failed {
+                    generation,
+                    message,
+                } if generation == self.generation => {
+                    self.loading = false;
+                    self.status = message;
+                }
+                PdfEvent::Opened { .. }
+                | PdfEvent::Rendered { .. }
+                | PdfEvent::SearchResult { .. }
+                | PdfEvent::Failed { .. } => {}
             }
         }
     }
@@ -405,12 +533,16 @@ impl LinuxViewer {
             self.step_frame_or_navigate(1, ctx);
         }
         if shortcuts.6 {
-            if let Some(path) = self.catalog.first() {
+            if self.pdf.is_some() {
+                self.request_pdf_page(0, ctx);
+            } else if let Some(path) = self.catalog.first() {
                 self.start_open(path, ctx);
             }
         }
         if shortcuts.7 {
-            if let Some(path) = self.catalog.last() {
+            if let Some(pdf) = self.pdf.as_ref() {
+                self.request_pdf_page(pdf.page_count.saturating_sub(1), ctx);
+            } else if let Some(path) = self.catalog.last() {
                 self.start_open(path, ctx);
             }
         }
@@ -446,6 +578,48 @@ impl LinuxViewer {
         }
     }
 
+    fn request_pdf_page(&mut self, page: usize, ctx: &egui::Context) {
+        let Some(pdf) = self.pdf.as_ref() else {
+            return;
+        };
+        if page >= pdf.page_count || page == pdf.page_index {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.loading = true;
+        self.status = format!("Cargando página {}…", page + 1);
+        let width = (ctx.input(|input| input.content_rect().width().max(512.0) as u32) * 2)
+            .clamp(512, 4096);
+        let result = self
+            .pdf_worker
+            .as_ref()
+            .map(|worker| worker.render(generation, page, width));
+        if let Some(Err(error)) = result {
+            self.loading = false;
+            self.status = error;
+        }
+    }
+
+    fn search_pdf(&mut self) {
+        let Some(pdf) = self.pdf.as_ref() else {
+            return;
+        };
+        let start_page = (pdf.page_index + 1) % pdf.page_count;
+        let query = self.pdf_search.trim().to_owned();
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        match self
+            .pdf_worker
+            .as_ref()
+            .map(|worker| worker.search(generation, query, start_page))
+        {
+            Some(Ok(())) => self.status = "Buscando en el PDF…".to_owned(),
+            Some(Err(error)) => self.status = error,
+            None => self.status = "No hay un lector PDF disponible.".to_owned(),
+        }
+    }
+
     fn step_frame(&mut self, offset: isize) {
         if self
             .document
@@ -458,6 +632,15 @@ impl LinuxViewer {
     }
 
     fn step_frame_or_navigate(&mut self, offset: isize, ctx: &egui::Context) {
+        if let Some(pdf) = self.pdf.as_ref() {
+            let next = pdf.page_index as isize + offset;
+            if (0..pdf.page_count as isize).contains(&next) {
+                self.request_pdf_page(next as usize, ctx);
+            } else {
+                self.navigate(offset, ctx);
+            }
+            return;
+        }
         if self
             .document
             .as_ref()
@@ -497,20 +680,23 @@ impl LinuxViewer {
     }
 
     fn refresh_texture(&mut self, ctx: &egui::Context) {
-        let Some(document) = &self.document else {
-            self.texture = None;
-            return;
-        };
         if self.texture.is_some() {
             return;
         }
-        let image = ColorImage::from_rgba_unmultiplied(
-            [
-                document.preview.width() as usize,
-                document.preview.height() as usize,
-            ],
-            document.preview.as_raw(),
-        );
+        let image = if let Some(document) = &self.document {
+            ColorImage::from_rgba_unmultiplied(
+                [
+                    document.preview.width() as usize,
+                    document.preview.height() as usize,
+                ],
+                document.preview.as_raw(),
+            )
+        } else if let Some(pdf) = &self.pdf {
+            ColorImage::from_rgba_unmultiplied([pdf.image.width, pdf.image.height], &pdf.image.rgba)
+        } else {
+            self.texture = None;
+            return;
+        };
         self.texture = Some(ctx.load_texture("kgen-linux-image", image, TextureOptions::LINEAR));
     }
 
@@ -526,16 +712,22 @@ impl LinuxViewer {
                 self.pick_save_path(ctx);
             }
             if ui
-                .add_enabled(self.document.is_some(), egui::Button::new("Anterior"))
+                .add_enabled(
+                    self.document.is_some() || self.pdf.is_some(),
+                    egui::Button::new("Anterior"),
+                )
                 .clicked()
             {
-                self.navigate(-1, ctx);
+                self.step_frame_or_navigate(-1, ctx);
             }
             if ui
-                .add_enabled(self.document.is_some(), egui::Button::new("Siguiente"))
+                .add_enabled(
+                    self.document.is_some() || self.pdf.is_some(),
+                    egui::Button::new("Siguiente"),
+                )
                 .clicked()
             {
-                self.navigate(1, ctx);
+                self.step_frame_or_navigate(1, ctx);
             }
             if self
                 .document
@@ -689,6 +881,17 @@ impl LinuxViewer {
                 self.animation_playing = !self.animation_playing;
                 self.last_animation_tick = Instant::now();
             }
+            if self.pdf.is_some() {
+                ui.separator();
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.pdf_search)
+                        .hint_text("Buscar en el PDF")
+                        .desired_width(150.0),
+                );
+                if ui.button("Buscar").clicked() {
+                    self.search_pdf();
+                }
+            }
         });
     }
 
@@ -703,11 +906,15 @@ impl LinuxViewer {
         ui.painter()
             .rect_filled(canvas, 0.0, ui.visuals().extreme_bg_color);
 
-        let Some(document) = self.document.as_ref() else {
+        let logical_size = if let Some(document) = self.document.as_ref() {
+            document.view_size()
+        } else if let Some(pdf) = self.pdf.as_ref() {
+            (pdf.image.width as u32, pdf.image.height as u32)
+        } else {
             let message = if self.loading {
-                "Cargando imagen…"
+                "Cargando archivo…"
             } else {
-                "Abre una imagen o arrástrala aquí"
+                "Abre una imagen, PDF o arrastra un archivo aquí"
             };
             ui.painter().text(
                 canvas.center(),
@@ -728,7 +935,6 @@ impl LinuxViewer {
             self.draw_status(ui);
             return;
         };
-        let logical_size = document.view_size();
         let fit_scale = (canvas.width() / logical_size.0 as f32)
             .min(canvas.height() / logical_size.1 as f32)
             .min(1.0);
@@ -742,13 +948,13 @@ impl LinuxViewer {
         let response = ui.interact(
             image_rect.intersect(canvas),
             ui.make_persistent_id("kgen-image-canvas"),
-            if self.crop_mode {
+            if self.crop_mode && self.document.is_some() {
                 Sense::click_and_drag()
             } else {
                 Sense::hover()
             },
         );
-        if self.crop_mode {
+        if self.crop_mode && self.document.is_some() {
             if response.drag_started()
                 && let Some(position) = response.interact_pointer_pos()
             {
@@ -847,6 +1053,14 @@ impl LinuxViewer {
                 ));
                 ui.separator();
                 ui.label(display_source(document));
+            } else if let Some(pdf) = &self.pdf {
+                ui.label(format!(
+                    "PDF · página {} / {}",
+                    pdf.page_index + 1,
+                    pdf.page_count
+                ));
+                ui.separator();
+                ui.label(pdf.path.display().to_string());
             } else {
                 ui.label("KGen View para Debian");
             }
@@ -860,35 +1074,48 @@ impl LinuxViewer {
         if !self.show_information {
             return;
         }
-        let Some(document) = self.document.as_ref() else {
+        if self.document.is_none() && self.pdf.is_none() {
             self.show_information = false;
             return;
-        };
+        }
         let mut open = self.show_information;
-        egui::Window::new("Información de imagen")
-            .open(&mut open)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.label(format!("Archivo: {}", display_source(document)));
-                ui.label(format!("Formato: {}", document.format));
+        egui::Window::new(if self.pdf.is_some() {
+            "Información del PDF"
+        } else {
+            "Información de imagen"
+        })
+        .open(&mut open)
+        .collapsible(false)
+        .show(ctx, |ui| {
+            if let Some(pdf) = self.pdf.as_ref() {
+                ui.label(format!("Archivo: {}", pdf.path.display()));
+                ui.label(format!("Páginas: {}", pdf.page_count));
+                ui.label(format!("Página actual: {}", pdf.page_index + 1));
+                return;
+            }
+            let Some(document) = self.document.as_ref() else {
+                return;
+            };
+            ui.label(format!("Archivo: {}", display_source(document)));
+            ui.label(format!("Formato: {}", document.format));
+            ui.label(format!(
+                "Tamaño original: {} × {}",
+                document.size.0, document.size.1
+            ));
+            let current = document.view_size();
+            ui.label(format!("Tamaño editado: {} × {}", current.0, current.1));
+            ui.label(format!("Peso: {}", human_bytes(document.file_size)));
+            if document.changed {
+                ui.label("Hay cambios pendientes de guardar.");
+            }
+            if document.animation_frames.len() > 1 {
                 ui.label(format!(
-                    "Tamaño original: {} × {}",
-                    document.size.0, document.size.1
+                    "Fotograma: {} / {}",
+                    document.frame_index + 1,
+                    document.animation_frames.len()
                 ));
-                let current = document.view_size();
-                ui.label(format!("Tamaño editado: {} × {}", current.0, current.1));
-                ui.label(format!("Peso: {}", human_bytes(document.file_size)));
-                if document.changed {
-                    ui.label("Hay cambios pendientes de guardar.");
-                }
-                if document.animation_frames.len() > 1 {
-                    ui.label(format!(
-                        "Fotograma: {} / {}",
-                        document.frame_index + 1,
-                        document.animation_frames.len()
-                    ));
-                }
-            });
+            }
+        });
         self.show_information = open;
     }
 
@@ -917,7 +1144,7 @@ impl LinuxViewer {
         ctx.request_repaint_after(Duration::from_millis(100));
         if self.last_slideshow_tick.elapsed() >= self.slideshow_interval {
             self.last_slideshow_tick = Instant::now();
-            self.navigate(1, ctx);
+            self.step_frame_or_navigate(1, ctx);
         }
     }
 
