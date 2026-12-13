@@ -21,14 +21,16 @@ use super::{
 enum WorkerEvent {
     Opened {
         generation: u64,
-        result: Result<
-            (
-                Document,
-                FolderCatalog,
-                Option<ArchiveCatalog>,
-                Option<usize>,
-            ),
-            String,
+        result: Box<
+            Result<
+                (
+                    Document,
+                    FolderCatalog,
+                    Option<ArchiveCatalog>,
+                    Option<usize>,
+                ),
+                String,
+            >,
         >,
     },
     Saved {
@@ -179,7 +181,10 @@ impl LinuxViewer {
                     let catalog = FolderCatalog::scan_cancellable(&path, 0, &|| false);
                     (document, catalog, None, None)
                 });
-                let _ = sender.send(WorkerEvent::Opened { generation, result });
+                let _ = sender.send(WorkerEvent::Opened {
+                    generation,
+                    result: Box::new(result),
+                });
                 repaint.request_repaint();
             });
         if let Err(error) = result {
@@ -260,7 +265,10 @@ impl LinuxViewer {
                         last_error
                     })
                 })();
-                let _ = sender.send(WorkerEvent::Opened { generation, result });
+                let _ = sender.send(WorkerEvent::Opened {
+                    generation,
+                    result: Box::new(result),
+                });
                 repaint.request_repaint();
             });
         if let Err(error) = result {
@@ -299,7 +307,10 @@ impl LinuxViewer {
                             Some(index),
                         )
                     });
-                let _ = sender.send(WorkerEvent::Opened { generation, result });
+                let _ = sender.send(WorkerEvent::Opened {
+                    generation,
+                    result: Box::new(result),
+                });
                 repaint.request_repaint();
             });
         if let Err(error) = result {
@@ -399,7 +410,7 @@ impl LinuxViewer {
             match event {
                 WorkerEvent::Opened { generation, result } if generation == self.generation => {
                     self.loading = false;
-                    match result {
+                    match *result {
                         Ok((document, catalog, archive, archive_index)) => {
                             self.pdf = None;
                             self.status = format!(
@@ -748,22 +759,24 @@ impl LinuxViewer {
                     .inner;
                 ui.checkbox(&mut self.resize_lock_aspect, "Mantener proporciones");
 
-                if self.resize_lock_aspect && width_changed {
-                    if let Ok(width) = self.resize_width.parse::<u32>() {
-                        let height = (f64::from(width) * f64::from(current_size.1)
-                            / f64::from(current_size.0))
-                        .round()
-                        .clamp(1.0, 100_000.0) as u32;
-                        self.resize_height = height.to_string();
-                    }
-                } else if self.resize_lock_aspect && height_changed {
-                    if let Ok(height) = self.resize_height.parse::<u32>() {
-                        let width = (f64::from(height) * f64::from(current_size.0)
-                            / f64::from(current_size.1))
-                        .round()
-                        .clamp(1.0, 100_000.0) as u32;
-                        self.resize_width = width.to_string();
-                    }
+                if self.resize_lock_aspect
+                    && width_changed
+                    && let Ok(width) = self.resize_width.parse::<u32>()
+                {
+                    let height = (f64::from(width) * f64::from(current_size.1)
+                        / f64::from(current_size.0))
+                    .round()
+                    .clamp(1.0, 100_000.0) as u32;
+                    self.resize_height = height.to_string();
+                } else if self.resize_lock_aspect
+                    && height_changed
+                    && let Ok(height) = self.resize_height.parse::<u32>()
+                {
+                    let width = (f64::from(height) * f64::from(current_size.0)
+                        / f64::from(current_size.1))
+                    .round()
+                    .clamp(1.0, 100_000.0) as u32;
+                    self.resize_width = width.to_string();
                 }
 
                 ui.label("Los valores válidos están entre 1 y 100 000 píxeles.");

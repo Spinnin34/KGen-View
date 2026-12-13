@@ -743,7 +743,7 @@ fn write_image_atomic(
 }
 
 fn unpremultiply_rgba(bytes: &mut [u8]) {
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0.iter_mut() {
         let alpha = pixel[3];
         if alpha == 0 {
             pixel[..3].fill(0);
