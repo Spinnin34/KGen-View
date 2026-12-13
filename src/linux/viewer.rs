@@ -106,7 +106,7 @@ impl LinuxViewer {
     fn new(startup_path: Option<PathBuf>) -> Self {
         let (sender, receiver) = mpsc::channel();
         let (pdf_sender, pdf_events) = mpsc::channel();
-        let viewer = Self {
+        Self {
             sender,
             receiver,
             pdf_events,
@@ -138,8 +138,7 @@ impl LinuxViewer {
             animation_playing: true,
             last_animation_tick: Instant::now(),
             startup_path,
-        };
-        viewer
+        }
     }
 
     fn start_open(&mut self, path: PathBuf, ctx: &egui::Context) {

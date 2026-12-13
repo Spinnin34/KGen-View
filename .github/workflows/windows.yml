@@ -76,6 +76,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             python3 - "$RUNNER_TEMP/clippy.log" <<'PY'
           import json
+          import os
           import re
           import sys
 
@@ -88,20 +89,46 @@ jobs:
                   event = json.loads(line)
               except json.JSONDecodeError:
                   if re.search(r"error:|failed|panic|not found|no such|could not", line, re.I):
-                      diagnostics.extend(line.rstrip().splitlines())
+                      diagnostics.append((None, None, None, "Debian Clippy", line.rstrip()))
                   continue
               if event.get("reason") == "compiler-message":
                   message = event.get("message", {})
                   if message.get("level") in {"error", "warning", "failure-note"}:
-                      rendered = message.get("rendered") or message.get("message", "Clippy diagnostic")
-                      diagnostics.extend(rendered.rstrip().splitlines())
+                      span = next(
+                          (span for span in message.get("spans", []) if span.get("is_primary")),
+                          None,
+                      )
+                      code = message.get("code") or {}
+                      diagnostics.append((
+                          span.get("file_name") if span else None,
+                          span.get("line_start") if span else None,
+                          span.get("column_start") if span else None,
+                          code.get("code") or "Debian Clippy",
+                          message.get("message", "Clippy diagnostic"),
+                      ))
               elif event.get("reason") == "build-finished" and not event.get("success", True):
-                  diagnostics.append("Cargo reported that the Debian Clippy build failed.")
+                  diagnostics.append((None, None, None, "Debian Clippy", "Cargo reported that the Debian Clippy build failed."))
           if not diagnostics:
-              diagnostics = [line.rstrip() for line in lines[-40:] if line.strip()]
-          for diagnostic in diagnostics[-40:]:
-              safe = diagnostic.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print(f"::error::{safe}")
+              diagnostics = [(None, None, None, "Debian Clippy", line.rstrip()) for line in lines[-40:] if line.strip()]
+          summary = ["### Debian Clippy diagnostics", ""]
+          for file_name, line_number, column_number, title, message in diagnostics[-40:]:
+              safe_message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              properties = []
+              if file_name:
+                  safe_file = file_name.replace("%", "%25").replace(",", "%2C").replace(":", "%3A")
+                  properties.append(f"file={safe_file}")
+              if line_number:
+                  properties.append(f"line={line_number}")
+              if column_number:
+                  properties.append(f"col={column_number}")
+              safe_title = title.replace("%", "%25").replace(",", "%2C").replace(":", "%3A")
+              properties.append(f"title={safe_title}")
+              property_text = " " + ",".join(properties) if properties else ""
+              print(f"::error{property_text}::{safe_message}")
+              location = f"{file_name}:{line_number}: " if file_name and line_number else ""
+              summary.append(f"- `{location}{title}`: {message}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
+              summary_file.write("\n".join(summary) + "\n")
           PY
           fi
           exit "$clippy_status"
