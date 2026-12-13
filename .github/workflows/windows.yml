@@ -72,6 +72,35 @@ jobs:
               tail -n 120 "$RUNNER_TEMP/clippy.log"
               printf '\n```\n'
             } >> "$GITHUB_STEP_SUMMARY"
+            python3 - "$RUNNER_TEMP/clippy.log" <<'PY'
+          import json
+          import re
+          import sys
+
+          path = sys.argv[1]
+          diagnostics = []
+          with open(path, encoding="utf-8", errors="replace") as log:
+              lines = list(log)
+          for line in lines:
+              try:
+                  event = json.loads(line)
+              except json.JSONDecodeError:
+                  if re.search(r"error:|failed|panic|not found|no such|could not", line, re.I):
+                      diagnostics.extend(line.rstrip().splitlines())
+                  continue
+              if event.get("reason") == "compiler-message":
+                  message = event.get("message", {})
+                  if message.get("level") in {"error", "warning", "failure-note"}:
+                      rendered = message.get("rendered") or message.get("message", "Clippy diagnostic")
+                      diagnostics.extend(rendered.rstrip().splitlines())
+              elif event.get("reason") == "build-finished" and not event.get("success", True):
+                  diagnostics.append("Cargo reported that the Debian Clippy build failed.")
+          if not diagnostics:
+              diagnostics = [line.rstrip() for line in lines[-40:] if line.strip()]
+          for diagnostic in diagnostics[-40:]:
+              safe = diagnostic.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error::{safe}")
+          PY
           fi
           exit "$clippy_status"
       - name: Tests
