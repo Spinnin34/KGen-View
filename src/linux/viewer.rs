@@ -1,5 +1,6 @@
 use std::{
     path::{Path, PathBuf},
+    process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -142,6 +143,13 @@ impl LinuxViewer {
     }
 
     fn start_open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if crate::catalog::is_video(&path) {
+            self.status = match Command::new("xdg-open").arg(&path).spawn() {
+                Ok(_) => "Vídeo abierto en el reproductor del sistema.".to_owned(),
+                Err(error) => format!("No se pudo abrir el reproductor del sistema: {error}"),
+            };
+            return;
+        }
         if ArchiveCatalog::is_archive_path(&path) {
             self.start_open_archive(path, ctx);
             return;
@@ -350,6 +358,11 @@ impl LinuxViewer {
     fn pick_and_open(&mut self, ctx: &egui::Context) {
         let mut extensions = image::supported_extensions();
         extensions.extend(["zip".to_owned(), "cbz".to_owned(), "pdf".to_owned()]);
+        extensions.extend(
+            crate::catalog::VIDEO_EXTENSIONS
+                .iter()
+                .map(|extension| (*extension).to_owned()),
+        );
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("Archivos admitidos", &extensions)
             .pick_file()

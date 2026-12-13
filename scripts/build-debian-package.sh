@@ -53,10 +53,12 @@ Maintainer: Spinnin34 <123275059+Spinnin34@users.noreply.github.com>
 Homepage: https://github.com/Spinnin34/KGen-View
 Depends: libc6 (>= 2.35), libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgcc-s1, libgl1, libstdc++6, libwayland-client0, libx11-6, libxkbcommon0, shared-mime-info, xdg-utils
 Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-kde | zenity
+Suggests: mpv | vlc
 Description: Native image and PDF viewer
  KGen View opens common raster formats, SVG, JPEG XL, AVIF and DDS images.
  It also reads PDF documents with page navigation, text search and zoom.
  Image editing includes folder navigation, zoom, crop, rotation and image export.
+ Video playback is delegated to the configured system media player.
 EOF
 
 mkdir -p "$dist_dir"
