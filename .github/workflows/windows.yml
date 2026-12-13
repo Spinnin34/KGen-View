@@ -288,4 +288,9 @@ jobs:
       - name: Attach Debian package to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload '${{ needs.publish.outputs.tag }}' dist/KGenView-Debian-amd64.deb --clobber
+        run: |
+          gh release upload \
+            '${{ needs.publish.outputs.tag }}' \
+            dist/KGenView-Debian-amd64.deb \
+            --clobber \
+            --repo '${{ github.repository }}'
