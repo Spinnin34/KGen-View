@@ -63,8 +63,6 @@ fn build_windows_resources() {
     fs::write(out.join("picker.cursor"), picker_cursor()).expect("write picker cursor");
     let icon_bytes = build_icon(&logo);
     fs::write(&icon, &icon_bytes).expect("write generated icon");
-    fs::write(out.join("toolbar-atlas.bgra"), build_toolbar_atlas()).expect("write toolbar atlas");
-    fs::write(out.join("capture-atlas.bgra"), build_capture_atlas()).expect("write capture icons");
     let package_icon = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"))
         .join("target")
         .join("kgen-view.ico");
@@ -132,57 +130,6 @@ END
 }
 
 #[cfg(windows)]
-fn build_toolbar_atlas() -> Vec<u8> {
-    use image::imageops::FilterType;
-
-    const SIZE: u32 = 48;
-    const NAMES: [&str; 13] = [
-        "open",
-        "save",
-        "previous",
-        "next",
-        "info",
-        "copy",
-        "copy-url",
-        "rotate-left",
-        "rotate-right",
-        "fullscreen",
-        "download",
-        "shines",
-        "trash",
-    ];
-    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"))
-        .join("resources")
-        .join("toolbar");
-    let mut atlas = Vec::with_capacity((SIZE * SIZE * 4 * NAMES.len() as u32) as usize);
-    let decoded: Vec<_> = NAMES
-        .into_iter()
-        .map(|name| {
-            let source = if name == "download" {
-                build_download_icon()
-            } else {
-                image::open(root.join(format!("{name}.png")))
-                    .unwrap_or_else(|error| panic!("decode toolbar icon {name}: {error}"))
-                    .into_rgba8()
-            };
-            image::imageops::resize(&source, SIZE, SIZE, FilterType::Lanczos3)
-        })
-        .collect();
-    // The bitmap is one horizontal D2D atlas. D2D expects premultiplied BGRA.
-    for y in 0..SIZE {
-        for icon in &decoded {
-            for x in 0..SIZE {
-                let [r, g, b, a] = icon.get_pixel(x, y).0;
-                let premultiply =
-                    |channel: u8| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
-                atlas.extend_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
-            }
-        }
-    }
-    atlas
-}
-
-#[cfg(windows)]
 fn picker_cursor() -> Vec<u8> {
     let source = image::open("resources/capture-icons/color-picker.png")
         .expect("decode picker")
@@ -202,109 +149,6 @@ fn picker_cursor() -> Vec<u8> {
     let mut resource = vec![2, 0, 29, 0];
     resource.extend_from_slice(&encode_ico(vec![(32, cursor)])[22..]);
     resource
-}
-
-#[cfg(windows)]
-fn build_capture_atlas() -> Vec<u8> {
-    let icons = [
-        "screenshot",
-        "pause",
-        "play-button",
-        "color-picker",
-        "monitor",
-        "check",
-        "logout",
-    ]
-    .map(|name| {
-        let path = PathBuf::from("resources/capture-icons").join(format!("{name}.png"));
-        let source = image::open(&path)
-            .unwrap_or_else(|e| panic!("decode {}: {e}", path.display()))
-            .into_rgba8();
-        image::imageops::resize(&source, 48, 48, image::imageops::FilterType::Lanczos3)
-    });
-    let mut atlas = Vec::with_capacity(2 * icons.len() * 48 * 48 * 4);
-    for dark in [false, true] {
-        for y in 0..48 {
-            for icon in &icons {
-                for x in 0..48 {
-                    let a = icon.get_pixel(x, y).0[3];
-                    let ink = if dark { 0 } else { a };
-                    atlas.extend_from_slice(&[ink, ink, ink, a]);
-                }
-            }
-        }
-    }
-    atlas
-}
-
-#[cfg(windows)]
-fn build_download_icon() -> image::RgbaImage {
-    use image::{Rgba, RgbaImage};
-
-    const SIZE: u32 = 128;
-    const CORNER: u32 = 17;
-    let mut image = RgbaImage::new(SIZE, SIZE);
-    let background = Rgba([184, 255, 133, 255]);
-    let foreground = Rgba([65, 105, 64, 255]);
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let center_x = if x < CORNER {
-                CORNER
-            } else if x >= SIZE - CORNER {
-                SIZE - CORNER - 1
-            } else {
-                x
-            };
-            let center_y = if y < CORNER {
-                CORNER
-            } else if y >= SIZE - CORNER {
-                SIZE - CORNER - 1
-            } else {
-                y
-            };
-            let dx = x as i32 - center_x as i32;
-            let dy = y as i32 - center_y as i32;
-            if dx * dx + dy * dy <= (CORNER * CORNER) as i32 {
-                image.put_pixel(x, y, background);
-            }
-        }
-    }
-
-    draw_icon_stroke(&mut image, (64.0, 30.0), (64.0, 82.0), 8.0, foreground);
-    draw_icon_stroke(&mut image, (43.0, 58.0), (64.0, 83.0), 8.0, foreground);
-    draw_icon_stroke(&mut image, (85.0, 58.0), (64.0, 83.0), 8.0, foreground);
-    draw_icon_stroke(&mut image, (26.0, 98.0), (102.0, 98.0), 8.0, foreground);
-    image
-}
-
-#[cfg(windows)]
-fn draw_icon_stroke(
-    image: &mut image::RgbaImage,
-    start: (f32, f32),
-    end: (f32, f32),
-    width: f32,
-    color: image::Rgba<u8>,
-) {
-    let dx = end.0 - start.0;
-    let dy = end.1 - start.1;
-    let length_squared = dx * dx + dy * dy;
-    let radius = width * 0.5;
-    for y in 0..image.height() {
-        for x in 0..image.width() {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let projection =
-                (((px - start.0) * dx + (py - start.1) * dy) / length_squared).clamp(0.0, 1.0);
-            let nearest_x = start.0 + projection * dx;
-            let nearest_y = start.1 + projection * dy;
-            let offset_x = px - nearest_x;
-            let offset_y = py - nearest_y;
-            if offset_x * offset_x + offset_y * offset_y <= radius * radius {
-                image.put_pixel(x, y, color);
-            }
-        }
-    }
 }
 
 #[cfg(windows)]

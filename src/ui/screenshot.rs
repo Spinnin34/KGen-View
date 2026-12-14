@@ -52,7 +52,24 @@ const TOOLBAR_WIDTH: f32 = 218.0;
 const TOOLBAR_HEIGHT: f32 = 48.0;
 // Transparent padding keeps the vertical shutter blur inside the layer.
 const PAD: f32 = 9.0;
-const ICONS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/capture-atlas.bgra"));
+const ICONS: [&[u8]; 7] = [
+    include_bytes!("../../resources/capture-icons/screenshot.svg"),
+    include_bytes!("../../resources/capture-icons/pause.svg"),
+    include_bytes!("../../resources/capture-icons/play-button.svg"),
+    include_bytes!("../../resources/capture-icons/color-picker.svg"),
+    include_bytes!("../../resources/capture-icons/monitor.svg"),
+    include_bytes!("../../resources/capture-icons/check.svg"),
+    include_bytes!("../../resources/capture-icons/logout.svg"),
+];
+fn variants(size: u32) -> Result<Vec<u8>> {
+    let mut bytes = super::icons::render_icons(&ICONS, size)?;
+    bytes.reserve(bytes.len());
+    for i in (3..bytes.len()).step_by(4) {
+        let alpha = bytes[i];
+        bytes.extend_from_slice(&[0, 0, 0, alpha]);
+    }
+    Ok(bytes)
+}
 
 #[derive(Clone, Copy)]
 enum Icon {
@@ -65,7 +82,8 @@ enum Icon {
     Exit,
 }
 
-fn atlas(target: &ID2D1DCRenderTarget) -> Result<ID2D1Bitmap> {
+fn atlas(size: u32, target: &ID2D1DCRenderTarget) -> Result<ID2D1Bitmap> {
+    let bytes = variants(size)?;
     let properties = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -77,11 +95,11 @@ fn atlas(target: &ID2D1DCRenderTarget) -> Result<ID2D1Bitmap> {
     unsafe {
         target.CreateBitmap(
             D2D_SIZE_U {
-                width: 7 * 48,
-                height: 96,
+                width: 7 * size,
+                height: size * 2,
             },
-            Some(ICONS.as_ptr().cast()),
-            7 * 48 * 4,
+            Some(bytes.as_ptr().cast()),
+            7 * size * 4,
             &properties,
         )
     }
@@ -94,9 +112,10 @@ fn draw_icon(
     dark: bool,
     area: PxRect,
 ) {
-    let x = icon as u32 as f32 * 48.0;
-    let y = if dark { 48.0 } else { 0.0 };
-    let source = PxRect::new(x, y, x + 48.0, y + 48.0);
+    let cell = unsafe { bitmap.GetPixelSize() }.height as f32 / 2.;
+    let x = icon as u32 as f32 * cell;
+    let y = if dark { cell } else { 0.0 };
+    let source = PxRect::new(x, y, x + cell, y + cell);
     unsafe {
         target.DrawBitmap(
             bitmap,
@@ -225,7 +244,7 @@ impl CaptureToolbar {
         };
         let hint = Layer::new(owner, &factory, LayerKind::ColorHint)?;
         let mut toolbar = Self {
-            atlas: atlas(layer.target())?,
+            atlas: atlas(super::icons::cell_size(scale), layer.target())?,
             layer,
             origin,
             size,
@@ -631,7 +650,8 @@ mod tests {
 
     #[test]
     fn icon_variants_share_alpha() {
-        let (white, black) = ICONS.split_at(7 * 48 * 48 * 4);
+        let bytes = variants(48).unwrap();
+        let (white, black) = bytes.split_at(7 * 48 * 48 * 4);
         assert_eq!(white.len(), black.len());
         for (&a, &b) in white
             .as_chunks::<4>()

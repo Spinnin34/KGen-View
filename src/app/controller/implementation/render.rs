@@ -2,11 +2,6 @@ use super::*;
 
 impl AppState {
     pub(super) unsafe fn create_controls(&mut self) {
-        let _ = std::thread::Builder::new()
-            .name("resize-animation".into())
-            .spawn(|| {
-                loading_gif();
-            });
         self.pdf_service.start(self.hwnd);
         self.file_service.start(self.hwnd);
         self.folder_watcher.start(self.hwnd);
@@ -253,6 +248,7 @@ impl AppState {
             target.Clear(Some(&palette.canvas));
         }
         let layout = self.chrome_layout();
+        let mut image_bounds = None;
         let mut fast_preview_drawn = false;
         let mut document_drawn = false;
         if self.pdf.is_some() {
@@ -284,6 +280,7 @@ impl AppState {
                         None,
                     );
                 }
+                image_bounds = Some(region);
                 fast_preview_drawn = true;
             }
         } else {
@@ -315,16 +312,12 @@ impl AppState {
                     }
                 }
                 document_drawn = !self.bitmaps.is_empty();
+                image_bounds = document_drawn.then_some(destination);
             }
         }
-        if let Some(start) = self.resize_started {
-            let area = layout.image;
-            let rect = D2D_RECT_F {
-                left: area.left,
-                top: area.top,
-                right: area.right,
-                bottom: area.bottom,
-            };
+        if let (Some(start), Some(bounds)) = (self.resize_started, image_bounds)
+            && let Some(rect) = visible_image(bounds, layout.image.as_d2d())
+        {
             let opacity = self.resize_finished.map_or_else(
                 || (start.elapsed().as_secs_f32() * 5.).min(1.),
                 |end| {
@@ -432,13 +425,13 @@ impl AppState {
 }
 
 fn overlay_size(width: f32, height: f32) -> f32 {
-    width.min(height).max(0.) * 0.62
+    width.min(height).max(0.) * 0.54
 }
 
 #[test]
 fn resize_indicator_tracks_the_shorter_side() {
-    assert_eq!(overlay_size(800., 500.), 310.);
-    assert_eq!(overlay_size(1000., 1600.), 620.);
+    assert_eq!(overlay_size(800., 500.), 270.);
+    assert_eq!(overlay_size(1000., 1600.), 540.);
     assert_eq!(overlay_size(-1., 50.), 0.);
 }
 
@@ -472,7 +465,7 @@ fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade
     let mut intensity = [0u8; 257];
     for (i, v) in intensity.iter_mut().enumerate() {
         let x = (i as f32 / 256. - center) * 5.;
-        *v = (164. - 32. * (-x * x).exp()) as u8;
+        *v = (178. - 51. * (-x * x).exp()) as u8;
     }
     for (y, row) in wave.as_chunks_mut::<576>().0.iter_mut().enumerate() {
         let offset = (y as f32 / 89. * 112. + 5. * (y as f32 * 0.058 + t * 1.6).sin()) as usize;
@@ -481,81 +474,79 @@ fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade
         }
     }
     draw(&wave, 144, 90, &area, fade);
-    let Some(animation) = GIF.get().and_then(Option::as_ref) else {
-        return;
-    };
-    let now = (t * 1000.) % animation.duration;
-    let index = animation
-        .frames
-        .partition_point(|(end, _)| *end <= now)
-        .min(animation.frames.len() - 1);
-    let start = if index == 0 {
-        0.
-    } else {
-        animation.frames[index - 1].0
-    };
-    let (end, current) = &animation.frames[index];
-    let next = &animation.frames[(index + 1) % animation.frames.len()].1;
-    let mix = ((now - start) / (end - start)).clamp(0., 1.);
+
     let size = overlay_size(area.right - area.left, area.bottom - area.top);
+    let scale = size / 256.;
     let x = (area.left + area.right - size) * 0.5;
     let y = (area.top + area.bottom - size) * 0.5;
-    let rect = D2D_RECT_F {
-        left: x,
-        top: y,
-        right: x + size,
-        bottom: y + size,
+    let mut color = crate::ui::theme::rgb(0x43e4d1);
+    color.a = fade;
+    let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&color, None) }) else {
+        return;
     };
-    let mut pixels = vec![0u8; current.len()];
-    let weight = (mix * 256.) as u16;
-    for ((dst, &a), &b) in pixels.iter_mut().zip(current).zip(next) {
-        *dst = ((u16::from(a) * (256 - weight) + u16::from(b) * weight) >> 8) as u8;
+    for (top, bottom) in indicator_bands(t) {
+        let radius = if top == 32. || bottom == 224. {
+            8.
+        } else {
+            20.
+        };
+        let rect = crate::ui::layout::PxRect::new(
+            x + 32. * scale,
+            y + top * scale,
+            x + 224. * scale,
+            y + bottom * scale,
+        );
+        unsafe { target.FillRoundedRectangle(&rect.as_rounded(radius * scale), &brush) };
     }
-    draw(&pixels, animation.width, animation.height, &rect, fade);
 }
 
-static GIF: std::sync::OnceLock<Option<LoadingGif>> = std::sync::OnceLock::new();
-struct LoadingGif {
-    width: u32,
-    height: u32,
-    frames: Vec<(f32, Vec<u8>)>,
-    duration: f32,
+fn visible_image(image: D2D_RECT_F, canvas: D2D_RECT_F) -> Option<D2D_RECT_F> {
+    let rect = D2D_RECT_F {
+        left: image.left.max(canvas.left),
+        top: image.top.max(canvas.top),
+        right: image.right.min(canvas.right),
+        bottom: image.bottom.min(canvas.bottom),
+    };
+    (rect.left < rect.right && rect.top < rect.bottom).then_some(rect)
 }
-fn loading_gif() -> Option<&'static LoadingGif> {
-    use image::{AnimationDecoder, ImageDecoder};
 
-    GIF.get_or_init(|| {
-        let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(include_bytes!(
-            "../../../../resources/resize.gif"
-        )))
-        .ok()?;
-        let (width, height) = decoder.dimensions();
-        let mut frames = Vec::new();
-        let mut duration = 0.;
-        for frame in decoder.into_frames() {
-            let frame = frame.ok()?;
-            let (num, den) = frame.delay().numer_denom_ms();
-            duration += (num as f32 / den as f32).max(10.);
-            let mut pixels = frame.into_buffer();
-            for p in pixels.pixels_mut() {
-                let [r, g, b, a] = p.0;
-                let mul = |v: u8| ((v as u16 * a as u16) / 255) as u8;
-                p.0 = [mul(b), mul(g), mul(r), a];
-            }
-            frames.push((duration, pixels.into_raw()));
+// Vertical positions from resize.gif (30 ms steps and a one-second hold).
+fn indicator_bands(seconds: f32) -> impl Iterator<Item = (f32, f32)> {
+    const Y: [f32; 41] = [
+        69., 69., 68., 66., 63., 59., 54., 48., 39., 30., 20., 9., -1., -10., -19., -27., -34.,
+        -41., -47., -52., -57., -61., -65., -68., -72., -75., -77., -79., -81., -83., -84., -86.,
+        -87., -88., -89., -89., -90., -90., -90., -90., -91.,
+    ];
+    let frame = ((seconds % 2.2) / 0.03).min(40.);
+    let i = (frame as usize).min(39);
+    let top = Y[i] + (Y[i + 1] - Y[i]) * (frame - i as f32);
+    let mut bands = [(32., 48.), (top, top + 117.5), (208., 224.)];
+    if top <= 48. {
+        bands[0].1 = (top + 117.5).max(48.);
+        bands[1] = (top + 160., (top + 277.5).min(208.));
+        if bands[1].1 >= 208. {
+            bands[2].0 = bands[1].0.min(208.);
+            bands[1] = (0., 0.);
         }
-        (!frames.is_empty()).then_some(LoadingGif {
-            width,
-            height,
-            frames,
-            duration,
-        })
-    })
-    .as_ref()
+    }
+    bands.into_iter().filter(|(a, b)| b > a)
 }
+
 #[test]
-fn loading_animation_decodes() {
-    let gif = loading_gif().unwrap();
-    assert!(gif.frames.len() > 1 && gif.duration > 0.);
-    eprintln!("{} frames / {} ms", gif.frames.len(), gif.duration);
+fn overlay_clips_to_visible_image_and_loops() {
+    let rect = |left, right| D2D_RECT_F {
+        left,
+        right,
+        top: 10.,
+        bottom: 60.,
+    };
+    let clipped = visible_image(rect(-50., 75.), rect(0., 100.)).unwrap();
+    assert_eq!((clipped.left, clipped.right), (0., 75.));
+    assert!(visible_image(rect(130., 150.), rect(0., 100.)).is_none());
+    for step in 0..220 {
+        let bands = indicator_bands(step as f32 / 100.).collect::<Vec<_>>();
+        assert!(bands.iter().all(|&(a, b)| a >= 32. && b <= 224. && a < b));
+        assert!(bands.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+    }
+    assert!(indicator_bands(0.).eq(indicator_bands(1.8)));
 }

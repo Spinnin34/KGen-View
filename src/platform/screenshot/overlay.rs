@@ -16,7 +16,8 @@ use windows::{
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
-                GetCapture, ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE, VK_RETURN,
+                GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE,
+                VK_LBUTTON, VK_RBUTTON, VK_RETURN,
             },
             WindowsAndMessaging::*,
         },
@@ -33,6 +34,20 @@ use crate::ui::screenshot::{Action, CaptureToolbar};
 
 const CLASS: PCWSTR = w!("KGenView.CaptureOverlay");
 const NON_FULLSCREEN: PCWSTR = w!("NonRudeHWND");
+const RELEASE_TIMER: usize = 0x4b49;
+const RELEASE_DELAY: Duration = Duration::from_millis(55);
+
+fn primary_down() -> bool {
+    unsafe {
+        let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        GetAsyncKeyState(key.0 as i32) < 0
+    }
+}
+
 const ENTRANCE_TIMER: usize = 0x4b48;
 const CLEAR_KEY: COLORREF = COLORREF(0x00ff00ff);
 
@@ -73,6 +88,7 @@ struct OverlayState {
     desktop: RECT,
     monitor: RECT,
     frame: Option<DesktopFrame>,
+    release: Cell<Option<(Instant, Drag)>>,
     drag: Cell<Option<Drag>>,
     displayed: Cell<Option<RECT>>,
     painted_at: Cell<Instant>,
@@ -189,6 +205,7 @@ impl CaptureSession {
             frame: freeze
                 .then(|| DesktopFrame::grab(desktop, true))
                 .transpose()?,
+            release: Cell::new(None),
             drag: Cell::new(None),
             displayed: Cell::new(None),
             painted_at: Cell::new(Instant::now()),
@@ -523,7 +540,34 @@ impl OverlayState {
         }
     }
 
+    fn clear_release(&self, hwnd: HWND) {
+        if self.release.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), RELEASE_TIMER);
+            }
+        }
+    }
+
+    fn verify_release(&self, hwnd: HWND, now: Instant, down: bool) {
+        let Some((at, drag)) = self.release.get() else {
+            return;
+        };
+        if unsafe { GetCapture() } != hwnd || self.drag.get().is_none() {
+            self.clear_release(hwnd);
+            self.stop_drag(hwnd);
+            self.visual_selection(hwnd, None);
+        } else if down {
+            self.clear_release(hwnd);
+        } else if now.duration_since(at) >= RELEASE_DELAY {
+            self.finish(
+                hwnd,
+                selection(self.desktop, drag).map_or(Completion::Cancel, Completion::Save),
+            );
+        }
+    }
+
     fn stop_drag(&self, hwnd: HWND) {
+        self.clear_release(hwnd);
         self.drag.set(None);
         unsafe {
             if GetCapture() == hwnd {
@@ -606,7 +650,13 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == RELEASE_TIMER => {
+            state.verify_release(hwnd, Instant::now(), primary_down());
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
+            // A bouncing switch may send up/down without ending the drag.
+            state.clear_release(hwnd);
             if state.completed.get().is_none()
                 && state.eyedropper.get()
                 && !state.eyedropper_click.replace(true)
@@ -641,6 +691,12 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            if state.release.get().is_some() {
+                if !primary_down() {
+                    return LRESULT(0);
+                }
+                state.clear_release(hwnd);
+            }
             if let Some(mut drag) = state.drag.get()
                 && let Some(point) = state.event_point(lparam)
                 && drag.end != point
@@ -668,10 +724,21 @@ unsafe extern "system" fn window_proc(
                 if let Some(point) = state.event_point(lparam) {
                     drag.end = point;
                 }
-                state.finish(
-                    hwnd,
-                    selection(state.desktop, drag).map_or(Completion::Cancel, Completion::Save),
-                );
+                // Freeze the release coordinates while checking for a spurious up.
+                if state.release.get().is_none() && unsafe { GetCapture() } == hwnd {
+                    state.release.set(Some((Instant::now(), drag)));
+                    if unsafe {
+                        SetTimer(
+                            Some(hwnd),
+                            RELEASE_TIMER,
+                            RELEASE_DELAY.as_millis() as u32,
+                            None,
+                        )
+                    } == 0
+                    {
+                        state.finish(hwnd, Completion::Cancel);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -690,6 +757,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED if state.drag.take().is_some() => {
+            state.clear_release(hwnd);
             state.visual_selection(hwnd, None);
             LRESULT(0)
         }
@@ -806,6 +874,9 @@ mod tests {
         };
         send(WM_LBUTTONDOWN, 10, 10);
         send(WM_LBUTTONUP, 10, 10);
+        session
+            .state
+            .verify_release(hwnd, Instant::now() + RELEASE_DELAY, false);
         assert!(matches!(
             session.state.completed.take(),
             Some(Completion::Cancel)
@@ -845,7 +916,22 @@ mod tests {
             assert!(session.state.displayed.get().is_some());
         }
         println!("100 live selection repaints: {:?}", start.elapsed());
+        send(WM_LBUTTONUP, 80, 80);
+        assert!(session.completion().is_none());
+        session
+            .state
+            .verify_release(hwnd, Instant::now() + RELEASE_DELAY, true);
+        assert!(session.completion().is_none());
+        send(WM_LBUTTONUP, 90, 90);
+        send(WM_LBUTTONDOWN, 91, 91);
+        session
+            .state
+            .verify_release(hwnd, Instant::now() + RELEASE_DELAY, false);
+        assert!(session.completion().is_none());
         send(WM_LBUTTONUP, 110, 110);
+        session
+            .state
+            .verify_release(hwnd, Instant::now() + RELEASE_DELAY, false);
         assert!(
             matches!(session.completion(),Some(Completion::Save(rect)) if dimensions(rect)==(101,101))
         );

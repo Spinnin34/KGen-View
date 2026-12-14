@@ -104,8 +104,13 @@ impl Chrome {
         dark: bool,
         include_toolbar: bool,
     ) {
-        if self.icon_atlas.is_none() {
-            self.icon_atlas = unsafe { icons::create_atlas(target) }.ok();
+        let size = icons::cell_size(layout.scale);
+        if self
+            .icon_atlas
+            .as_ref()
+            .is_none_or(|atlas| unsafe { atlas.GetPixelSize() }.height != size)
+        {
+            self.icon_atlas = unsafe { icons::create_atlas(size, target) }.ok();
         }
         let brushes = if self
             .brushes

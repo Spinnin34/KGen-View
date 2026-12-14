@@ -101,6 +101,11 @@ impl AppState {
                     self.show_error(&error);
                 }
             }
+            cmd::CAPTURE_FOLDER => {
+                if let Err(error) = crate::platform::screenshot::choose_folder(self.hwnd) {
+                    self.show_capture_error(&error.to_string());
+                }
+            }
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
             cmd::DEFAULT_APPS => {
                 let result = unsafe {

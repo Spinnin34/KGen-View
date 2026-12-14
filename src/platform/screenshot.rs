@@ -671,7 +671,10 @@ fn save_capture(
     spanish: bool,
 ) -> Result<(), String> {
     let saved = (|| {
-        let destination = pictures_capture_dir()?;
+        let destination = crate::settings::read_string(CAPTURE_FOLDER)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map_or_else(pictures_capture_dir, Ok)?;
         fs::create_dir_all(&destination)
             .map_err(|error| format!("No se pudo crear {}: {error}", destination.display()))?;
         let path = unique_capture_path(&destination, captured_at);
@@ -694,6 +697,10 @@ fn save_capture(
         }
         clipboard.try_publish(owner)
     })();
+    // Independent of UI feedback and of the notification service.
+    if saved.is_ok() || copied.is_ok() {
+        super::sounds::play(super::sounds::Sound::Capture);
+    }
     match (saved, copied) {
         (Ok(()), copied) => {
             notify_capture(spanish, copied.is_ok());
@@ -791,24 +798,14 @@ fn save_png(
 
 fn notify_capture(spanish: bool, copied: bool) {
     if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
-        play_capture_sound();
         return;
     }
     let notification = (|| {
         let (title, body) = match (spanish, copied) {
-            (true, true) => (
-                "Captura guardada",
-                "Copiada al portapapeles · Imágenes\\KGen",
-            ),
-            (false, true) => ("Screenshot saved", "Copied to clipboard · Pictures\\KGen"),
-            (true, false) => (
-                "Captura guardada",
-                "Imágenes\\KGen · No se pudo copiar al portapapeles",
-            ),
-            (false, false) => (
-                "Screenshot saved",
-                "Pictures\\KGen · Could not copy to the clipboard",
-            ),
+            (true, true) => ("Captura guardada", "Copiada al portapapeles"),
+            (false, true) => ("Screenshot saved", "Copied to clipboard"),
+            (true, false) => ("Captura guardada", "No se pudo copiar al portapapeles"),
+            (false, false) => ("Screenshot saved", "Could not copy to the clipboard"),
         };
         let xml = format!(
             "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual><audio silent=\"true\"/></toast>"
@@ -820,12 +817,44 @@ fn notify_capture(spanish: bool, copied: bool) {
         ToastNotificationManager::CreateToastNotifierWithId(&app_id)?.Show(&toast)
     })();
     unsafe { RoUninitialize() };
-    play_capture_sound();
     let _ = notification;
 }
 
-fn play_capture_sound() {
-    super::sounds::play(super::sounds::Sound::Capture);
+const CAPTURE_FOLDER: &str = "CaptureFolder";
+
+pub fn choose_folder(owner: HWND) -> windows::core::Result<()> {
+    use windows::Win32::{
+        Foundation::{E_FAIL, ERROR_CANCELLED},
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        UI::Shell::{
+            FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+            SIGDN_FILESYSPATH,
+        },
+    };
+    use windows::core::Error;
+    let path = unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+        if let Err(error) = dialog.Show(Some(owner)) {
+            if error.code() == ERROR_CANCELLED.to_hresult() {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        let raw = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let value = raw.to_string();
+        CoTaskMemFree(Some(raw.0.cast()));
+        value.map_err(|e| Error::new(E_FAIL, e.to_string()))?
+    };
+    crate::settings::write_string(CAPTURE_FOLDER, &path);
+    if crate::settings::read_string(CAPTURE_FOLDER).as_ref() != Some(&path) {
+        return Err(Error::new(
+            E_FAIL,
+            "No se pudo guardar la carpeta de capturas.",
+        ));
+    }
+    Ok(())
 }
 
 fn pictures_capture_dir() -> Result<PathBuf, String> {

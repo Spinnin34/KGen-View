@@ -95,7 +95,7 @@ Los PDF se abren en una ventana maximizada. La barra superior agrupa las página
 
 El instalador y el ZIP portátil incluyen PDFium para Windows x64 junto con sus licencias y avisos de terceros. La copia portable necesita la carpeta `pdfium` junto a `KGenView.exe`. Los formularios de texto y casillas se pueden editar; los tipos de campo PDF más especializados se muestran como parte de la página, pero no se editan.
 
-Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo o dejarlo quieto queda una línea naranja con la posición del vídeo. La línea de tiempo muestra la posición con milisegundos junto al puntero. Al arrastrar, el vídeo muestra fotogramas de la posición elegida. También puedes pulsar una marca para saltar a un capítulo. En **Más opciones → Sonidos de interfaz** puedes activar los sonidos del reproductor. La línea de tiempo y el volumen responden al iniciar, mover y soltar el control. La miniatura anterior permanece visible mientras se calcula la siguiente y el tiempo sigue al puntero. La preferencia se conserva entre sesiones. El lateral derecho muestra el volumen vertical de 0 a 200 %, con una marca en el 100 %. Usa la rueda en ese lateral para ajustar el volumen. Los botones **Más opciones**, **Velocidad** y **Pistas y capítulos** abren un panel del reproductor. Desde ahí puedes ajustar la velocidad, elegir el audio o los subtítulos, ir a un capítulo, avanzar un fotograma o volver al punto anterior tras un salto. Usa la rueda o las flechas para recorrer la lista y Escape para cerrarla. El ajuste automático adapta la ventana al tamaño y orientación del vídeo dentro del monitor. Las flechas, la rueda sobre el vídeo, Inicio y Fin recorren el tipo de archivo abierto.
+Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo o dejarlo quieto queda una línea naranja con la posición del vídeo. La línea de tiempo muestra la posición con milisegundos junto al puntero. Al arrastrar, el vídeo muestra fotogramas de la posición elegida. También puedes pulsar una marca para saltar a un capítulo. En **Más opciones → Sonidos de interfaz** puedes activar los sonidos del reproductor. La línea de tiempo y el volumen responden al iniciar, mover y soltar el control. La miniatura anterior permanece visible mientras se calcula la siguiente y el tiempo sigue al puntero. La preferencia se conserva entre sesiones. El lateral derecho muestra el volumen vertical de 0 a 200 %, con una marca en el 100 %. Usa la rueda en ese lateral para ajustar el volumen. Los botones **Más opciones**, **Velocidad** y **Pistas y capítulos** abren un panel del reproductor. Desde ahí puedes ajustar la velocidad, elegir el audio o los subtítulos, ir a un capítulo, avanzar un fotograma o volver al punto anterior tras un salto. Usa la rueda o las flechas para recorrer la lista y Escape para cerrarla. El ajuste automático adapta la ventana al tamaño y orientación del vídeo dentro del monitor. Alt + izquierda/derecha, la rueda sobre el vídeo, Inicio y Fin recorren el tipo de archivo abierto.
 
 ### Exportación
 
@@ -119,7 +119,7 @@ Para conservar **Win + Mayús + S** incluso cuando Windows gestione la combinaci
 
 Si prefieres mantener la asociación de Windows, la bandeja ofrece **Usar Win + Mayús + S en aplicaciones de administrador** con autorización temporal. Las pantallas seguras, los contenidos protegidos y algunos juegos en pantalla completa exclusiva pueden limitar las capturas. En juegos prueba el modo ventana sin bordes.
 
-KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas**.
+KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen** de forma predeterminada. Puedes elegir otro destino en **Opciones → Carpeta de capturas**. El sonido de captura funciona incluso con los sonidos de interfaz desactivados. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas**.
 
 | Acción | Atajo |
 |---|---|
@@ -131,7 +131,10 @@ KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen**.
 | Página PDF anterior / siguiente | `←` / `→` o `RePág` / `AvPág` |
 | Abrir el menú principal | `Alt` o `F10` |
 | Guardar como | `Ctrl + Shift + S` |
-| Archivo anterior / siguiente | `←` / `→` |
+| Retroceder / avanzar 10 segundos en vídeo | `←` / `→` |
+| Vídeo anterior / siguiente | `Alt + ←` / `Alt + →` |
+| Centrar y ajustar la imagen a la ventana | Doble clic sobre la imagen |
+| Archivo de imagen anterior / siguiente | `←` / `→` |
 | Primer / último archivo de la carpeta | `Inicio` / `Fin` |
 | Navegar con la rueda | `Rueda del ratón` |
 | Acercar / alejar | `Ctrl + rueda`, `+` / `-` |

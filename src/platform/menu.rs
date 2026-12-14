@@ -389,6 +389,14 @@ impl ThemedMenu {
             cmd::CAPTURE_HOTKEY,
             &format!("{hotkey_label}\t{hotkey}"),
         )?;
+        self.item(
+            options,
+            cmd::CAPTURE_FOLDER,
+            match language {
+                Language::Spanish => "Carpeta de capturas...",
+                Language::English => "Screenshot folder...",
+            },
+        )?;
         self.toggle(
             options,
             cmd::CAPTURE_FREEZE,

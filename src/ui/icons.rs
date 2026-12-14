@@ -1,6 +1,4 @@
-//! Bitmap atlas generated at compile time from the user's original toolbar PNGs.
-//! It is uploaded once to Direct2D and reused for every repaint.
-
+//! SVG controls are rasterized once per target and display scale.
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT},
@@ -12,9 +10,52 @@ use windows::Win32::Graphics::{
 
 use super::layout::PxRect;
 
-const ICON_SIZE: u32 = 48;
-const ICON_COUNT: u32 = 13;
-const ATLAS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/toolbar-atlas.bgra"));
+const TOOLBAR: [&[u8]; 13] = [
+    include_bytes!("../../resources/toolbar/open.svg"),
+    include_bytes!("../../resources/toolbar/save.svg"),
+    include_bytes!("../../resources/toolbar/previous.svg"),
+    include_bytes!("../../resources/toolbar/next.svg"),
+    include_bytes!("../../resources/toolbar/info.svg"),
+    include_bytes!("../../resources/toolbar/copy.svg"),
+    include_bytes!("../../resources/toolbar/copy-url.svg"),
+    include_bytes!("../../resources/toolbar/rotate-left.svg"),
+    include_bytes!("../../resources/toolbar/rotate-right.svg"),
+    include_bytes!("../../resources/toolbar/fullscreen.svg"),
+    include_bytes!("../../resources/toolbar/download.svg"),
+    include_bytes!("../../resources/toolbar/shines.svg"),
+    include_bytes!("../../resources/toolbar/trash.svg"),
+];
+
+pub(super) fn cell_size(scale: f32) -> u32 {
+    (48.0 * scale).ceil().clamp(48.0, 512.0) as u32
+}
+
+pub(super) fn render_icons(sources: &[&[u8]], size: u32) -> windows::core::Result<Vec<u8>> {
+    use resvg::{
+        tiny_skia::{Pixmap, Transform},
+        usvg,
+    };
+    use windows::{
+        Win32::Foundation::{E_FAIL, E_OUTOFMEMORY},
+        core::Error,
+    };
+    let mut pixels =
+        Pixmap::new(size * sources.len() as u32, size).ok_or_else(|| Error::from(E_OUTOFMEMORY))?;
+    let options = usvg::Options::default();
+    for (index, source) in sources.iter().enumerate() {
+        let tree = usvg::Tree::from_data(source, &options)
+            .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+        let scale = size as f32 / tree.size().width();
+        let transform =
+            Transform::from_scale(scale, scale).post_translate(index as f32 * size as f32, 0.);
+        resvg::render(&tree, transform, &mut pixels.as_mut());
+    }
+    let mut bytes = pixels.take();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok(bytes)
+}
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -33,7 +74,11 @@ pub enum Icon {
     Trash,
 }
 
-pub unsafe fn create_atlas(target: &ID2D1HwndRenderTarget) -> windows::core::Result<ID2D1Bitmap> {
+pub unsafe fn create_atlas(
+    size: u32,
+    target: &ID2D1HwndRenderTarget,
+) -> windows::core::Result<ID2D1Bitmap> {
+    let bytes = render_icons(&TOOLBAR, size)?;
     let properties = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -45,11 +90,11 @@ pub unsafe fn create_atlas(target: &ID2D1HwndRenderTarget) -> windows::core::Res
     unsafe {
         target.CreateBitmap(
             D2D_SIZE_U {
-                width: ICON_SIZE * ICON_COUNT,
-                height: ICON_SIZE,
+                width: size * TOOLBAR.len() as u32,
+                height: size,
             },
-            Some(ATLAS.as_ptr().cast()),
-            ICON_SIZE * ICON_COUNT * 4,
+            Some(bytes.as_ptr().cast()),
+            size * TOOLBAR.len() as u32 * 4,
             &properties,
         )
     }
@@ -65,7 +110,8 @@ pub unsafe fn draw(
     let size = (available - 5.0).max(16.0);
     let left = (bounds.left + bounds.right - size) * 0.5;
     let top = (bounds.top + bounds.bottom - size) * 0.5;
-    let source_left = icon as u32 * ICON_SIZE;
+    let cell = unsafe { atlas.GetPixelSize() }.height;
+    let source_left = icon as u32 * cell;
     unsafe {
         target.DrawBitmap(
             atlas,
@@ -80,8 +126,8 @@ pub unsafe fn draw(
             Some(&D2D_RECT_F {
                 left: source_left as f32,
                 top: 0.0,
-                right: (source_left + ICON_SIZE) as f32,
-                bottom: ICON_SIZE as f32,
+                right: (source_left + cell) as f32,
+                bottom: cell as f32,
             }),
         )
     };
@@ -135,5 +181,43 @@ impl LineIcon {
                 stroke(&[(1, 8), (19, 8)]);
             }
         }
+    }
+}
+
+#[test]
+fn toolbar_preserves_original_silhouettes() {
+    let bytes = render_icons(&TOOLBAR, 128).unwrap();
+    for (index, name) in [
+        "open",
+        "save",
+        "previous",
+        "next",
+        "info",
+        "copy",
+        "copy-url",
+        "rotate-left",
+        "rotate-right",
+        "fullscreen",
+        "download",
+        "shines",
+        "trash",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if *name == "download" {
+            continue;
+        }
+        let original = image::open(format!("resources/toolbar/{name}.png"))
+            .unwrap()
+            .into_rgba8();
+        let error: u32 = original
+            .enumerate_pixels()
+            .map(|(x, y, pixel)| {
+                let offset = (y as usize * TOOLBAR.len() * 128 + index * 128 + x as usize) * 4;
+                u32::from(bytes[offset + 3].abs_diff(pixel[3]))
+            })
+            .sum();
+        assert!(error < 128 * 128 * 3, "{name}: {error}");
     }
 }

@@ -1475,6 +1475,10 @@ impl LinuxViewer {
         if !self.crop_mode && response.dragged() {
             self.pan += response.drag_delta();
             ctx.request_repaint();
+        } else if !self.crop_mode && self.document.is_some() && response.double_clicked() {
+            self.zoom = None;
+            self.pan = Vec2::ZERO;
+            ctx.request_repaint();
         }
         if self.crop_mode && self.document.is_some() {
             if response.drag_started()

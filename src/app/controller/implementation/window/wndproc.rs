@@ -16,7 +16,8 @@ use windows::Win32::UI::{
     WindowsAndMessaging::{
         ENDSESSION_CLOSEAPP, GetCursorPos, HMENU, SC_KEYMENU, SW_RESTORE, SetCursor, ShowWindow,
         WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_ENDSESSION,
-        WM_INITMENUPOPUP, WM_LBUTTONUP, WM_MOVE, WM_QUERYENDSESSION, WM_SETCURSOR, WM_SYSCOMMAND,
+        WM_INITMENUPOPUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOVE, WM_QUERYENDSESSION,
+        WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
     },
 };
 
@@ -241,6 +242,14 @@ pub(super) unsafe extern "system" fn window_proc(
             post_menu(hwnd, KEYBOARD_MENU);
             LRESULT(0)
         }
+        WM_SYSKEYDOWN if lparam.0 & (1 << 29) != 0 && state.video().is_some() => {
+            if let Some(direction) = arrow_direction(wparam.0 as u32) {
+                state.navigate(direction as isize);
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            }
+        }
         WM_KEYDOWN => {
             if wparam.0 == VK_DELETE.0 as usize && lparam.0 & (1 << 30) != 0 {
                 return LRESULT(0);
@@ -289,7 +298,7 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let point = point_from_lparam(lparam);
             if state.video_canvas_click(point) {
                 return LRESULT(0);
@@ -316,6 +325,13 @@ pub(super) unsafe extern "system" fn window_proc(
                 && point.y >= state.image_area().top
                 && point.y < state.image_area().bottom
             {
+                if message == WM_LBUTTONDBLCLK
+                    && state.document.is_some()
+                    && state.video().is_none()
+                {
+                    state.set_zoom(ZoomMode::Fit);
+                    return LRESULT(0);
+                }
                 state.selection_start = Some(point);
                 state.selection_end = Some(point);
                 unsafe {
@@ -891,6 +907,14 @@ fn menu_anchor(hwnd: HWND, layout: &ChromeLayout, rect: crate::ui::layout::PxRec
     })
 }
 
+fn arrow_direction(key: u32) -> Option<i32> {
+    match key {
+        k if k == u32::from(VK_LEFT.0) => Some(-1),
+        k if k == u32::from(VK_RIGHT.0) => Some(1),
+        _ => None,
+    }
+}
+
 fn handle_key(state: &mut AppState, key: u32) {
     let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -949,6 +973,11 @@ fn handle_key(state: &mut AppState, key: u32) {
             _ => return,
         }
     }
+    if state.video().is_some()
+        && let Some(direction) = arrow_direction(key)
+    {
+        return state.video_seek_relative(i64::from(direction) * 10_000);
+    }
     if state.video().is_some() && !ctrl {
         if state.video_menu_key(key, shift) {
             return;
@@ -1004,4 +1033,11 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x59 if ctrl => state.handle_command(cmd::REDO),
         _ => {}
     }
+}
+
+#[test]
+fn horizontal_arrows_follow_playback_order() {
+    assert_eq!(arrow_direction(VK_LEFT.0.into()), Some(-1));
+    assert_eq!(arrow_direction(VK_RIGHT.0.into()), Some(1));
+    assert_eq!(arrow_direction(VK_UP.0.into()), None);
 }
