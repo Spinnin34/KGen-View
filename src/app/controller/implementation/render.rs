@@ -479,7 +479,7 @@ fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade
     let scale = size / 256.;
     let x = (area.left + area.right - size) * 0.5;
     let y = (area.top + area.bottom - size) * 0.5;
-    let mut color = crate::ui::theme::rgb(0x43e4d1);
+    let mut color = crate::ui::theme::rgb(0xb59aff);
     color.a = fade;
     let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&color, None) }) else {
         return;

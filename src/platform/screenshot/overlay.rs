@@ -120,7 +120,6 @@ fn show_sample(
     point: POINT,
     desktop: RECT,
     pixel: [u8; 4],
-    copied: bool,
 ) -> Result<(), String> {
     let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) };
     let mut info = MONITORINFO {
@@ -139,7 +138,6 @@ fn show_sample(
             bounds,
             u32::from_be_bytes([0, r, g, b]),
             &color_hex(pixel),
-            copied,
         )
         .map_err(|e| e.to_string())
 }
@@ -187,14 +185,15 @@ impl CaptureSession {
         let mut dpi = 96;
         let mut dpi_y = 96;
         let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) };
+        let cursor_size = (24 * dpi.max(96) / 96) as i32;
         let picker = unsafe {
             CreateIconFromResourceEx(
                 include_bytes!(concat!(env!("OUT_DIR"), "/picker.cursor")),
                 false,
                 0x30000,
-                0,
-                0,
-                LR_DEFAULTSIZE,
+                cursor_size,
+                cursor_size,
+                LR_DEFAULTCOLOR,
             )
         }
         .map_err(|e| e.to_string())?;
@@ -298,7 +297,7 @@ impl CaptureSession {
                     point,
                 )
             {
-                show_sample(toolbar, point, self.state.desktop, pixel, false)?;
+                show_sample(toolbar, point, self.state.desktop, pixel)?;
             }
             let entering = toolbar.entering();
             toolbar
@@ -354,9 +353,8 @@ impl CaptureSession {
             point,
         )?;
         crate::platform::clipboard::try_copy_text(self.owner, &color_hex(pixel))?;
-        if let Some(toolbar) = &mut self.toolbar {
-            show_sample(toolbar, point, self.state.desktop, pixel, true)?;
-        }
+        // Close without starting a screenshot save job once the clipboard owns the color.
+        self.state.finish(self.hwnd, Completion::Cancel);
         Ok(())
     }
 

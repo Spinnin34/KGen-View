@@ -73,6 +73,7 @@ impl ThemedMenu {
         auto_advance_ms: u32,
         update_available: bool,
         pdf_mode: bool,
+        multi_frame: bool,
         index: usize,
         anchor: RECT,
     ) -> Result<Self, WinError> {
@@ -101,6 +102,7 @@ impl ThemedMenu {
             auto_advance_ms,
             update_available,
             pdf_mode,
+            multi_frame,
         )?;
         let mut info = MENUINFO {
             cbSize: size_of::<MENUINFO>() as u32,
@@ -157,6 +159,7 @@ impl ThemedMenu {
         auto_advance_ms: u32,
         update_available: bool,
         pdf_mode: bool,
+        multi_frame: bool,
     ) -> Result<(), WinError> {
         let file = self.popup(self.root.0, tr(language, Text::File))?;
         self.item(file, cmd::OPEN, tr(language, Text::Open))?;
@@ -170,15 +173,17 @@ impl ThemedMenu {
             },
         )?;
         self.item(file, cmd::SAVE_AS, tr(language, Text::SaveAs))?;
-        self.item(
-            file,
-            cmd::PDF_PRINT,
-            if language == Language::Spanish {
-                "Imprimir PDF..."
-            } else {
-                "Print PDF..."
-            },
-        )?;
+        if pdf_mode {
+            self.item(
+                file,
+                cmd::PDF_PRINT,
+                if language == Language::Spanish {
+                    "Imprimir PDF..."
+                } else {
+                    "Print PDF..."
+                },
+            )?;
+        }
         self.separator(file)?;
         self.item(file, cmd::OPEN_FOLDER, tr(language, Text::OpenFolder))?;
         self.item(file, cmd::COPY_PATH, tr(language, Text::CopyPath))?;
@@ -190,33 +195,35 @@ impl ThemedMenu {
         self.item(edit, cmd::UNDO, tr(language, Text::Undo))?;
         self.item(edit, cmd::REDO, tr(language, Text::Redo))?;
         self.item(edit, cmd::COPY, tr(language, Text::Copy))?;
-        self.item(
-            edit,
-            cmd::PDF_COPY_TEXT,
-            if language == Language::Spanish {
-                "Copiar texto del PDF"
-            } else {
-                "Copy PDF text"
-            },
-        )?;
-        self.item(
-            edit,
-            cmd::PDF_EDIT_FORM,
-            if language == Language::Spanish {
-                "Editar campo del formulario PDF..."
-            } else {
-                "Edit PDF form field..."
-            },
-        )?;
-        self.item(
-            edit,
-            cmd::PDF_SEARCH,
-            if language == Language::Spanish {
-                "Buscar en el PDF..."
-            } else {
-                "Find in PDF..."
-            },
-        )?;
+        if pdf_mode {
+            self.item(
+                edit,
+                cmd::PDF_COPY_TEXT,
+                if language == Language::Spanish {
+                    "Copiar texto del PDF"
+                } else {
+                    "Copy PDF text"
+                },
+            )?;
+            self.item(
+                edit,
+                cmd::PDF_EDIT_FORM,
+                if language == Language::Spanish {
+                    "Editar campo del formulario PDF..."
+                } else {
+                    "Edit PDF form field..."
+                },
+            )?;
+            self.item(
+                edit,
+                cmd::PDF_SEARCH,
+                if language == Language::Spanish {
+                    "Buscar en el PDF..."
+                } else {
+                    "Find in PDF..."
+                },
+            )?;
+        }
         self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
         self.separator(edit)?;
         self.item(edit, cmd::HISTOGRAM, tr(language, Text::Histogram))?;
@@ -316,27 +323,31 @@ impl ThemedMenu {
             cmd::PAUSE_ANIMATION,
             tr(language, Text::PauseAnimation),
         )?;
-        self.item(view, cmd::PREVIOUS_FRAME, tr(language, Text::PreviousPage))?;
-        self.item(view, cmd::NEXT_FRAME, tr(language, Text::NextPage))?;
+        if pdf_mode || multi_frame {
+            self.item(view, cmd::PREVIOUS_FRAME, tr(language, Text::PreviousPage))?;
+            self.item(view, cmd::NEXT_FRAME, tr(language, Text::NextPage))?;
+        }
         self.separator(view)?;
-        self.item(
-            view,
-            cmd::PDF_SINGLE_PAGE,
-            if language == Language::Spanish {
-                "Páginas PDF individuales"
-            } else {
-                "PDF single pages"
-            },
-        )?;
-        self.item(
-            view,
-            cmd::PDF_DOUBLE_PAGE,
-            if language == Language::Spanish {
-                "Páginas PDF enfrentadas"
-            } else {
-                "PDF facing pages"
-            },
-        )?;
+        if pdf_mode {
+            self.item(
+                view,
+                cmd::PDF_SINGLE_PAGE,
+                if language == Language::Spanish {
+                    "Páginas PDF individuales"
+                } else {
+                    "PDF single pages"
+                },
+            )?;
+            self.item(
+                view,
+                cmd::PDF_DOUBLE_PAGE,
+                if language == Language::Spanish {
+                    "Páginas PDF enfrentadas"
+                } else {
+                    "PDF facing pages"
+                },
+            )?;
+        }
         self.item(view, cmd::RELOAD, tr(language, Text::Reload))?;
         self.toggle(
             view,

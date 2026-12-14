@@ -113,6 +113,12 @@ impl AppState {
                     MenuRow::new(tr("Repetir vídeo", "Loop video"), "", MenuCommand::Loop)
                         .selected(prefs.looping),
                     MenuRow::new(
+                        tr("Avance automático", "Auto-play next video"),
+                        "",
+                        MenuCommand::AutoNext,
+                    )
+                    .selected(self.settings.video_auto_next),
+                    MenuRow::new(
                         tr("Sonidos de interfaz", "Interface sounds"),
                         "",
                         MenuCommand::Sounds,
@@ -411,6 +417,15 @@ impl AppState {
             }
             MenuCommand::Rate(rate) => self.video_rate(rate),
             MenuCommand::Loop => self.video_loop(),
+            MenuCommand::AutoNext => {
+                self.settings.video_auto_next = !self.settings.video_auto_next;
+                if self.settings.video_auto_next
+                    && self.video().is_some_and(|v| v.preferences.looping)
+                {
+                    self.video_loop();
+                }
+                self.settings.save_video_preferences();
+            }
             MenuCommand::NextFrame => self.video_next_frame(),
             MenuCommand::Navigate(offset) => {
                 self.close_video_menu();

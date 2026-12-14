@@ -41,6 +41,7 @@ pub struct Settings {
     pub video_muted: bool,
     pub video_sounds: bool,
     pub video_looping: bool,
+    pub video_auto_next: bool,
     pub video_rate_percent: u32,
     pub video_subtitle_track: i32,
 }
@@ -141,6 +142,7 @@ impl Default for Settings {
             video_muted: false,
             video_sounds: false,
             video_looping: false,
+            video_auto_next: false,
             video_rate_percent: 100,
             video_subtitle_track: -2,
         }
@@ -196,6 +198,7 @@ impl Settings {
             video_volume: read_dword("VideoVolume").unwrap_or(100).min(200) as i32,
             video_muted: read_dword("VideoMuted").is_some_and(|value| value != 0),
             video_sounds: read_dword("VideoSounds").is_some_and(|value| value != 0),
+            video_auto_next: read_dword("VideoAutoNext").is_some_and(|v| v != 0),
             video_looping: read_dword("VideoLooping").is_some_and(|value| value != 0),
             video_rate_percent,
             video_subtitle_track: read_dword("VideoSubtitleTrack")
@@ -236,6 +239,7 @@ impl Settings {
         write_dword("VideoVolume", self.video_volume.clamp(0, 200) as u32);
         write_dword("VideoMuted", self.video_muted as u32);
         write_dword("VideoSounds", self.video_sounds as u32);
+        write_dword("VideoAutoNext", self.video_auto_next as u32);
         write_dword("VideoLooping", self.video_looping as u32);
         write_dword("VideoRatePercent", self.video_rate_percent);
         write_dword("VideoSubtitleTrack", self.video_subtitle_track as u32);

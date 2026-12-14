@@ -745,7 +745,20 @@ impl AppState {
             || view.status.completed_seek != status.completed_seek
             || view.status.audio_track != status.audio_track
             || view.status.subtitle_track != status.subtitle_track;
+        let advance = self.settings.video_auto_next
+            && !view.preferences.looping
+            && should_advance(
+                view.status.phase,
+                status.phase,
+                self.catalog.index,
+                self.catalog.files.len(),
+            );
         view.status = status;
+        if advance {
+            self.close_video_menu();
+            self.navigate(1);
+            return;
+        }
         if new_size || was_failed != view.failed() {
             self.layout_video();
         } else if media_changed
@@ -1531,6 +1544,9 @@ impl AppState {
         if let Some(view) = self.video.as_deref_mut().filter(|view| view.active) {
             view.preferences.looping = !view.preferences.looping;
             let looping = view.preferences.looping;
+            if looping {
+                self.settings.video_auto_next = false;
+            }
             self.send_video_control(Control::Loop(looping));
             self.reveal_video_panel();
             changed = true;
@@ -1617,6 +1633,23 @@ impl AppState {
             Action::Fullscreen => self.toggle_fullscreen(),
         }
     }
+}
+
+// A terminal status can arrive more than once. Manual navigation may wrap,
+// but automatic playback stops at the last video.
+fn should_advance(previous: Phase, current: Phase, index: Option<usize>, count: usize) -> bool {
+    previous != Phase::Ended
+        && current == Phase::Ended
+        && index.is_some_and(|i| i < count.saturating_sub(1))
+}
+
+#[test]
+fn automatic_playback_advances_once_and_stops_at_folder_end() {
+    assert!(should_advance(Phase::Playing, Phase::Ended, Some(0), 2));
+    assert!(!should_advance(Phase::Ended, Phase::Ended, Some(0), 2));
+    assert!(!should_advance(Phase::Playing, Phase::Failed, Some(0), 2));
+    assert!(!should_advance(Phase::Playing, Phase::Ended, Some(1), 2));
+    assert!(!should_advance(Phase::Playing, Phase::Ended, None, 2));
 }
 
 #[cfg(test)]

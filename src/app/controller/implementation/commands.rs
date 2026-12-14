@@ -31,6 +31,9 @@ impl AppState {
             self.settings.auto_advance_ms,
             self.update_available.is_some(),
             self.pdf.is_some(),
+            self.document
+                .as_ref()
+                .is_some_and(|doc| doc.frame_count() > 1),
             index,
             anchor,
         )

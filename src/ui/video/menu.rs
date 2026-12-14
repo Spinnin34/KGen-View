@@ -25,6 +25,7 @@ pub enum MenuCommand {
     Page(MenuPage),
     Rate(f32),
     Loop,
+    AutoNext,
     Sounds,
     NextFrame,
     PreviousPosition,

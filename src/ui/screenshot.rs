@@ -214,7 +214,7 @@ pub(crate) struct CaptureToolbar {
     hovered: Option<Action>,
     pressed: Option<Action>,
     hint: Layer,
-    last_color: Option<(u32, bool)>,
+    last_color: Option<u32>,
     animate: bool,
     font: IDWriteTextFormat,
     spanish: bool,
@@ -255,7 +255,7 @@ impl CaptureToolbar {
             font: text_format(
                 &fonts,
                 w!("Segoe UI Semibold"),
-                12.0 * scale,
+                13.0 * scale,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             spanish,
@@ -332,7 +332,7 @@ impl CaptureToolbar {
                 let center = self.origin.x + ((rect.left + rect.right) * 0.5).round() as i32;
                 self.draw_hint(
                     POINT {
-                        x: center - (54.0 * self.scale) as i32,
+                        x: center - (HINT_WIDTH * 0.5 * self.scale) as i32,
                         y: self.origin.y + self.size.cy,
                     },
                     &label,
@@ -446,10 +446,9 @@ impl CaptureToolbar {
         work: RECT,
         color: u32,
         label: &str,
-        copied: bool,
     ) -> Result<()> {
         let origin = hint_origin(point, work, self.scale);
-        if self.hint.visible && self.last_color == Some((color, copied)) {
+        if self.hint.visible && self.last_color == Some(color) {
             return unsafe {
                 SetWindowPos(
                     self.hint.window(),
@@ -462,46 +461,46 @@ impl CaptureToolbar {
                 )
             };
         }
-        self.draw_hint(origin, label, Some((color, copied)))
+        self.draw_hint(origin, label, Some(color))
     }
 
-    fn draw_hint(&mut self, origin: POINT, label: &str, color: Option<(u32, bool)>) -> Result<()> {
+    fn draw_hint(&mut self, origin: POINT, label: &str, color: Option<u32>) -> Result<()> {
         self.last_color = color;
         let scale = self.scale;
         let size = SIZE {
-            cx: (108.0 * scale).round().max(1.0) as i32,
-            cy: (30.0 * scale).round().max(1.0) as i32,
+            cx: (HINT_WIDTH * scale).round().max(1.0) as i32,
+            cy: (HINT_HEIGHT * scale).round().max(1.0) as i32,
         };
         self.hint.render(origin, size, |target| {
             let brush = unsafe { target.CreateSolidColorBrush(&rgb(0x101010), None)? };
             unsafe {
                 target.FillRoundedRectangle(
-                    &PxRect::new(0.0, 0.0, 108.0, 30.0)
+                    &PxRect::new(0.0, 0.0, HINT_WIDTH, HINT_HEIGHT)
                         .scaled(scale)
                         .as_rounded(8.0 * scale),
                     &brush,
                 );
-                if let Some((color, copied)) = color {
-                    let chip = PxRect::new(5.0, 4.0, 27.0, 26.0)
+                if let Some(color) = color {
+                    let chip = PxRect::new(5.0, 5.0, 29.0, 29.0)
                         .scaled(scale)
                         .as_rounded(8.0 * scale);
                     brush.SetColor(&rgb(color));
                     target.FillRoundedRectangle(&chip, &brush);
                     brush.SetColor(&rgb(0xffffff));
-                    target.DrawRoundedRectangle(
-                        &chip,
-                        &brush,
-                        if copied { 2.0 * scale } else { scale },
-                        None,
-                    );
+                    target.DrawRoundedRectangle(&chip, &brush, scale, None);
                 }
                 brush.SetColor(&rgb(0xffffff));
                 target.DrawText(
                     &label.encode_utf16().collect::<Vec<_>>(),
                     &self.font,
-                    &PxRect::new(if color.is_some() { 26.0 } else { 0.0 }, 0.0, 108.0, 30.0)
-                        .scaled(scale)
-                        .as_d2d(),
+                    &PxRect::new(
+                        if color.is_some() { 28.0 } else { 0.0 },
+                        0.0,
+                        HINT_WIDTH,
+                        HINT_HEIGHT,
+                    )
+                    .scaled(scale)
+                    .as_d2d(),
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
@@ -592,10 +591,13 @@ impl CaptureToolbar {
     }
 }
 
+const HINT_WIDTH: f32 = 116.;
+const HINT_HEIGHT: f32 = 34.;
+
 fn hint_origin(point: POINT, work: RECT, scale: f32) -> POINT {
     let axis = |p: i32, lo: i32, hi: i32, length: f32| {
         let size = (length * scale).round() as i32;
-        let gap = (18.0 * scale).round() as i32;
+        let gap = (10.0 * scale).round() as i32;
         let start = if p + gap + size <= hi {
             p + gap
         } else {
@@ -604,8 +606,8 @@ fn hint_origin(point: POINT, work: RECT, scale: f32) -> POINT {
         start.clamp(lo, (hi - size).max(lo))
     };
     POINT {
-        x: axis(point.x, work.left, work.right, 108.0),
-        y: axis(point.y, work.top, work.bottom, 30.0),
+        x: axis(point.x, work.left, work.right, HINT_WIDTH),
+        y: axis(point.y, work.top, work.bottom, HINT_HEIGHT),
     }
 }
 #[cfg(test)]
@@ -643,9 +645,9 @@ mod tests {
             bottom: 0,
         };
         let origin = hint_origin(POINT { x: -1, y: -1 }, bounds, 2.);
-        assert!(origin.x + 216 < -1 && origin.y + 60 < -1);
+        assert!(origin.x + 232 < -1 && origin.y + 68 < -1);
         let origin = hint_origin(POINT { x: -1600, y: -900 }, bounds, 2.);
-        assert!(origin.x > -1600 && origin.y > -900);
+        assert_eq!((origin.x, origin.y), (-1580, -880));
     }
 
     #[test]
