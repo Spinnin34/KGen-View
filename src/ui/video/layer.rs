@@ -387,6 +387,16 @@ unsafe extern "system" fn window_proc(
     unsafe {
         match msg {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_SETCURSOR
+                if GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u32 == WM_CAPTURE_TOOLBAR_INPUT =>
+            {
+                // Capture controls stay usable even over a player hiding its cursor.
+                if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+                    let _ = SetCursor(Some(arrow));
+                    return LRESULT(1);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_SETCURSOR if video_cursor_hidden() => {
                 let _ = SetCursor(None);
                 LRESULT(1)

@@ -208,11 +208,24 @@ impl RecordingSettings {
 
     /// Average bits per second. Static screens use far less than this.
     pub fn bitrate(&self, width: u32, height: u32) -> u32 {
+        Self::encoder_bitrate(self.quality, self.fps, self.hevc, width, height)
+    }
+
+    pub(crate) fn encoder_bitrate(
+        quality: usize,
+        fps: u32,
+        hevc: bool,
+        width: u32,
+        height: u32,
+    ) -> u32 {
         // Consecutive frames differ less above 60 fps.
-        let rate = u64::from(self.fps.min(60) + self.fps.saturating_sub(60) / 2);
+        let rate = u64::from(fps.min(60) + fps.saturating_sub(60) / 2);
+        // At 30 fps each picture carries more motion. Give it 50% more
+        // bits than a picture at 60 fps, except in compact mode.
+        let rate = if quality > 0 && fps == 30 { 45 } else { rate };
         let pixels = u64::from(width) * u64::from(height) * rate;
-        let mut bits = pixels * Self::DENSITY[self.quality.min(Self::DENSITY.len() - 1)] / 1000;
-        if self.hevc {
+        let mut bits = pixels * Self::DENSITY[quality.min(Self::DENSITY.len() - 1)] / 1000;
+        if hevc {
             bits = bits * 13 / 20;
         }
         bits.clamp(1_500_000, 120_000_000) as u32
@@ -574,6 +587,15 @@ mod tests {
         assert!(settings.bitrate(1920, 1080) < 9_953_280);
         settings.quality = 3;
         assert_eq!(settings.bitrate(8192, 4320), 120_000_000);
+    }
+
+    #[test]
+    fn slower_video_preserves_detail_and_h264_gets_its_own_budget() {
+        let bits =
+            |quality, hevc| RecordingSettings::encoder_bitrate(quality, 30, hevc, 1920, 1080);
+        assert_eq!(bits(0, false), 2_799_360);
+        assert_eq!(bits(1, false), 7_464_960);
+        assert_eq!(bits(1, true), 4_852_224);
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub(super) struct Format {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub bitrate: u32,
+    pub quality: usize,
     pub hevc: bool,
 }
 
@@ -236,8 +236,15 @@ impl Writer {
             } else {
                 &MFVideoFormat_H264
             };
+            let bitrate = crate::settings::RecordingSettings::encoder_bitrate(
+                format.quality,
+                format.fps,
+                format.hevc,
+                format.width,
+                format.height,
+            );
             let output = video_type(&format, codec)?;
-            output.SetUINT32(&MF_MT_AVG_BITRATE, format.bitrate)?;
+            output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
             if !format.hevc {
                 output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
             }
@@ -249,11 +256,8 @@ impl Writer {
                 &CODECAPI_AVEncCommonRateControlMode,
                 eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
             )?;
-            tuning.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, format.bitrate)?;
-            tuning.SetUINT32(
-                &CODECAPI_AVEncCommonMaxBitRate,
-                format.bitrate.saturating_mul(2),
-            )?;
+            tuning.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate)?;
+            tuning.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, bitrate.saturating_mul(2))?;
             sink.SetInputMediaType(video, &input, tuned.then_some(&tuning))?;
 
             let encoded = audio_type(&MFAudioFormat_AAC)?;
@@ -278,11 +282,11 @@ impl Writer {
         self.sink.clone()
     }
 
-    pub(super) fn write(&self, frame: Frame, index: u64) -> Result<()> {
+    pub(super) fn write(&self, frame: Frame, index: u64, end: u64) -> Result<()> {
         let at = |index: u64| (index * 10_000_000 / u64::from(self.format.fps)) as i64;
         unsafe {
             frame.sample.SetSampleTime(at(index))?;
-            frame.sample.SetSampleDuration(at(index + 1) - at(index))?;
+            frame.sample.SetSampleDuration(at(end) - at(index))?;
             self.sink.0.WriteSample(VIDEO_STREAM, &frame.sample)
         }
     }

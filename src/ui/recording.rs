@@ -12,7 +12,8 @@ use windows::{
             },
         },
         UI::WindowsAndMessaging::{
-            GetCursorPos, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetCursorPos, WM_CAPTURECHANGED,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
         },
     },
     core::{Result, w},
@@ -92,6 +93,7 @@ pub(crate) struct RecorderBar {
     animate: bool,
     status: Status,
     time: String,
+    marker: Option<POINT>,
     hovered: Option<Action>,
     pressed: Option<Action>,
     /// Pointer and bar position when the user started moving the bar.
@@ -135,6 +137,7 @@ impl RecorderBar {
             animate,
             status,
             time: clock(0),
+            marker: None,
             hovered: None,
             pressed: None,
             drag: None,
@@ -178,6 +181,7 @@ impl RecorderBar {
         }
         if self.status.recording_since.is_some() != status.recording_since.is_some() {
             self.hint.hide();
+            self.marker = None;
             (self.hovered, self.pressed, self.drag) = (None, None, None);
         }
         self.status = status;
@@ -249,7 +253,20 @@ impl RecorderBar {
             .iter()
             .find(|(_, x)| button_rect(*x).scaled(self.scale).contains(point))
             .copied();
-        let before = (self.hovered, self.pressed);
+        let before = (self.hovered, self.pressed, self.marker);
+        // Some games hide the system pointer even over non-activating windows.
+        // Mark its position locally without changing the game's visibility count.
+        self.marker = match message {
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP if self.drag.is_none() => {
+                let mut info = CURSORINFO {
+                    cbSize: size_of::<CURSORINFO>() as u32,
+                    ..Default::default()
+                };
+                (unsafe { GetCursorInfo(&mut info) }.is_ok() && info.flags != CURSOR_SHOWING)
+                    .then_some(point)
+            }
+            _ => None,
+        };
         let mut clicked = None;
         match message {
             WM_MOUSEMOVE if self.drag.is_some() => return self.drag_to_pointer().map(|()| None),
@@ -271,7 +288,7 @@ impl RecorderBar {
             WM_CAPTURE_TOOLBAR_LEAVE => self.hovered = None,
             _ => {}
         }
-        if before != (self.hovered, self.pressed) {
+        if before != (self.hovered, self.pressed, self.marker) {
             self.draw()?;
         }
         if message == WM_MOUSEMOVE && self.pressed.is_none() {
@@ -444,6 +461,17 @@ impl RecorderBar {
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
+                    if let Some(point) = self.marker {
+                        let mut dot = D2D1_ELLIPSE::default();
+                        dot.point.X = point.x as f32;
+                        dot.point.Y = point.y as f32;
+                        for (radius, color) in [(5.0, 0x000000), (3.5, 0xffffff)] {
+                            dot.radiusX = radius * scale;
+                            dot.radiusY = radius * scale;
+                            brush.SetColor(&rgb(color));
+                            target.FillEllipse(&dot, &brush);
+                        }
+                    }
                 }
                 Ok(())
             },
@@ -508,6 +536,53 @@ fn frame_edges(area: RECT) -> [RECT; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn recorder_keeps_cursor_and_accepts_start_when_player_hides_it() -> Result<()> {
+        use crate::ui::video::set_video_cursor_hidden;
+        use windows::Win32::{
+            Foundation::WPARAM,
+            UI::WindowsAndMessaging::{
+                GetCursor, IDC_ARROW, LoadCursorW, SendMessageW, WM_SETCURSOR,
+            },
+        };
+        let mut bar = RecorderBar::new(
+            HWND::default(),
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1280,
+                bottom: 720,
+            },
+            96,
+            true,
+            Status {
+                recording_since: None,
+                microphone: false,
+                microphone_available: true,
+                system_audio: false,
+            },
+            &mut ToolbarResources::default(),
+        )?;
+        let arrow = unsafe { LoadCursorW(None, IDC_ARROW)? };
+        set_video_cursor_hidden(true);
+        let cursor = unsafe {
+            SendMessageW(
+                bar.layer.window(),
+                WM_SETCURSOR,
+                Some(WPARAM(0)),
+                Some(LPARAM(1)),
+            );
+            GetCursor()
+        };
+        set_video_cursor_hidden(false);
+        assert_eq!(cursor, arrow);
+        let point = LPARAM(((PAD as isize + 24) << 16) | 24);
+        assert_eq!(bar.input(WM_LBUTTONDOWN, point)?, None);
+        assert_eq!(bar.input(WM_LBUTTONUP, point)?, Some(Action::Toggle));
+        Ok(())
+    }
 
     #[test]
     fn buttons_never_overlap_and_fit_both_widths() {

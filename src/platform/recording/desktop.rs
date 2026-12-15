@@ -354,6 +354,14 @@ impl Desktop {
         self.primed
     }
 
+    pub(super) fn changed(&self) -> bool {
+        self.desktop_changed
+            || (self.pointer_changed
+                && self.canvas.as_ref().is_some_and(|canvas| {
+                    canvas.drawn.is_some() || self.pointer.place(canvas.area).is_some()
+                }))
+    }
+
     /// Starts, or starts again after a mode change, the secure desktop or a
     /// full-screen switch. The last image stays until a new one arrives.
     pub(super) fn connect(

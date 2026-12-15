@@ -1,6 +1,7 @@
 //! Hardware-accelerated screen recorder. It runs only between start and stop;
 //! nothing here stays resident while no video is being recorded.
 use std::{
+    collections::VecDeque,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -279,8 +280,11 @@ fn record(
         }
     };
     let describe = |error| format!("No se pudo preparar la grabación de la pantalla: {error}");
-    let hardware = writer::has_hardware_encoder(false)
-        || (settings.hevc && writer::has_hardware_encoder(true));
+    let settings = RecordingSettings {
+        hevc: settings.hevc && writer::has_hardware_encoder(true),
+        ..settings
+    };
+    let hardware = settings.hevc || writer::has_hardware_encoder(false);
     let settings = if hardware {
         settings
     } else {
@@ -306,7 +310,7 @@ fn record(
         width,
         height,
         fps: settings.fps,
-        bitrate: settings.bitrate(width, height),
+        quality: settings.quality,
         hevc: settings.hevc,
     };
     let gpu = Gpu::new(desktop.device()).map_err(describe)?;
@@ -424,7 +428,6 @@ impl Encoder {
 /// Frames kept while the encoder opens.
 struct Backlog {
     pool: FramePool,
-    frames: Vec<(Frame, u64)>,
     /// Large screens keep fewer frames to bound the memory.
     stride: u64,
 }
@@ -436,6 +439,50 @@ fn backlog_plan(width: u32, height: u32, fps: u32) -> (u32, u64) {
     let frame = u64::from(width) * u64::from(height) * 3 / 2;
     let count = (BACKLOG_BYTES / frame.max(1)).clamp(4, u64::from(fps));
     (count as u32, u64::from(fps).div_ceil(count))
+}
+
+/// Keep sampling at regular intervals when the GPU or encoder falls behind.
+/// Measure missed deadlines in half-second windows, ignoring intentional holds.
+struct Cadence {
+    fps: u64,
+    step: u64,
+    since: u64,
+    missed: u64,
+    clean: u32,
+}
+
+impl Cadence {
+    fn new(fps: u32) -> Self {
+        Self {
+            fps: fps.into(),
+            step: 1,
+            since: 0,
+            missed: 0,
+            clean: 0,
+        }
+    }
+
+    fn observe(&mut self, next: u64, missed: u64) {
+        self.missed += missed;
+        let elapsed = next - self.since;
+        if elapsed < self.fps / 2 {
+            return;
+        }
+        if self.missed * 5 >= elapsed {
+            self.step = (self.step * 2).min(self.fps / 15);
+            self.clean = 0;
+        } else if self.missed == 0 {
+            self.clean += 1;
+            if self.clean == 6 {
+                self.step = (self.step / 2).max(1);
+                self.clean = 0;
+            }
+        } else {
+            self.clean = 0;
+        }
+        self.since = next;
+        self.missed = 0;
+    }
 }
 
 fn capture(
@@ -461,14 +508,19 @@ fn capture(
     let (count, stride) = backlog_plan(format.width, format.height, format.fps);
     let mut backlog = Some(Backlog {
         pool: FramePool::new(gpu, &format, count)?,
-        frames: Vec::with_capacity(count as usize),
         stride,
     });
+    let mut frames = VecDeque::with_capacity(count as usize);
+    let mut cadence = Cadence::new(format.fps);
     let mut index = 0u64;
     let mut reconnect_at = Instant::now();
     loop {
         if encoder.advance(false)? {
-            flush(shared, encoder, &mut backlog, sinks)?;
+            backlog = None;
+            if let Encoder::Ready(writer) = &*encoder {
+                let _ = sinks.send(writer.sink());
+                flush(shared, writer, &mut frames, None)?;
+            }
         }
         if !desktop.is_connected() && reconnect_at <= Instant::now() {
             reconnect_at = Instant::now() + RECONNECT_INTERVAL;
@@ -476,33 +528,38 @@ fn capture(
             let _ = desktop.connect(|_| (format.width, format.height));
         }
         let _ = desktop.poll(0);
-        if desktop.is_ready() {
-            let due = backlog
-                .as_ref()
-                .is_none_or(|backlog| index.is_multiple_of(backlog.stride));
+        // Keep a short heartbeat on a static desktop. Poll at full speed so
+        // motion never waits for the next heartbeat.
+        let changed = desktop.changed()
+            || frames
+                .back()
+                .is_none_or(|(_, last)| index - last >= u64::from(format.fps) / 10);
+        let mut missed = 0;
+        if desktop.is_ready() && changed {
             let source = backlog.as_ref().map_or(&pool, |backlog| &backlog.pool);
-            if due && let Some(frame) = source.frame()? {
+            if let Some(frame) = source.frame()? {
                 desktop.render(&frame)?;
-                match (&mut backlog, &*encoder) {
-                    (Some(backlog), _) => backlog.frames.push((frame, index)),
-                    (None, Encoder::Ready(writer)) => {
-                        writer.write(frame, index)?;
-                        shared.frames.fetch_add(1, Relaxed);
-                    }
-                    _ => {}
+                frames.push_back((frame, index));
+                if let Encoder::Ready(writer) = &*encoder {
+                    flush(shared, writer, &mut frames, None)?;
                 }
             } else {
-                shared.skipped.fetch_add(1, Relaxed);
+                missed = cadence.step;
             }
         }
 
-        // A late frame skips its slot instead of delaying every following one.
         let elapsed = (audio::now_100ns() - origin).max(0) as u64;
-        let due = elapsed * u64::from(format.fps) / 10_000_000 + 1;
-        if due > index + 1 {
-            shared.skipped.fetch_add(due - index - 1, Relaxed);
+        let due = (elapsed * u64::from(format.fps) / 10_000_000 + 1).max(index + 1);
+        let step = backlog.as_ref().map_or(cadence.step, |b| b.stride);
+        let next = index + step;
+        missed += due.saturating_sub(next);
+        index = due.max(next);
+        shared.skipped.fetch_add(missed, Relaxed);
+        if backlog.is_none() {
+            cadence.observe(index, missed);
+        } else {
+            cadence.since = index;
         }
-        index = due.max(index + 1);
         let wait = -(time_of(index) - audio::now_100ns()).max(1);
         let handles = [shared.stop.0, timer.0];
         let signal = unsafe {
@@ -510,9 +567,19 @@ fn capture(
             WaitForMultipleObjects(&handles, false, INFINITE)
         };
         if signal == WAIT_OBJECT_0 {
-            shared.ended.store(time_of(index), Relaxed);
-            if encoder.advance(true)? {
-                flush(shared, encoder, &mut backlog, sinks)?;
+            // Stop can interrupt a long stride. Round only to the next
+            // nominal frame boundary, not the next scheduled capture.
+            let elapsed = (audio::now_100ns() - origin).max(0) as u64;
+            let end = (elapsed * u64::from(format.fps))
+                .div_ceil(10_000_000)
+                .max(due);
+            shared.ended.store(time_of(end), Relaxed);
+            let opened = encoder.advance(true)?;
+            if let Encoder::Ready(writer) = &*encoder {
+                if opened {
+                    let _ = sinks.send(writer.sink());
+                }
+                flush(shared, writer, &mut frames, Some(end))?;
             }
             return Ok(());
         }
@@ -522,23 +589,18 @@ fn capture(
     }
 }
 
+/// Hold the newest sample until its actual duration is known. A missed
+/// deadline extends the previous image without shifting the audio.
 fn flush(
     shared: &Shared,
-    encoder: &Encoder,
-    backlog: &mut Option<Backlog>,
-    sinks: &mpsc::Sender<Sink>,
+    writer: &Writer,
+    frames: &mut VecDeque<(Frame, u64)>,
+    end: Option<u64>,
 ) -> WinResult<()> {
-    let Encoder::Ready(writer) = encoder else {
-        return Ok(());
-    };
-    // The audio thread only disappears after an error that it reports itself.
-    let _ = sinks.send(writer.sink());
-    for (frame, index) in backlog
-        .take()
-        .into_iter()
-        .flat_map(|backlog| backlog.frames)
+    while let Some(until) = frames.get(1).map(|(_, index)| *index).or(end)
+        && let Some((frame, index)) = frames.pop_front()
     {
-        writer.write(frame, index)?;
+        writer.write(frame, index, until)?;
         shared.frames.fetch_add(1, Relaxed);
     }
     Ok(())
@@ -591,6 +653,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cadence_recovers_gradually_without_exceeding_the_requested_rate() {
+        for fps in [30, 60, 120] {
+            let mut cadence = Cadence::new(fps);
+            let window = u64::from(fps / 2);
+            cadence.observe(window, 1);
+            assert_eq!(cadence.step, 1);
+            for i in 2..=5 {
+                cadence.observe(i * window, window / 2);
+            }
+            assert_eq!(cadence.fps / cadence.step, 15);
+            for i in 6..=10 {
+                cadence.observe(i * window, 0);
+            }
+            assert_eq!(cadence.fps / cadence.step, 15);
+            cadence.observe(11 * window, 0);
+            assert_eq!(cadence.fps / cadence.step, 30);
+            for i in 12..=30 {
+                cadence.observe(i * window, 0);
+            }
+            assert_eq!(cadence.step, 1);
+        }
+    }
+
+    #[test]
     fn startup_backlog_covers_a_second_within_its_memory_limit() {
         assert_eq!(backlog_plan(1280, 720, 60), (60, 1));
         for (width, height, fps) in [(1920, 1080, 60), (3840, 2160, 120), (7680, 4320, 60)] {
@@ -620,7 +706,7 @@ mod tests {
             width: 1280,
             height: 1280,
             fps: 30,
-            bitrate: 4_000_000,
+            quality: 1,
             hevc: false,
         };
         let gpu = Gpu::new(desktop.device())?;
@@ -640,7 +726,7 @@ mod tests {
                 && let Some(frame) = pool.frame()?
             {
                 desktop.render(&frame)?;
-                writer.write(frame, index)?;
+                writer.write(frame, index, index + 1)?;
                 written += 1;
             }
         }
