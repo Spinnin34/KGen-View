@@ -142,6 +142,11 @@ pub fn run() -> Result<(), WinError> {
         }
         state.begin_update_check(false);
     }
+    if Settings::music_overlay()
+        && let Err(error) = crate::platform::music::start()
+    {
+        eprintln!("KGen View could not start the music overlay: {error}");
+    }
     if capture_enabled {
         // Starting the resident process can take seconds on a busy PC. The window
         // must stay usable meanwhile.

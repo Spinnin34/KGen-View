@@ -6,6 +6,7 @@ pub use image_tools::conversion_dialog;
 pub mod explorer;
 pub mod image_tools;
 pub mod menu;
+pub(crate) mod music;
 pub mod playback;
 pub mod recording;
 pub mod remote;

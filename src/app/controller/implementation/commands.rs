@@ -119,6 +119,11 @@ impl AppState {
                 }
             }
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
+            cmd::MUSIC_OVERLAY => {
+                if let Err(error) = crate::platform::music::toggle() {
+                    self.show_error(&error);
+                }
+            }
             cmd::RECORD_SCREEN => {
                 if let Err(error) = crate::platform::screenshot::open_recorder() {
                     self.show_capture_error(&error);

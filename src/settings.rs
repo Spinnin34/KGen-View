@@ -270,6 +270,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn music_overlay() -> bool {
+        read_dword("MusicOverlay") == Some(1)
+    }
+
+    pub fn set_music_overlay(enabled: bool) {
+        write_dword("MusicOverlay", u32::from(enabled));
+    }
+
     pub fn viewer_starts_with_windows() -> bool {
         read_string_at(RUN_KEY, VIEWER_STARTUP).is_some_and(|value| !value.is_empty())
     }

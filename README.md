@@ -144,6 +144,14 @@ Cuando el equipo pierde fotogramas de forma continuada, KGen reduce la frecuenci
 
 El contenido protegido y las pantallas seguras de Windows no se pueden grabar. Si Windows se apaga o KGen se cierra durante una grabación, primero se completa el archivo. Un corte de luz sí puede dejarlo inservible.
 
+### Barra flotante de música
+
+Activa **Opciones → Barra flotante de música**. Cuando un reproductor compatible comparte su sesión con Windows, la barra aparece en la esquina superior izquierda de la pantalla principal. Puedes moverla arrastrando la portada o el título. Los botones permiten volver a la canción anterior, pausar o reanudar y pasar a la siguiente. Los controles que el reproductor no admite quedan atenuados.
+
+La barra sigue disponible en pausa y se oculta al detener o cerrar la sesión. Si falta la portada, muestra una nota musical. KGen recuerda la opción y mantiene los controles disponibles al cerrar el visor. Desmarca la misma opción para cerrar el proceso de música. Funciona independientemente de las capturas.
+
+### Atajos
+
 | Acción | Atajo |
 |---|---|
 | Abrir archivo | `Ctrl + O` |

@@ -35,6 +35,16 @@ fn main() {
         }
         return;
     }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--music-overlay")
+    {
+        if let Err(error) = platform::music::run() {
+            settings::Settings::set_music_overlay(false);
+            app::fatal_error(&format!("No se pudo iniciar la barra de música: {error}"));
+        }
+        return;
+    }
     if std::env::args_os().any(|arg| arg == "--capture-stop") {
         platform::screenshot::stop_background();
         return;

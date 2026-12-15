@@ -55,6 +55,7 @@ pub const BETA_ICONS: usize = 183;
 pub const CAPTURE_FOLDER: usize = 182;
 pub const RECORD_SCREEN: usize = 184;
 pub const RECORD_SETTINGS: usize = 185;
+pub const MUSIC_OVERLAY: usize = 186;
 pub const DEFAULT_APPS: usize = 181;
 pub const PDF_SEARCH: usize = 190;
 pub const PDF_COPY_TEXT: usize = 191;

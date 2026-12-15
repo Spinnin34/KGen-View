@@ -458,6 +458,17 @@ impl ThemedMenu {
             },
         )?;
 
+        self.separator(options)?;
+        self.toggle(
+            options,
+            cmd::MUSIC_OVERLAY,
+            match language {
+                Language::Spanish => "Barra flotante de música",
+                Language::English => "Floating music controls",
+            },
+            Settings::music_overlay(),
+        )?;
+
         let help = self.popup(self.root.0, tr(language, Text::Help))?;
         self.item(help, cmd::ABOUT, tr(language, Text::About))?;
 
