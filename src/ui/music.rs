@@ -11,8 +11,7 @@ use windows::{
                 D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1Bitmap,
             },
             DirectWrite::{
-                DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_CENTER,
-                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
+                DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
                 DWRITE_TRIMMING_GRANULARITY_CHARACTER, IDWriteTextFormat,
             },
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -31,12 +30,30 @@ use windows::{
 use super::{
     layout::PxRect,
     screenshot::{
-        PAD, TOOLBAR_HEIGHT, ToolbarResources, animations_enabled, entrance, vertical_blur,
+        PAD, TOOLBAR_HEIGHT, ToolbarResources, animations_enabled, atlas, draw_cell, entrance,
+        variants, vertical_blur,
     },
     theme::rgb,
     video::{Layer, LayerKind, WM_CAPTURE_TOOLBAR_LEAVE, text_format},
 };
 use crate::platform::music::{Action, COVER, TIMER, Track, View};
+
+const ICONS: [&[u8]; 5] = [
+    include_bytes!("../../resources/capture-icons/previous.svg"),
+    include_bytes!("../../resources/capture-icons/play-button.svg"),
+    include_bytes!("../../resources/capture-icons/pause.svg"),
+    include_bytes!("../../resources/capture-icons/next.svg"),
+    include_bytes!("../../resources/capture-icons/music.svg"),
+];
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Previous,
+    Play,
+    Pause,
+    Next,
+    Note,
+}
 
 const WIDTH: f32 = 310.0;
 const BUTTONS: [Action; 3] = [Action::Previous, Action::Toggle, Action::Next];
@@ -90,7 +107,7 @@ pub(crate) struct Bar {
     origin: POINT,
     title: IDWriteTextFormat,
     artist: IDWriteTextFormat,
-    icons: IDWriteTextFormat,
+    icons: ID2D1Bitmap,
     cover: Option<ID2D1Bitmap>,
     view: Option<View>,
     animation: Option<(Transition, Instant)>,
@@ -106,6 +123,8 @@ impl Bar {
         let mut resources = ToolbarResources::default();
         let (factory, fonts) = resources.factories()?;
         let layer = Layer::new(host, factory, LayerKind::Capture)?;
+        let cell = super::icons::cell_size(scale);
+        let icons = atlas(cell, &variants(&ICONS, cell)?, layer.target())?;
         let label = |name, size| -> Result<_> {
             let font = text_format(fonts, name, size * scale, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             let trimming = DWRITE_TRIMMING {
@@ -127,12 +146,7 @@ impl Bar {
             origin,
             title: label(w!("Segoe UI Semibold"), 13.0)?,
             artist: label(w!("Segoe UI"), 11.5)?,
-            icons: text_format(
-                fonts,
-                w!("Segoe MDL2 Assets"),
-                15.0 * scale,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            )?,
+            icons,
             cover: None,
             view: None,
             animation: None,
@@ -390,7 +404,14 @@ impl Bar {
                     );
                 } else {
                     fill(cover, 8.0, 0x2a292e);
-                    text(&[0xe8d6], &self.icons, cover, 0xeeeeee);
+                    draw_cell(
+                        target,
+                        &self.icons,
+                        Icon::Note as u32,
+                        false,
+                        cover.inset(9.0).scaled(scale),
+                        0.9,
+                    );
                 }
                 let left = 51.0 + pop * 7.0;
                 let middle = PAD
@@ -413,32 +434,38 @@ impl Bar {
                         0xb2b2b6,
                     );
                 }
-                for (i, glyph) in [0xe892, if view.playing { 0xe769 } else { 0xe768 }, 0xe893]
-                    .into_iter()
-                    .enumerate()
+                for (i, icon) in [
+                    Icon::Previous,
+                    if view.playing {
+                        Icon::Pause
+                    } else {
+                        Icon::Play
+                    },
+                    Icon::Next,
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let area = button(i);
                     let enabled = view.enabled[i];
                     let hot = enabled && self.hover == Some(i);
                     let push = if self.pressed == Some(i) { 2.0 } else { 0.0 };
-                    let color = if hot {
+                    if hot {
                         fill(
                             area.inset(push),
                             10.0,
                             if push > 0.0 { 0xbcbcbc } else { 0xf6f6f6 },
                         );
-                        0x101010
-                    } else if enabled {
-                        0xf6f6f6
-                    } else {
-                        0x616163
-                    };
-                    let mut area = area;
-                    if i == 1 {
-                        area.top -= 3.0 * pulse;
-                        area.bottom -= 3.0 * pulse;
                     }
-                    text(&[glyph], &self.icons, area, color);
+                    let pad = if i == 1 { 10.0 - pulse } else { 9.0 };
+                    draw_cell(
+                        target,
+                        &self.icons,
+                        icon as u32,
+                        hot,
+                        area.inset(pad + push * 0.5).scaled(scale),
+                        if enabled { 1.0 } else { 0.35 },
+                    );
                 }
                 Ok(())
             },
