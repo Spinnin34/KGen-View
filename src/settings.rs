@@ -31,6 +31,7 @@ pub struct Settings {
     pub language: Language,
     pub theme: ThemeMode,
     pub auto_resize: bool,
+    pub beta_icons: bool,
     pub always_on_top: bool,
     pub slideshow_ms: u32,
     pub auto_advance_ms: u32,
@@ -132,6 +133,7 @@ impl Default for Settings {
             language: Language::detect(),
             theme: ThemeMode::System,
             auto_resize: true,
+            beta_icons: false,
             always_on_top: false,
             slideshow_ms: 3000,
             auto_advance_ms: 1000,
@@ -187,6 +189,7 @@ impl Settings {
                 _ => ThemeMode::System,
             },
             auto_resize: read_dword("AutoResize").map(|v| v != 0).unwrap_or(true),
+            beta_icons: read_dword("BetaIcons").is_some_and(|v| v != 0),
             always_on_top: read_dword("AlwaysOnTop").map(|v| v != 0).unwrap_or(false),
             slideshow_ms: read_dword("SlideshowMs").unwrap_or(3000).clamp(500, 60_000),
             auto_advance_ms: read_dword("AutoAdvanceMs")
@@ -226,6 +229,7 @@ impl Settings {
             },
         );
         write_dword("AutoResize", self.auto_resize as u32);
+        write_dword("BetaIcons", self.beta_icons as u32);
         write_dword("AlwaysOnTop", self.always_on_top as u32);
         write_dword("SlideshowMs", self.slideshow_ms);
         write_dword("AutoAdvanceMs", self.auto_advance_ms);

@@ -26,6 +26,7 @@ impl AppState {
             self.hwnd,
             self.lang(),
             self.settings.is_dark(),
+            self.settings.beta_icons,
             self.settings.always_on_top,
             self.auto_advance,
             self.settings.auto_advance_ms,
@@ -76,6 +77,13 @@ impl AppState {
             cmd::PDF_ROTATE_LEFT => self.pdf_rotate(-90),
             cmd::PDF_ROTATE_RIGHT => self.pdf_rotate(90),
             cmd::CONVERT_IMAGE => self.convert_dialog(),
+            cmd::BETA_ICONS => {
+                self.settings.beta_icons = !self.settings.beta_icons;
+                self.settings.save();
+                unsafe {
+                    let _ = InvalidateRect(Some(self.hwnd), None, false);
+                }
+            }
             cmd::ALWAYS_ON_TOP => {
                 self.settings.always_on_top = !self.settings.always_on_top;
                 self.settings.save();

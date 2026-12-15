@@ -75,8 +75,17 @@ impl AppState {
             });
             return false;
         }
-        let export_formats = self.export_formats.as_ref().unwrap();
         let document = self.document.as_ref().unwrap();
+        let export_formats: Vec<_> = self
+            .export_formats
+            .iter()
+            .flatten()
+            .filter(|f| f.supports_dimensions(document.view_dimensions()))
+            .cloned()
+            .collect();
+        if export_formats.is_empty() {
+            return false;
+        }
         let mut buffer = vec![0u16; 32768];
         let extension = document
             .path
@@ -116,7 +125,7 @@ impl AppState {
         let count = suggested_w.len().min(buffer.len());
         buffer[..count].copy_from_slice(&suggested_w[..count]);
         let mut filter_parts = Vec::with_capacity(export_formats.len() * 2 + 2);
-        for format in export_formats {
+        for format in &export_formats {
             filter_parts.push(format.filter_label());
             filter_parts.push(format.filter_pattern());
         }
@@ -201,13 +210,41 @@ impl AppState {
         }
         let document = self.document.as_ref().unwrap();
         let export_formats = self.export_formats.as_ref().unwrap();
+        let source = document
+            .path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default();
+        let formats: Vec<_> = export_formats
+            .iter()
+            .filter(|f| {
+                f.supports_dimensions(document.view_dimensions()) && !f.accepts_extension(source)
+            })
+            .cloned()
+            .collect();
+        if formats.is_empty() {
+            self.show_error(if self.lang() == Language::Spanish {
+                "No hay formatos compatibles con esta imagen."
+            } else {
+                "No compatible formats for this image."
+            });
+            return;
+        }
+        let selected = export_formats
+            .get(self.selected_export_format)
+            .and_then(|chosen| {
+                formats
+                    .iter()
+                    .position(|f| f.accepts_extension(chosen.extension()))
+            })
+            .unwrap_or(0);
         let window = crate::platform::conversion_dialog::show(
             self.hwnd,
             self.settings.is_dark(),
             self.lang(),
             document,
-            export_formats.clone(),
-            self.selected_export_format,
+            formats,
+            selected,
         );
         if let Some(window) = window {
             self.conversion_window = window;

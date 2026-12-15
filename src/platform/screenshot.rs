@@ -1019,6 +1019,13 @@ pub fn choose_hotkey(
             .chain(Some(0))
             .collect()
     };
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(owner) }.max(96);
+    let px = |v: i32| (v * dpi as i32 + 48) / 96;
+    let mut owner_rect = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let _ = GetWindowRect(owner, &mut owner_rect);
+    }
+    let (width, height) = (px(410), px(236));
     let dialog = unsafe {
         CreateWindowExW(
             windows::Win32::UI::WindowsAndMessaging::WS_EX_DLGMODALFRAME
@@ -1026,10 +1033,10 @@ pub fn choose_hotkey(
             HOTKEY_DIALOG_CLASS,
             PCWSTR(title.as_ptr()),
             WS_CAPTION | WS_SYSMENU | WS_POPUP,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            390,
-            210,
+            (owner_rect.left + owner_rect.right - width) / 2,
+            (owner_rect.top + owner_rect.bottom - height) / 2,
+            width,
+            height,
             Some(owner),
             None,
             Some(instance),
@@ -1042,6 +1049,41 @@ pub fn choose_hotkey(
             let _ = DestroyWindow(dialog);
         }
         return Err("No se pudo crear el control para elegir el atajo.".into());
+    }
+    use windows::Win32::Graphics::Gdi::*;
+    let font = unsafe {
+        CreateFontW(
+            -px(14),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        )
+    };
+    unsafe {
+        let mut next = GetWindow(dialog, GW_CHILD);
+        while let Ok(child) = next {
+            let bounds = match GetDlgCtrlID(child) {
+                1001 => [22, 48, 350, 32],
+                1002 => [22, 88, 350, 27],
+                1 => [152, 137, 106, 34],
+                2 => [266, 137, 106, 34],
+                _ => [22, 18, 350, 25],
+            };
+            let [x, y, w, h] = bounds.map(px);
+            let _ = MoveWindow(child, x, y, w, h, false);
+            SendMessageW(child, WM_SETFONT, Some(WPARAM(font.0 as usize)), None);
+            next = GetWindow(child, GW_HWNDNEXT);
+        }
     }
     unsafe {
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(owner, false);
@@ -1077,6 +1119,7 @@ pub fn choose_hotkey(
     }
     unsafe {
         let _ = DestroyWindow(dialog);
+        let _ = DeleteObject(HGDIOBJ(font.0));
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(owner, true);
         let _ = SetForegroundWindow(owner);
     }
@@ -1098,6 +1141,20 @@ unsafe extern "system" fn hotkey_dialog_proc(
     }
     let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut HotkeyDialogState };
     match message {
+        WM_ERASEBKGND => {
+            use windows::Win32::Graphics::Gdi::*;
+            unsafe {
+                let mut rect = windows::Win32::Foundation::RECT::default();
+                let _ = GetClientRect(hwnd, &mut rect);
+                FillRect(
+                    HDC(wparam.0 as *mut _),
+                    &rect,
+                    GetSysColorBrush(COLOR_BTNFACE),
+                );
+            }
+            LRESULT(1)
+        }
+
         windows::Win32::UI::WindowsAndMessaging::WM_CREATE => {
             if state.is_null() {
                 return LRESULT(-1);
@@ -1107,12 +1164,12 @@ unsafe extern "system" fn hotkey_dialog_proc(
                 .map(|module| HINSTANCE(module.0))
                 .unwrap_or_default();
             let instruction: Vec<u16> = if state.spanish {
-                "Elige teclas y usa la casilla Windows:"
+                "Pulsa la combinación para hacer una captura"
                     .encode_utf16()
                     .chain(Some(0))
                     .collect()
             } else {
-                "Choose keys; use the Windows checkbox:"
+                "Press the shortcut to take a screenshot"
                     .encode_utf16()
                     .chain(Some(0))
                     .collect()
@@ -1151,9 +1208,15 @@ unsafe extern "system" fn hotkey_dialog_proc(
             }
             .unwrap_or_default();
             let windows_key_text: Vec<u16> = if state.spanish {
-                "Tecla Windows".encode_utf16().chain(Some(0)).collect()
+                "Incluir la tecla Windows"
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect()
             } else {
-                "Windows key".encode_utf16().chain(Some(0)).collect()
+                "Include the Windows key"
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect()
             };
             state.windows_key_control = unsafe {
                 CreateWindowExW(
@@ -1203,6 +1266,7 @@ unsafe extern "system" fn hotkey_dialog_proc(
                     w!("BUTTON"),
                     PCWSTR(save_text.as_ptr()),
                     WS_CHILD
+                        | WS_TABSTOP
                         | WS_VISIBLE
                         | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
                             BS_DEFPUSHBUTTON as u32,
@@ -1222,7 +1286,7 @@ unsafe extern "system" fn hotkey_dialog_proc(
                     WINDOW_EX_STYLE::default(),
                     w!("BUTTON"),
                     PCWSTR(cancel_text.as_ptr()),
-                    WS_CHILD | WS_VISIBLE,
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                     280,
                     122,
                     83,

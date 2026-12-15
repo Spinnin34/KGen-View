@@ -62,6 +62,7 @@ pub(super) unsafe extern "system" fn window_proc(
             let suggested = unsafe { &*(lparam.0 as *const RECT) };
             let work = work_area(suggested);
             let layout = Layout::new((wparam.0 & 0xffff) as u32, work, state.formats.len());
+            let (width, height) = layout.outer_size((wparam.0 & 0xffff) as u32);
             let old_fonts = state.fonts.replace(Fonts::new(layout));
             state.layout.set(layout);
             unsafe {
@@ -70,12 +71,12 @@ pub(super) unsafe extern "system" fn window_proc(
                     None,
                     suggested
                         .left
-                        .clamp(work.left, (work.right - layout.width()).max(work.left)),
+                        .clamp(work.left, (work.right - width).max(work.left)),
                     suggested
                         .top
-                        .clamp(work.top, (work.bottom - layout.height()).max(work.top)),
-                    layout.width(),
-                    layout.height(),
+                        .clamp(work.top, (work.bottom - height).max(work.top)),
+                    width,
+                    height,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
@@ -84,19 +85,6 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             drop(old_fonts);
             LRESULT(0)
-        }
-        WM_NCHITTEST => {
-            let mut point = POINT {
-                x: lparam.0 as i16 as i32,
-                y: (lparam.0 >> 16) as i16 as i32,
-            };
-            if unsafe { ScreenToClient(hwnd, &mut point) }.as_bool()
-                && (0..state.layout.get().px(41)).contains(&point.y)
-            {
-                LRESULT(HTCAPTION as isize)
-            } else {
-                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-            }
         }
         WM_TIMER if wparam.0 == TIMER_CONVERSION => {
             conversion_tick(hwnd, &state, true);

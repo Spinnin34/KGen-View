@@ -55,21 +55,30 @@ impl ImageDocument {
                         metadata_dirty,
                     )
                 }
-                ExportBackend::Wic(container)
-                    if self.source.is_some()
-                        && export::is_wic_source(&self.path)
-                        && !self.edits.operations.iter().any(EditOperation::is_raster) =>
-                {
-                    self.encode_native_wic(
-                        factory.as_ref().expect("WIC backend has a factory"),
-                        &temp_path,
-                        container,
-                        extension,
-                        metadata_dirty,
-                    )
-                }
                 ExportBackend::Wic(container) => {
                     let factory = factory.as_ref().expect("WIC backend has a factory");
+                    if self.source.is_some()
+                        && export::is_wic_source(&self.path)
+                        && !self.edits.operations.iter().any(EditOperation::is_raster)
+                    {
+                        match self.encode_native_wic(
+                            factory,
+                            &temp_path,
+                            container,
+                            extension,
+                            metadata_dirty,
+                        ) {
+                            Ok(()) => return Ok(()),
+                            Err(error) if metadata_dirty => return Err(error),
+                            Err(_) => {
+                                // A source decoded by KGen may have no native WIC decoder.
+                                fs::OpenOptions::new()
+                                    .write(true)
+                                    .truncate(true)
+                                    .open(&temp_path)?;
+                            }
+                        }
+                    }
                     let document = if self.is_preview || !self.edits.operations.is_empty() {
                         self.render_view(
                             DecodeRequest::original(self.frame_index),

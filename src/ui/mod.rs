@@ -26,6 +26,7 @@ use self::{
 pub struct Chrome {
     pub menu: MenuBarState,
     pub toolbar: ToolbarState,
+    pub beta_icons: bool,
     icon_atlas: Option<ID2D1Bitmap>,
     brushes: Option<ChromeBrushes>,
     fonts: Option<status::Fonts>,
@@ -46,6 +47,7 @@ impl Chrome {
         Self {
             menu: MenuBarState::default(),
             toolbar: ToolbarState::default(),
+            beta_icons: false,
             icon_atlas: None,
             brushes: None,
             fonts: None,
@@ -110,7 +112,7 @@ impl Chrome {
             .as_ref()
             .is_none_or(|atlas| unsafe { atlas.GetPixelSize() }.height != size)
         {
-            self.icon_atlas = unsafe { icons::create_atlas(size, target) }.ok();
+            self.icon_atlas = unsafe { icons::create_atlas(size, target, self.beta_icons) }.ok();
         }
         let brushes = if self
             .brushes

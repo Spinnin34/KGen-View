@@ -344,6 +344,10 @@ impl AppState {
         };
         if self.pdf.is_none() {
             unsafe {
+                if self.chrome.beta_icons != self.settings.beta_icons {
+                    self.chrome.beta_icons = self.settings.beta_icons;
+                    self.chrome.reset_render_resources();
+                }
                 self.chrome.draw(
                     &target,
                     &layout,

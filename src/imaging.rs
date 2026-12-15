@@ -163,6 +163,21 @@ pub struct ExportFormat {
 }
 
 impl ExportFormat {
+    pub fn supports_dimensions(&self, (width, height): (u32, u32)) -> bool {
+        let longest = width.max(height);
+        if width == 0 || height == 0 {
+            return false;
+        }
+        match self.extension() {
+            "heic" | "heif" | "avif" => width.min(height) >= 8,
+            "ico" => longest <= 256,
+            "jpg" | "jpeg" | "jpe" => longest <= 65500,
+            "gif" | "tga" => longest <= 65535,
+            "webp" => longest <= 16383,
+            _ => true,
+        }
+    }
+
     pub fn extension(&self) -> &str {
         self.extensions.first().map(String::as_str).unwrap_or("png")
     }

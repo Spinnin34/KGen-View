@@ -54,8 +54,10 @@ pub const WM_CONVERSION_CLOSED: u32 = 0x8000 + 17;
 const WIDTH: i32 = 412;
 const LIST_TOP: i32 = 119;
 const ROW_HEIGHT: i32 = 33;
-const FOOTER_HEIGHT: i32 = 66;
-const CORNER_RADIUS: i32 = 8;
+const FOOTER_HEIGHT: i32 = 94;
+const STYLE: WINDOW_STYLE =
+    WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
+const EX_STYLE: WINDOW_EX_STYLE = WS_EX_CONTROLPARENT;
 
 struct DialogState {
     dark: bool,
@@ -108,7 +110,7 @@ impl Layout {
         let width = (work.right - work.left - 12).max(1) as f32;
         let scale = (dpi.max(1) as f32 / 96.0).min(width / WIDTH as f32);
         let height = (work.bottom - work.top) as f32 / scale;
-        let max_rows = ((height as i32 - LIST_TOP - FOOTER_HEIGHT - 12) / ROW_HEIGHT).max(1);
+        let max_rows = ((height as i32 - LIST_TOP - FOOTER_HEIGHT - 58) / ROW_HEIGHT).max(1);
         Self {
             scale,
             visible_rows: rows.min(max_rows as usize).max(1) as i32,
@@ -132,6 +134,19 @@ impl Layout {
         LIST_TOP + self.visible_rows * ROW_HEIGHT
     }
 
+    fn outer_size(self, dpi: u32) -> (i32, i32) {
+        let mut rect = RECT {
+            right: self.width(),
+            bottom: self.height(),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
+                &mut rect, STYLE, false, EX_STYLE, dpi,
+            );
+        }
+        (rect.right - rect.left, rect.bottom - rect.top)
+    }
     fn width(self) -> i32 {
         self.px(WIDTH)
     }
@@ -183,16 +198,15 @@ pub fn show(
     unsafe { RegisterClassExW(&class) };
 
     let title = wide(state.title());
-    let width = layout.width();
-    let height = layout.height();
+    let (width, height) = layout.outer_size(unsafe { GetDpiForWindow(owner) });
     let center_x = owner_rect.left + (owner_rect.right - owner_rect.left - width) / 2;
     let center_y = owner_rect.top + (owner_rect.bottom - owner_rect.top - height) / 2;
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_CONTROLPARENT,
+            EX_STYLE,
             CLASS_NAME,
             PCWSTR(title.as_ptr()),
-            WS_POPUP | WS_CLIPCHILDREN,
+            STYLE,
             center_x.clamp(work.left, (work.right - width).max(work.left)),
             center_y.clamp(work.top, (work.bottom - height).max(work.top)),
             width,

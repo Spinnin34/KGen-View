@@ -453,3 +453,65 @@ fn jpeg_xl_lossless_alpha_and_edited_regions_match_png() {
     fs::remove_file(png).unwrap();
     fs::remove_file(jxl).unwrap();
 }
+
+#[test]
+fn conversion_roundtrip() {
+    let _com = Com::new();
+    let source = path("conversion", "png");
+    image::RgbaImage::from_fn(32, 32, |x, y| {
+        image::Rgba([(x * 7) as u8, (y * 7) as u8, 120, 255])
+    })
+    .save(&source)
+    .unwrap();
+    let doc = ImageDocument::decode(&source).unwrap();
+    let mut errors = vec![];
+    let formats = ImageDocument::available_export_formats().unwrap();
+    for format in &formats {
+        assert!(format.supports_dimensions((32, 32)));
+        if format.accepts_extension("heic") {
+            assert!(!format.supports_dimensions((8, 6)));
+        }
+        if format.extension() == "ico" {
+            assert!(!format.supports_dimensions((257, 128)));
+        }
+
+        let output = path("converted", format.extension());
+        let result = doc
+            .export_snapshot()
+            .export_copy_as(&output, format)
+            .and_then(|_| {
+                ImageDocument::decode_request(&output, &|| false, None, &DecodeRequest::original(0))
+            });
+        match result {
+            Ok(decoded) => {
+                assert_eq!(decoded.view_dimensions(), (32, 32));
+                for target in &formats {
+                    if target.accepts_extension(format.extension()) {
+                        continue;
+                    }
+                    let dest = path("pair", target.extension());
+                    if let Err(e) = decoded.export_copy_as(&dest, target).and_then(|_| {
+                        ImageDocument::decode_request(
+                            &dest,
+                            &|| false,
+                            None,
+                            &DecodeRequest::original(0),
+                        )
+                    }) {
+                        errors.push(format!(
+                            "{} -> {}: {}",
+                            format.extension(),
+                            target.extension(),
+                            e
+                        ));
+                    }
+                    let _ = fs::remove_file(dest);
+                }
+            }
+            Err(e) => errors.push(format!("{}: {}", format.extension(), e)),
+        }
+        let _ = fs::remove_file(output);
+    }
+    let _ = fs::remove_file(source);
+    assert!(errors.is_empty(), "{errors:?}");
+}

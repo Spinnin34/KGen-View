@@ -353,6 +353,7 @@ impl CaptureSession {
             point,
         )?;
         crate::platform::clipboard::try_copy_text(self.owner, &color_hex(pixel))?;
+        crate::platform::sounds::play(crate::platform::sounds::Sound::Capture);
         // Close without starting a screenshot save job once the clipboard owns the color.
         self.state.finish(self.hwnd, Completion::Cancel);
         Ok(())

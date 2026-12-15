@@ -50,7 +50,11 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Salto automático de archivos dañados o incompatibles durante la navegación.
 - Sin telemetría ni WebView; el proceso residente de captura solo se inicia al activar esa función.
 
+En **Opciones → Paleta de iconos (beta)** puedes activar los tonos verdes y tierra de la barra de imágenes. La opción viene desactivada y se guarda entre sesiones.
+
 ## Formatos
+
+**Editar → Convertir formato** muestra destinos compatibles con las dimensiones de la imagen y los codificadores disponibles en Windows. Para guardar una copia en el mismo formato, usa **Guardar como**.
 
 ### Apertura
 
@@ -109,7 +113,7 @@ Activa **Opciones → Captura rectangular** y pulsa `Win + Mayús + S`. La barra
 
 - **Recorte** guarda la zona al soltar el botón del ratón. Un clic sin arrastrar cancela la captura.
 - **Pausa y reproducción** alternan entre congelar el escritorio y verlo en directo. También puedes cambiar este ajuste en **Opciones → Congelar capturas**.
-- **Pipeta** muestra el color y su código junto al cursor. Un clic copia el valor hexadecimal al portapapeles y cierra la captura.
+- **Pipeta** muestra el color y su código junto al cursor. Un clic copia el valor hexadecimal al portapapeles, reproduce el sonido de captura y cierra la selección.
 - **Monitor** prepara la captura de la pantalla donde estaba el cursor al abrir la barra. Pulsa la marca de confirmación para guardarla. También puedes pulsar `Enter` dos veces.
 - **Salir** o `Esc` cancela la captura.
 

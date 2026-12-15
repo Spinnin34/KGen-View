@@ -68,6 +68,7 @@ impl ThemedMenu {
         hwnd: HWND,
         language: Language,
         dark: bool,
+        beta_icons: bool,
         always_on_top: bool,
         auto_advance: bool,
         auto_advance_ms: u32,
@@ -97,6 +98,7 @@ impl ThemedMenu {
         };
         menu.build(
             language,
+            beta_icons,
             always_on_top,
             auto_advance,
             auto_advance_ms,
@@ -154,6 +156,7 @@ impl ThemedMenu {
     fn build(
         &mut self,
         language: Language,
+        beta_icons: bool,
         always_on_top: bool,
         auto_advance: bool,
         auto_advance_ms: u32,
@@ -379,6 +382,17 @@ impl ThemedMenu {
         self.item(options, cmd::CHECK_UPDATE, tr(language, Text::CheckUpdate))?;
         if update_available {
             self.item(options, cmd::UPDATE, tr(language, Text::DownloadUpdate))?;
+        }
+        if !pdf_mode {
+            self.toggle(
+                options,
+                cmd::BETA_ICONS,
+                match language {
+                    Language::Spanish => "Paleta de iconos (beta)",
+                    Language::English => "Icon palette (beta)",
+                },
+                beta_icons,
+            )?;
         }
         self.separator(options)?;
         self.toggle(

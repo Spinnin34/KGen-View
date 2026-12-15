@@ -77,8 +77,38 @@ pub enum Icon {
 pub unsafe fn create_atlas(
     size: u32,
     target: &ID2D1HwndRenderTarget,
+    beta: bool,
 ) -> windows::core::Result<ID2D1Bitmap> {
-    let bytes = render_icons(&TOOLBAR, size)?;
+    let bytes = if beta {
+        // Recolor the vector fills before rasterization to preserve antialiased edges.
+        const COLORS: [&str; TOOLBAR.len()] = [
+            "a7c957", "6a994e", "386641", "386641", "dce8b4", "b08968", "a7c957", "6a994e",
+            "6a994e", "dce8b4", "386641", "a7c957", "b08968",
+        ];
+        let icons: Vec<_> = TOOLBAR
+            .iter()
+            .zip(COLORS)
+            .map(|(source, color)| {
+                let mut svg = String::from_utf8_lossy(source).into_owned();
+                if let Some((_, tail)) = svg.split_once("fill=\"#")
+                    && let Some(original) = tail.get(..6)
+                {
+                    if svg.contains("stroke=\"#416940") {
+                        svg = svg
+                            .replace("#b8ff85", "#dce8b4")
+                            .replace("#416940", "#386641");
+                    } else {
+                        svg = svg.replacen(original, color, 1);
+                    }
+                }
+                svg
+            })
+            .collect();
+        let sources: Vec<_> = icons.iter().map(|svg| svg.as_bytes()).collect();
+        render_icons(&sources, size)?
+    } else {
+        render_icons(&TOOLBAR, size)?
+    };
     let properties = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,

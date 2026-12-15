@@ -51,6 +51,7 @@ pub const AUTO_INTERVAL_3000_MS: usize = 177;
 pub const AUTO_INTERVAL_5000_MS: usize = 178;
 pub const VIEWER_STARTUP: usize = 179;
 pub const CHECK_UPDATE: usize = 180;
+pub const BETA_ICONS: usize = 183;
 pub const CAPTURE_FOLDER: usize = 182;
 pub const DEFAULT_APPS: usize = 181;
 pub const PDF_SEARCH: usize = 190;

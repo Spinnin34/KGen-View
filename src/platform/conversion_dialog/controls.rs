@@ -240,15 +240,18 @@ pub(super) fn position_controls(hwnd: HWND, state: &DialogState) {
     label(
         controls.status,
         fonts.detail,
-        bottom + 23,
-        WIDTH - 137,
-        bottom + 56,
+        bottom + 12,
+        WIDTH - 16,
+        bottom + 39,
     );
     position(
         controls.convert,
-        layout.rect(WIDTH - 123, bottom + 20, WIDTH - 14, bottom + 54),
+        layout.rect(WIDTH - 244, bottom + 44, WIDTH - 132, bottom + 78),
     );
-    position(controls.close, layout.rect(WIDTH - 42, 7, WIDTH - 8, 36));
+    position(
+        controls.close,
+        layout.rect(WIDTH - 124, bottom + 44, WIDTH - 14, bottom + 78),
+    );
     let style = unsafe { GetWindowLongPtrW(controls.formats, GWL_STYLE) };
     let needs_scrollbar = state.formats.len() > layout.visible_rows as usize;
     let updated_style = if needs_scrollbar {
@@ -270,12 +273,7 @@ pub(super) fn position_controls(hwnd: HWND, state: &DialogState) {
             );
         }
     }
-    let diameter = layout.px(CORNER_RADIUS * 2);
     unsafe {
-        let region = CreateRoundRectRgn(0, 0, layout.width(), layout.height(), diameter, diameter);
-        if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), true) == 0 {
-            let _ = DeleteObject(HGDIOBJ(region.0));
-        }
         let _ = InvalidateRect(Some(hwnd), None, true);
     }
 }
@@ -391,13 +389,6 @@ pub(super) fn paint(hwnd: HWND, state: &DialogState) {
         bottom: layout.height(),
     };
     fill(hdc, &bounds, palette.surface);
-    round(
-        hdc,
-        bounds,
-        palette.surface,
-        palette.border,
-        layout.px(CORNER_RADIUS * 2),
-    );
     for top in [41, layout.list_bottom() + 8] {
         let mut divider = layout.rect(13, top, WIDTH - 13, top + 1);
         divider.bottom = divider.top + 1;
@@ -405,8 +396,8 @@ pub(super) fn paint(hwnd: HWND, state: &DialogState) {
     }
     text(
         hdc,
-        state.title(),
-        layout.rect(16, 4, WIDTH - 44, 40),
+        state.label("Convertir imagen", "Convert image"),
+        layout.rect(16, 4, WIDTH - 16, 40),
         fonts.title,
         palette.text,
         DT_LEFT,
@@ -537,7 +528,7 @@ pub(super) fn draw_item(item: &DRAWITEMSTRUCT, state: &DialogState) {
     let (label, font) = if convert {
         (state.label("Convertir", "Convert"), fonts.title)
     } else {
-        ("\u{e711}", fonts.icon)
+        (state.label("Cerrar", "Close"), fonts.text)
     };
     text(hdc, label, rect, font, color, DT_CENTER);
 }

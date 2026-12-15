@@ -12,7 +12,15 @@ fn builtin_export_formats(mut formats: Vec<ExportFormat>) -> Vec<ExportFormat> {
             })
             .map(|extension| (*extension).to_owned())
             .collect();
-        if !extensions.is_empty() {
+        if codec == image::ImageFormat::Pnm {
+            for extension in extensions {
+                formats.push(ExportFormat {
+                    backend: ExportBackend::Builtin(codec),
+                    name: extension.to_ascii_uppercase(),
+                    extensions: vec![extension],
+                });
+            }
+        } else if !extensions.is_empty() {
             formats.push(ExportFormat {
                 backend: ExportBackend::Builtin(codec),
                 name: builtin_codec::display_name(codec).into(),
@@ -112,6 +120,16 @@ impl ImageDocument {
                 Ok(value) => value,
                 Err(_) => continue,
             };
+            // Optional Windows codecs can register even if their encoder cannot initialize.
+            if extensions.iter().any(|ext| {
+                matches!(
+                    ext.as_str(),
+                    "heic" | "heif" | "jxl" | "avif" | "webp" | "dds"
+                )
+            }) && probe_rgb_encoder(&factory, container).is_err()
+            {
+                continue;
+            }
             if formats
                 .iter()
                 .any(|format: &ExportFormat| format.backend == ExportBackend::Wic(container))
@@ -681,6 +699,39 @@ pub(super) fn copy_pixels_cancellable(
             unsafe { source.CopyPixels(std::ptr::null(), stride as u32, pixels)? };
             return Ok(());
         }
+    }
+    Ok(())
+}
+
+fn probe_rgb_encoder(
+    factory: &IWICImagingFactory,
+    container: windows::core::GUID,
+) -> ImageResult<()> {
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+    let pixels = vec![255u8; 32 * 32 * 4];
+    unsafe {
+        let stream = CreateStreamOnHGlobal(Default::default(), true)?;
+        let encoder = factory.CreateEncoder(&container, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let (mut frame, mut options) = (None, None);
+        encoder.CreateNewFrame(&mut frame, &mut options)?;
+        let frame = frame.ok_or_else(|| ImageError("WIC encoder returned no frame".into()))?;
+        frame.Initialize(options.as_ref())?;
+        frame.SetSize(32, 32)?;
+        frame.SetResolution(96., 96.)?;
+        let mut format = GUID_WICPixelFormat32bppPBGRA;
+        frame.SetPixelFormat(&mut format)?;
+        let bitmap =
+            factory.CreateBitmapFromMemory(32, 32, &GUID_WICPixelFormat32bppPBGRA, 128, &pixels)?;
+        let source = convert_encoder_source(
+            factory,
+            &bitmap.cast()?,
+            &GUID_WICPixelFormat32bppPBGRA,
+            &format,
+        )?;
+        frame.WriteSource(&source, std::ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()?;
     }
     Ok(())
 }
