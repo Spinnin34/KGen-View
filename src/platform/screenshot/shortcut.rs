@@ -1,4 +1,4 @@
-//! Only the reserved shortcut needs an optional higher-integrity listener.
+//! Only the reserved shortcuts need an optional higher-integrity listener.
 //! The existing non-elevated host owns the overlay, files and clipboard.
 use super::{
     CaptureMutex, find_host,
@@ -33,7 +33,7 @@ thread_local! {
 }
 
 pub(super) fn menu_state() -> Option<bool> {
-    if !hook::reserved() || unsafe { IsUserAnAdmin() }.as_bool() {
+    if !(hook::reserved() || hook::recording()) || unsafe { IsUserAnAdmin() }.as_bool() {
         return None;
     }
     Some(HELPER.with_borrow(|slot| {
@@ -87,7 +87,8 @@ pub fn run_shortcut_helper() -> Result<(), String> {
     };
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(host, Some(&mut pid)) };
-    if pid == 0 || host_message(host, QUERY_RESERVED) != Some(1) {
+    let shortcuts = host_message(host, QUERY_RESERVED).unwrap_or(0);
+    if pid == 0 || shortcuts == 0 {
         return Ok(());
     }
     let process =
@@ -100,7 +101,7 @@ pub fn run_shortcut_helper() -> Result<(), String> {
         return Ok(());
     }
     let module = unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
-    hook::configure(host, true);
+    hook::configure(host, shortcuts & 1 != 0, shortcuts & 2 != 0);
     let _keyboard = KeyboardHook::start(module.into())?;
     wait_for_host(&process)
 }
@@ -130,8 +131,8 @@ fn wait_for_host(process: &OwnedHandle) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
-    fn custom_shortcuts_do_not_offer_elevation() {
-        hook::configure(HWND::default(), false);
+    fn elevation_needs_a_reserved_shortcut() {
+        hook::configure(HWND::default(), false, false);
         assert!(menu_state().is_none());
     }
     #[test]

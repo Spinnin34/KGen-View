@@ -24,6 +24,8 @@ use crate::{
 pub mod conversion_dialog;
 mod shortcut;
 pub use shortcut::choose_hotkey;
+mod recording;
+pub use recording::{edit_recording_settings, show_recording_settings};
 mod histogram;
 mod paint;
 mod properties;
@@ -194,7 +196,56 @@ pub fn close_dialog(hwnd: HWND) {
     }
 }
 
+/// Closes a modeless tool that may already be gone.
+pub fn close_tool(hwnd: HWND) {
+    if !hwnd.0.is_null() && unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        close_dialog(hwnd);
+    }
+}
+
+/// Shows a dialog that blocks its owner until it closes.
+fn run_modal(hwnd: HWND, owner: HWND, focus: HWND) -> Result<(), String> {
+    unsafe {
+        if focus.0.is_null() {
+            let _ = DestroyWindow(hwnd);
+            return Err("No se pudieron crear los controles de la ventana.".into());
+        }
+        let _ = EnableWindow(owner, false);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetFocus(Some(focus));
+        let mut msg = MSG::default();
+        let mut error = None;
+        while IsWindow(Some(hwnd)).as_bool() {
+            match GetMessageW(&mut msg, None, 0, 0).0 {
+                0 => {
+                    PostQuitMessage(msg.wParam.0 as i32);
+                    break;
+                }
+                -1 => {
+                    error = Some(windows::core::Error::from_thread().to_string());
+                    break;
+                }
+                _ => {}
+            }
+            if !IsDialogMessageW(hwnd, &msg).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if IsWindow(Some(hwnd)).as_bool() {
+            close_dialog(hwnd);
+        }
+        let _ = EnableWindow(owner, true);
+        let _ = SetForegroundWindow(owner);
+        if let Some(error) = error {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 enum Body {
+    Recording(recording::Panel),
     Shortcut(shortcut::Panel),
     Conversion(std::rc::Rc<conversion_dialog::DialogState>),
     Canvas(size::CanvasPanel),
@@ -265,6 +316,7 @@ fn create(
     let window_dpi = unsafe { GetDpiForWindow(owner) }.max(96);
     let (client_w, client_h) = match &body {
         Body::Shortcut(_) => shortcut::CLIENT,
+        Body::Recording(_) => recording::CLIENT,
         Body::Conversion(_) => conversion_dialog::CLIENT,
         Body::Canvas(_) => size::CANVAS_CLIENT,
         Body::Resize(panel) => {
@@ -292,6 +344,10 @@ fn create(
         }
     }
     let work = monitor_info.rcWork;
+    if !unsafe { IsWindowVisible(owner) }.as_bool() {
+        // The resident process has no visible window to center on.
+        owner_rect = work;
+    }
     let dpi = fit_layout_dpi(window_dpi, (client_w, client_h), (frame_w, frame_h), work);
     let (background, input) = colors(dark);
     let disables_owner = matches!(&body, Body::Properties(_) | Body::Resize(_))
@@ -353,6 +409,7 @@ fn create(
         let mut body = dialog.body.borrow_mut();
         match &mut *body {
             Body::Shortcut(panel) => panel.create(hwnd, &dialog),
+            Body::Recording(panel) => panel.create(hwnd, &dialog),
             Body::Conversion(panel) => panel.create(hwnd, &dialog),
             Body::Canvas(panel) => panel.create(hwnd, &dialog),
             Body::Resize(panel) => panel.create(hwnd, &dialog),
@@ -444,6 +501,7 @@ unsafe extern "system" fn window_proc(
                 let notification = (wparam.0 >> 16) as u32;
                 match &mut *body {
                     Body::Shortcut(panel) => panel.command(hwnd, dialog, id),
+                    Body::Recording(panel) => panel.command(hwnd, dialog, id),
                     Body::Conversion(_) => false,
                     Body::Canvas(panel) => panel.command(hwnd, dialog, id, notification),
                     Body::Resize(panel) => {

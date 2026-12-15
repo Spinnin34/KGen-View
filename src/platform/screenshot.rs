@@ -20,7 +20,7 @@ use windows::{
             LRESULT, SYSTEMTIME, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         System::{
-            Com::CoTaskMemFree,
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree},
             LibraryLoader::GetModuleHandleW,
             Recovery::{RESTART_NO_REBOOT, RegisterApplicationRestart},
             SystemInformation::GetSystemTime,
@@ -40,7 +40,7 @@ use windows::{
                 HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
                 RegisterHotKey, UnregisterHotKey,
             },
-            Shell::{FOLDERID_Pictures, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath},
+            Shell::{FOLDERID_Pictures, FOLDERID_Videos, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath},
             WindowsAndMessaging::*,
         },
     },
@@ -49,7 +49,10 @@ use windows::{
 
 use crate::{
     i18n::Language,
-    platform::{clipboard::PreparedImage, tray},
+    platform::{
+        clipboard::PreparedImage, image_tools::WM_IMAGE_TOOL, recording::WM_RECORDING_FINISHED,
+        tray,
+    },
     settings::{CaptureHotkey, CaptureSettings, Settings},
     ui::{screenshot::ToolbarResources, video::WM_CAPTURE_TOOLBAR_INPUT},
 };
@@ -59,6 +62,7 @@ mod shortcut;
 pub use shortcut::run_shortcut_helper;
 mod overlay;
 mod pixels;
+mod recorder;
 use overlay::{CaptureSession, Completion};
 use pixels::CapturePixels;
 
@@ -73,12 +77,14 @@ const HOST_MUTEX: PCWSTR = w!("Local\\KGenView.CaptureHost");
 const LAUNCH_MUTEX: PCWSTR = w!("Local\\KGenView.CaptureLaunch");
 const HOST_HOTKEY_ID: i32 = 0x4b47;
 const BACKUP_HOTKEY_ID: i32 = 0x4b48;
+const RECORD_HOTKEY_ID: i32 = 0x4b4a;
 // WM_HOTKEY normally carries a nonzero virtual key in the high word.
 // Mark protocol activations so they can open but never cancel a selection.
 const SCREENCLIP_REQUEST: isize = -1;
 const WM_CAPTURE_QUERY: u32 = WM_APP + 70;
 const WM_CAPTURE_SAVED: u32 = WM_APP + 71;
 const WM_CAPTURE_CANCEL: u32 = WM_APP + 74;
+const WM_OPEN_RECORDER: u32 = WM_APP + 77;
 const WM_OPEN_VIEWER: u32 = WM_APP + 73;
 // A slow PC that is still signing in can need several seconds to load the host.
 const HOST_START_TIMEOUT: Duration = Duration::from_secs(6);
@@ -158,7 +164,7 @@ pub fn start_background() -> Result<(), String> {
 pub fn open_screenclip() -> Result<(), String> {
     if !CaptureSettings::load().enabled {
         return Err(
-            "Activa Opciones → Captura rectangular en KGen View para usar MS-SCREENCLIP.".into(),
+            "Activa Opciones → Captura y grabación de pantalla en KGen View para usar MS-SCREENCLIP.".into(),
         );
     }
     start_background()?;
@@ -177,6 +183,22 @@ pub fn open_screenclip() -> Result<(), String> {
         )
     }
     .map_err(|e| format!("No se pudo abrir la captura: {e}"))
+}
+
+/// Shows the recording bar of the resident process, starting it if needed.
+pub fn open_recorder() -> Result<(), String> {
+    let enabled = CaptureSettings::load().enabled;
+    if !enabled {
+        CaptureSettings::set_enabled(true);
+    }
+    start_background().inspect_err(|_| {
+        if !enabled {
+            CaptureSettings::set_enabled(false);
+        }
+    })?;
+    let host = find_host().ok_or("No se encontró el proceso de capturas.")?;
+    unsafe { PostMessageW(Some(host), WM_OPEN_RECORDER, WPARAM(0), LPARAM(0)) }
+        .map_err(|error| format!("No se pudo abrir la grabación: {error}"))
 }
 
 fn register_backup(hwnd: HWND, reserved: bool) -> bool {
@@ -257,11 +279,13 @@ pub fn run_background() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     let shortcut = capture.hotkey;
     let reserved_shortcut = shortcut.key == 0x53 && shortcut.modifiers == 0x0c;
-    hook::configure(hwnd, reserved_shortcut);
+    // A custom capture shortcut may already use the recording keys.
+    let records = !(shortcut.key == hook::RECORD_KEY && shortcut.modifiers == 0x0c);
+    hook::configure(hwnd, reserved_shortcut, records);
     let keyboard = match hook::KeyboardHook::start(instance) {
         Ok(keyboard) => keyboard,
         Err(error) => {
-            hook::configure(HWND::default(), false);
+            hook::configure(HWND::default(), false, false);
             let _ = unsafe { DestroyWindow(hwnd) };
             return Err(format!(
                 "No se pudo registrar el control global de captura: {error}"
@@ -284,6 +308,9 @@ pub fn run_background() -> Result<(), String> {
     }
     let backup = register_backup(hwnd, reserved_shortcut);
     add_tray_icon(hwnd);
+    // The folder picker of the recording settings needs an apartment.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    recorder::with(|recorder| recorder.attach(hwnd));
 
     // Load what the first capture needs while the PC is idle, not on the shortcut.
     let mut resources = ToolbarResources::default();
@@ -294,6 +321,7 @@ pub fn run_background() -> Result<(), String> {
     const EXIT_TIMER: usize = 0x4b49;
     let mut exiting: Option<crate::ui::screenshot::CaptureToolbar> = None;
     let mut session: Option<CaptureSession> = None;
+    let mut selecting_region = false;
     let mut viewer_starting = None;
     let mut jobs: Vec<(usize, SaveJob)> = Vec::new();
     let mut job_id = 0usize;
@@ -309,7 +337,51 @@ pub fn run_background() -> Result<(), String> {
             }
             _ => {}
         }
+        let settings = recorder::with(|recorder| recorder.settings_window()).unwrap_or_default();
+        if crate::platform::image_tools::tool_message(settings, &message) {
+            continue;
+        }
         match message.message {
+            WM_TIMER if message.hwnd == hwnd && message.wParam.0 == recorder::TIMER => {
+                recorder::with(recorder::Recorder::tick);
+            }
+            WM_RECORDING_FINISHED if message.hwnd == hwnd => {
+                recorder::with(|recorder| recorder.finished(&message));
+            }
+            WM_IMAGE_TOOL if message.hwnd == hwnd => {
+                let window = HWND(message.wParam.0 as *mut _);
+                recorder::with(|recorder| recorder.settings_closed(window));
+            }
+            WM_OPEN_RECORDER if message.hwnd == hwnd => {
+                selecting_region = false;
+                drop(session.take());
+                recorder::with(|recorder| recorder.open(&mut resources));
+            }
+            WM_HOTKEY if message.hwnd == hwnd && message.wParam.0 == RECORD_HOTKEY_ID as usize => {
+                selecting_region = false;
+                if let Some(overlay) = session.take() {
+                    // Never film the dimmed selection that was open.
+                    drop(overlay);
+                    recorder::settle_desktop();
+                }
+                recorder::with(|recorder| recorder.toggle(&mut resources));
+            }
+            WM_CAPTURE_TOOLBAR_INPUT if message.hwnd == hwnd => {
+                let region = recorder::with(|recorder| {
+                    recorder.input(message.wParam.0 as u32, message.lParam, &mut resources)
+                });
+                if region == Some(true) {
+                    let spanish = Settings::saved_language() == Language::Spanish;
+                    drop(session.take());
+                    match CaptureSession::new(hwnd, instance, spanish, false, None) {
+                        Ok(overlay) => {
+                            session = Some(overlay);
+                            selecting_region = true;
+                        }
+                        Err(error) => show_error(&error),
+                    }
+                }
+            }
             WM_TIMER if message.hwnd == hwnd && message.wParam.0 == EXIT_TIMER => {
                 if !exiting
                     .as_mut()
@@ -332,6 +404,7 @@ pub fn run_background() -> Result<(), String> {
                 exiting = None;
                 if session.is_some() {
                     if message.lParam.0 != SCREENCLIP_REQUEST {
+                        selecting_region = false;
                         drop(session.take());
                     }
                 } else {
@@ -341,7 +414,7 @@ pub fn run_background() -> Result<(), String> {
                         instance,
                         spanish,
                         CaptureSettings::freeze_captures(),
-                        &mut resources,
+                        Some(&mut resources),
                     ) {
                         Ok(overlay) => session = Some(overlay),
                         Err(error) => show_error(&error),
@@ -362,6 +435,7 @@ pub fn run_background() -> Result<(), String> {
                 }
             }
             WM_CAPTURE_CANCEL if message.hwnd == hwnd => {
+                selecting_region = false;
                 drop(session.take());
             }
             WM_CAPTURE_SAVED if message.hwnd == hwnd => {
@@ -384,28 +458,42 @@ pub fn run_background() -> Result<(), String> {
         }
         if let Some(completion) = session.as_ref().and_then(CaptureSession::completion)
             && let Some(mut overlay) = session.take()
-            && let Completion::Save(rect) = completion
         {
-            let now = unsafe { GetSystemTime() };
-            job_id = job_id.wrapping_add(1);
-            let exit = overlay.exit_toolbar();
-            let captured = overlay.capture(rect);
-            if let Some(mut bar) = exit
-                && unsafe { SetTimer(Some(hwnd), EXIT_TIMER, 15, None) } != 0
-            {
-                bar.start_exit();
-                exiting = Some(bar);
-            }
-            while jobs.len() >= MAX_PENDING_SAVES {
-                report_job(jobs.remove(0).1);
-            }
-            let result = captured.and_then(|pixels| {
-                let spanish = Settings::saved_language() == Language::Spanish;
-                start_save(hwnd, job_id, pixels, now, spanish)
-            });
-            match result {
-                Ok(worker) => jobs.push((job_id, worker)),
-                Err(error) => show_error(&error),
+            let region = std::mem::take(&mut selecting_region);
+            match completion {
+                Completion::Save(rect) if region => {
+                    drop(overlay);
+                    recorder::settle_desktop();
+                    recorder::with(|recorder| recorder.start(Some(rect), &mut resources));
+                }
+                Completion::Save(rect) => {
+                    let now = unsafe { GetSystemTime() };
+                    job_id = job_id.wrapping_add(1);
+                    let exit = overlay.exit_toolbar();
+                    let captured = overlay.capture(rect);
+                    if let Some(mut bar) = exit
+                        && unsafe { SetTimer(Some(hwnd), EXIT_TIMER, 15, None) } != 0
+                    {
+                        bar.start_exit();
+                        exiting = Some(bar);
+                    }
+                    while jobs.len() >= MAX_PENDING_SAVES {
+                        report_job(jobs.remove(0).1);
+                    }
+                    let result = captured.and_then(|pixels| {
+                        let spanish = Settings::saved_language() == Language::Spanish;
+                        start_save(hwnd, job_id, pixels, now, spanish)
+                    });
+                    match result {
+                        Ok(worker) => jobs.push((job_id, worker)),
+                        Err(error) => show_error(&error),
+                    }
+                }
+                Completion::Record => {
+                    drop(overlay);
+                    recorder::with(|recorder| recorder.open(&mut resources));
+                }
+                Completion::Cancel => {}
             }
         }
         if let Some(overlay) = &mut session {
@@ -414,6 +502,8 @@ pub fn run_background() -> Result<(), String> {
     };
     drop(session);
     drop(keyboard);
+    // A video file is only valid once it is closed, so wait for it.
+    recorder::with(recorder::Recorder::shut_down);
     if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
@@ -545,7 +635,9 @@ unsafe extern "system" fn host_window_proc(
         return LRESULT(0);
     }
     match message {
-        shortcut::QUERY_RESERVED => LRESULT(isize::from(hook::reserved())),
+        shortcut::QUERY_RESERVED => {
+            LRESULT(isize::from(hook::reserved()) | isize::from(hook::recording()) << 1)
+        }
         WM_CAPTURE_QUERY => LRESULT(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) }),
         tray::WM_TRAY_ICON => {
             match lparam.0 as u32 {
@@ -569,6 +661,11 @@ unsafe extern "system" fn host_window_proc(
                                 PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(command), LPARAM(0))
                             };
                         }
+                        Ok(tray::RECORD_COMMAND) => {
+                            let _ = unsafe {
+                                PostMessageW(Some(hwnd), WM_OPEN_RECORDER, WPARAM(0), LPARAM(0))
+                            };
+                        }
                         Ok(_) => {}
                         Err(error) => eprintln!("{error}"),
                     }
@@ -586,7 +683,12 @@ unsafe extern "system" fn host_window_proc(
             let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
         }
-        WM_ENDSESSION if wparam.0 != 0 && lparam.0 & ENDSESSION_CLOSEAPP as isize != 0 => {
+        WM_ENDSESSION if wparam.0 != 0 && lparam.0 & ENDSESSION_CLOSEAPP as isize == 0 => {
+            // Windows ends the process right after this message.
+            recorder::with(recorder::Recorder::shut_down);
+            LRESULT(0)
+        }
+        WM_ENDSESSION if wparam.0 != 0 => {
             let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
             LRESULT(0)
         }
@@ -648,13 +750,10 @@ fn save_capture(
     // Paste works right away, even when the disk is slow.
     let copied = copy_capture(owner, job_id, &pixels);
     let saved = (|| {
-        let destination = crate::settings::read_string(CAPTURE_FOLDER)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .map_or_else(pictures_capture_dir, Ok)?;
+        let destination = Folder::Captures.path()?;
         fs::create_dir_all(&destination)
             .map_err(|error| format!("No se pudo crear {}: {error}", destination.display()))?;
-        let path = unique_capture_path(&destination, captured_at);
+        let path = unique_path(&destination, "Captura", "png", captured_at);
         save_png(
             &path,
             pixels.width,
@@ -765,18 +864,32 @@ fn save_png(
 }
 
 fn notify_capture(spanish: bool, copied: bool) {
+    let (title, body) = match (spanish, copied) {
+        (true, true) => ("Captura guardada", "Copiada al portapapeles"),
+        (false, true) => ("Screenshot saved", "Copied to clipboard"),
+        (true, false) => ("Captura guardada", "No se pudo copiar al portapapeles"),
+        (false, false) => ("Screenshot saved", "Could not copy to the clipboard"),
+    };
+    notify(title, body, None);
+}
+
+/// Shows a Windows notification. A click opens `link`, which must be a URL.
+fn notify(title: &str, body: &str, link: Option<&str>) {
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+    };
     if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
         return;
     }
     let notification = (|| {
-        let (title, body) = match (spanish, copied) {
-            (true, true) => ("Captura guardada", "Copiada al portapapeles"),
-            (false, true) => ("Screenshot saved", "Copied to clipboard"),
-            (true, false) => ("Captura guardada", "No se pudo copiar al portapapeles"),
-            (false, false) => ("Screenshot saved", "Could not copy to the clipboard"),
-        };
+        let launch = link.map_or_else(String::new, |link| {
+            format!(" activationType=\"protocol\" launch=\"{}\"", escape(link))
+        });
+        let (title, body) = (escape(title), escape(body));
         let xml = format!(
-            "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual><audio silent=\"true\"/></toast>"
+            "<toast{launch}><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual><audio silent=\"true\"/></toast>"
         );
         let document = XmlDocument::new()?;
         document.LoadXml(&windows::core::HSTRING::from(xml))?;
@@ -788,9 +901,49 @@ fn notify_capture(spanish: bool, copied: bool) {
     let _ = notification;
 }
 
-const CAPTURE_FOLDER: &str = "CaptureFolder";
+/// Where each kind of file is saved. Users can move both.
+#[derive(Clone, Copy)]
+pub enum Folder {
+    Captures,
+    Recordings,
+}
 
-pub fn choose_folder(owner: HWND) -> windows::core::Result<()> {
+impl Folder {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Captures => "CaptureFolder",
+            Self::Recordings => "RecordingFolder",
+        }
+    }
+
+    pub fn path(self) -> Result<PathBuf, String> {
+        crate::settings::read_string(self.key())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map_or_else(|| self.default_path(), Ok)
+    }
+
+    fn default_path(self) -> Result<PathBuf, String> {
+        let (folder, name) = match self {
+            Self::Captures => (&FOLDERID_Pictures, "Imágenes"),
+            Self::Recordings => (&FOLDERID_Videos, "Vídeos"),
+        };
+        let raw = unsafe { SHGetKnownFolderPath(folder, KNOWN_FOLDER_FLAG(0), None) }
+            .map_err(|error| format!("No se pudo encontrar la carpeta {name}: {error}"))?;
+        if raw.0.is_null() {
+            return Err(format!("Windows no devolvió la carpeta {name}."));
+        }
+        let path = std::ffi::OsString::from_wide(unsafe { raw.as_wide() });
+        unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+        Ok(PathBuf::from(path).join("KGen"))
+    }
+
+    pub fn choose(self, owner: HWND) -> windows::core::Result<()> {
+        choose_folder(owner, self.key())
+    }
+}
+
+fn choose_folder(owner: HWND, key: &str) -> windows::core::Result<()> {
     use windows::Win32::{
         Foundation::{E_FAIL, ERROR_CANCELLED},
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
@@ -815,33 +968,11 @@ pub fn choose_folder(owner: HWND) -> windows::core::Result<()> {
         CoTaskMemFree(Some(raw.0.cast()));
         value.map_err(|e| Error::new(E_FAIL, e.to_string()))?
     };
-    crate::settings::write_string(CAPTURE_FOLDER, &path);
-    if crate::settings::read_string(CAPTURE_FOLDER).as_ref() != Some(&path) {
-        return Err(Error::new(
-            E_FAIL,
-            "No se pudo guardar la carpeta de capturas.",
-        ));
+    crate::settings::write_string(key, &path);
+    if crate::settings::read_string(key).as_ref() != Some(&path) {
+        return Err(Error::new(E_FAIL, "No se pudo guardar la carpeta elegida."));
     }
     Ok(())
-}
-
-fn pictures_capture_dir() -> Result<PathBuf, String> {
-    let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KNOWN_FOLDER_FLAG(0), None) }
-        .map_err(|error| format!("No se pudo encontrar la carpeta Imágenes: {error}"))?;
-    if raw.0.is_null() {
-        return Err("Windows no devolvió la carpeta Imágenes.".into());
-    }
-    let mut length = 0usize;
-    unsafe {
-        while *raw.0.add(length) != 0 {
-            length += 1;
-        }
-    }
-    let path = unsafe { std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw.0, length)) };
-    unsafe {
-        CoTaskMemFree(Some(raw.0.cast()));
-    }
-    Ok(PathBuf::from(path).join("KGen"))
 }
 
 fn capture_author() -> String {
@@ -859,7 +990,12 @@ fn capture_author() -> String {
         .unwrap_or_else(|| "Unknown".to_owned())
 }
 
-fn unique_capture_path(directory: &std::path::Path, utc: SYSTEMTIME) -> PathBuf {
+fn unique_path(
+    directory: &std::path::Path,
+    prefix: &str,
+    extension: &str,
+    utc: SYSTEMTIME,
+) -> PathBuf {
     let mut local = Default::default();
     let local = if unsafe { SystemTimeToTzSpecificLocalTime(None, &utc, &mut local) }.is_ok() {
         local
@@ -867,7 +1003,7 @@ fn unique_capture_path(directory: &std::path::Path, utc: SYSTEMTIME) -> PathBuf 
         utc
     };
     let base = format!(
-        "Captura-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}",
+        "{prefix}-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}",
         local.wYear,
         local.wMonth,
         local.wDay,
@@ -878,16 +1014,16 @@ fn unique_capture_path(directory: &std::path::Path, utc: SYSTEMTIME) -> PathBuf 
     );
     for suffix in 0..1000u32 {
         let name = if suffix == 0 {
-            format!("{base}.png")
+            format!("{base}.{extension}")
         } else {
-            format!("{base}-{suffix}.png")
+            format!("{base}-{suffix}.{extension}")
         };
         let path = directory.join(name);
         if !path.exists() {
             return path;
         }
     }
-    directory.join(format!("{base}-overflow.png"))
+    directory.join(format!("{base}-overflow.{extension}"))
 }
 
 /// Reports from another thread: an open dialog must not stop the shortcut.
@@ -976,7 +1112,7 @@ mod tests {
     #[test]
     fn streamed_png_preserves_color_and_clipboard_pixels() {
         let captured_at = unsafe { GetSystemTime() };
-        let path = unique_capture_path(&std::env::temp_dir(), captured_at);
+        let path = unique_path(&std::env::temp_dir(), "Captura", "png", captured_at);
         let mut pixels = [14, 42, 238, 255, 170, 32, 7, 255];
         let original = pixels;
         save_png(&path, 2, 1, &mut pixels, "KGen test", captured_at).unwrap();

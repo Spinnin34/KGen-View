@@ -115,10 +115,19 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
             | "--benchmark-video"
             | "--benchmark-archive"
             | "--benchmark-capture"
+            | "--benchmark-record"
     ) {
         return None;
     }
     Some((|| {
+        if mode == "--benchmark-record" {
+            let path = arguments.get(2).ok_or("Specify the output file.")?;
+            let seconds = arguments
+                .get(3)
+                .and_then(|value| value.to_str()?.parse().ok())
+                .unwrap_or(5);
+            return crate::platform::recording::benchmark(seconds, path.into());
+        }
         if mode == "--benchmark-capture" {
             let backend = arguments
                 .get(2)

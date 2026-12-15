@@ -114,6 +114,99 @@ impl CaptureSettings {
     }
 }
 
+/// Screen recorder preferences. Like the capture ones, they are written at once
+/// and shared by the viewer and the resident process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordingSettings {
+    pub quality: usize,
+    pub resolution: usize,
+    pub fps: u32,
+    pub hevc: bool,
+    pub cursor: bool,
+    pub microphone: bool,
+    pub system_audio: bool,
+}
+
+impl RecordingSettings {
+    pub const FRAME_RATES: [u32; 3] = [30, 60, 120];
+    /// Longest short side of the video. Zero keeps the original size.
+    pub const HEIGHTS: [u32; 4] = [0, 1440, 1080, 720];
+    /// H.264 bits per 1000 pixels: compact, balanced, high and maximum.
+    const DENSITY: [u64; 4] = [45, 80, 130, 240];
+    const MICROPHONE: &str = "RecordingMicrophone";
+    const SYSTEM_AUDIO: &str = "RecordingSystemAudio";
+
+    pub fn load() -> Self {
+        let index = |name, length: usize, default| {
+            read_dword(name)
+                .map(|value| value as usize)
+                .filter(|value| *value < length)
+                .unwrap_or(default)
+        };
+        let enabled = |name, default| read_dword(name).map_or(default, |value| value != 0);
+        Self {
+            quality: index("RecordingQuality", Self::DENSITY.len(), 1),
+            resolution: index("RecordingResolution", Self::HEIGHTS.len(), 0),
+            fps: read_dword("RecordingFps")
+                .filter(|value| Self::FRAME_RATES.contains(value))
+                .unwrap_or(60),
+            hevc: enabled("RecordingHevc", false),
+            cursor: enabled("RecordingCursor", true),
+            microphone: enabled(Self::MICROPHONE, true),
+            system_audio: enabled(Self::SYSTEM_AUDIO, true),
+        }
+    }
+
+    pub fn save(&self) {
+        write_dword("RecordingQuality", self.quality as u32);
+        write_dword("RecordingResolution", self.resolution as u32);
+        write_dword("RecordingFps", self.fps);
+        write_dword("RecordingHevc", u32::from(self.hevc));
+        write_dword("RecordingCursor", u32::from(self.cursor));
+        Self::set_microphone(self.microphone);
+        Self::set_system_audio(self.system_audio);
+    }
+
+    pub fn set_microphone(enabled: bool) {
+        write_dword(Self::MICROPHONE, u32::from(enabled));
+    }
+
+    pub fn set_system_audio(enabled: bool) {
+        write_dword(Self::SYSTEM_AUDIO, u32::from(enabled));
+    }
+
+    /// Size of the video. Never enlarges and respects the limits of the encoders.
+    pub fn output_size(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let (long, short) = (width.max(height).max(1), width.min(height).max(1));
+        let (max_long, max_short) = if self.hevc {
+            (8192, 4320)
+        } else {
+            (4096, 2304)
+        };
+        let mut scale = (f64::from(max_long) / f64::from(long))
+            .min(f64::from(max_short) / f64::from(short))
+            .min(1.0);
+        let limit = Self::HEIGHTS[self.resolution.min(Self::HEIGHTS.len() - 1)];
+        if limit != 0 {
+            scale = scale.min(f64::from(limit) / f64::from(short));
+        }
+        let even = |value: u32| ((f64::from(value) * scale / 2.0).round() as u32 * 2).max(2);
+        (even(width), even(height))
+    }
+
+    /// Average bits per second. Static screens use far less than this.
+    pub fn bitrate(&self, width: u32, height: u32) -> u32 {
+        // Consecutive frames differ less above 60 fps.
+        let rate = u64::from(self.fps.min(60) + self.fps.saturating_sub(60) / 2);
+        let pixels = u64::from(width) * u64::from(height) * rate;
+        let mut bits = pixels * Self::DENSITY[self.quality.min(Self::DENSITY.len() - 1)] / 1000;
+        if self.hevc {
+            bits = bits * 13 / 20;
+        }
+        bits.clamp(1_500_000, 120_000_000) as u32
+    }
+}
+
 fn next_capture_freeze_state(current: bool) -> bool {
     !current
 }
@@ -443,6 +536,32 @@ mod tests {
     fn freeze_preference_switches_between_live_and_frozen() {
         assert!(next_capture_freeze_state(false));
         assert!(!next_capture_freeze_state(true));
+    }
+
+    #[test]
+    fn recording_size_and_bitrate_follow_the_selected_quality() {
+        let mut settings = RecordingSettings {
+            quality: 1,
+            resolution: 0,
+            fps: 60,
+            hevc: false,
+            cursor: true,
+            microphone: true,
+            system_audio: true,
+        };
+        assert_eq!(settings.output_size((1920, 1080)), (1920, 1080));
+        assert_eq!(settings.output_size((5120, 1440)), (4096, 1152));
+        assert_eq!(settings.bitrate(1920, 1080), 9_953_280);
+        settings.resolution = 3;
+        assert_eq!(settings.output_size((1920, 1080)), (1280, 720));
+        assert_eq!(settings.output_size((1080, 1920)), (720, 1280));
+        assert_eq!(settings.output_size((640, 360)), (640, 360));
+        settings.hevc = true;
+        settings.resolution = 0;
+        assert_eq!(settings.output_size((5120, 1440)), (5120, 1440));
+        assert!(settings.bitrate(1920, 1080) < 9_953_280);
+        settings.quality = 3;
+        assert_eq!(settings.bitrate(8192, 4320), 120_000_000);
     }
 
     #[test]

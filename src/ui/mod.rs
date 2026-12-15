@@ -6,6 +6,7 @@ pub mod icons;
 pub mod layout;
 pub mod menu_bar;
 pub mod pdf;
+pub(crate) mod recording;
 pub(crate) mod screenshot;
 pub mod status;
 pub mod theme;

@@ -38,21 +38,23 @@ pub(crate) enum Action {
     FullScreen,
     Freeze,
     Eyedropper,
+    Record,
     Cancel,
 }
 
-const ACTIONS: [Action; 5] = [
+const ACTIONS: [Action; 6] = [
     Action::Region,
     Action::Freeze,
     Action::Eyedropper,
     Action::FullScreen,
+    Action::Record,
     Action::Cancel,
 ];
-const TOOLBAR_WIDTH: f32 = 218.0;
-const TOOLBAR_HEIGHT: f32 = 48.0;
+const TOOLBAR_WIDTH: f32 = 258.0;
+pub(super) const TOOLBAR_HEIGHT: f32 = 48.0;
 // Transparent padding keeps the vertical shutter blur inside the layer.
-const PAD: f32 = 9.0;
-const ICONS: [&[u8]; 7] = [
+pub(super) const PAD: f32 = 9.0;
+const ICONS: [&[u8]; 13] = [
     include_bytes!("../../resources/capture-icons/screenshot.svg"),
     include_bytes!("../../resources/capture-icons/pause.svg"),
     include_bytes!("../../resources/capture-icons/play-button.svg"),
@@ -60,6 +62,12 @@ const ICONS: [&[u8]; 7] = [
     include_bytes!("../../resources/capture-icons/monitor.svg"),
     include_bytes!("../../resources/capture-icons/check.svg"),
     include_bytes!("../../resources/capture-icons/logout.svg"),
+    include_bytes!("../../resources/capture-icons/record.svg"),
+    include_bytes!("../../resources/capture-icons/microphone.svg"),
+    include_bytes!("../../resources/capture-icons/microphone-off.svg"),
+    include_bytes!("../../resources/capture-icons/speaker.svg"),
+    include_bytes!("../../resources/capture-icons/speaker-off.svg"),
+    include_bytes!("../../resources/capture-icons/sliders.svg"),
 ];
 fn variants(size: u32) -> Result<Vec<u8>> {
     let mut bytes = super::icons::render_icons(&ICONS, size)?;
@@ -72,7 +80,7 @@ fn variants(size: u32) -> Result<Vec<u8>> {
 }
 
 #[derive(Clone, Copy)]
-enum Icon {
+pub(super) enum Icon {
     Region,
     Pause,
     Play,
@@ -80,6 +88,12 @@ enum Icon {
     Monitor,
     Check,
     Exit,
+    Record,
+    Microphone,
+    MicrophoneOff,
+    Speaker,
+    SpeakerOff,
+    Settings,
 }
 
 /// Objects reused between captures. Loading Direct2D and rasterizing the icons
@@ -97,7 +111,7 @@ impl ToolbarResources {
         Ok(())
     }
 
-    fn factories(&mut self) -> Result<&(ID2D1Factory, IDWriteFactory)> {
+    pub(super) fn factories(&mut self) -> Result<&(ID2D1Factory, IDWriteFactory)> {
         if self.factories.is_none() {
             self.factories = Some(unsafe {
                 (
@@ -111,7 +125,7 @@ impl ToolbarResources {
             .ok_or_else(|| windows::Win32::Foundation::E_UNEXPECTED.into())
     }
 
-    fn icons(&mut self, size: u32) -> Result<&[u8]> {
+    pub(super) fn icons(&mut self, size: u32) -> Result<&[u8]> {
         if self
             .icons
             .as_ref()
@@ -123,7 +137,7 @@ impl ToolbarResources {
     }
 }
 
-fn atlas(size: u32, bytes: &[u8], target: &ID2D1DCRenderTarget) -> Result<ID2D1Bitmap> {
+pub(super) fn atlas(size: u32, bytes: &[u8], target: &ID2D1DCRenderTarget) -> Result<ID2D1Bitmap> {
     let properties = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -135,17 +149,17 @@ fn atlas(size: u32, bytes: &[u8], target: &ID2D1DCRenderTarget) -> Result<ID2D1B
     unsafe {
         target.CreateBitmap(
             D2D_SIZE_U {
-                width: 7 * size,
+                width: ICONS.len() as u32 * size,
                 height: size * 2,
             },
             Some(bytes.as_ptr().cast()),
-            7 * size * 4,
+            ICONS.len() as u32 * size * 4,
             &properties,
         )
     }
 }
 
-fn draw_icon(
+pub(super) fn draw_icon(
     target: &ID2D1DCRenderTarget,
     bitmap: &ID2D1Bitmap,
     icon: Icon,
@@ -187,19 +201,20 @@ fn button_rect(action: Action) -> PxRect {
         Action::Freeze => 46.0,
         Action::Eyedropper => 86.0,
         Action::FullScreen => 126.0,
-        Action::Cancel => 176.0,
+        Action::Record => 166.0,
+        Action::Cancel => 216.0,
     };
     PxRect::new(x, PAD + 6.0, x + 36.0, PAD + 42.0)
 }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
-struct Motion {
-    active: bool,
-    offset: i32,
-    radius: usize,
+pub(super) struct Motion {
+    pub(super) active: bool,
+    pub(super) offset: i32,
+    pub(super) radius: usize,
 }
 
-fn entrance(seconds: f32, scale: f32) -> Motion {
+pub(super) fn entrance(seconds: f32, scale: f32) -> Motion {
     // Cubic ease-out with about two DIP of overshoot. Blur tracks speed,
     // not elapsed frame count, so missed ticks do not extend the animation.
     let u = (1.0 - seconds / 0.265).clamp(0.0, 1.0);
@@ -212,7 +227,7 @@ fn entrance(seconds: f32, scale: f32) -> Motion {
     }
 }
 
-fn vertical_blur(pixels: &mut [u8], width: usize, radius: usize) {
+pub(super) fn vertical_blur(pixels: &mut [u8], width: usize, radius: usize) {
     let stride = width * 4;
     let source = pixels.to_vec();
     let mut sums = vec![0u32; stride];
@@ -238,6 +253,19 @@ fn vertical_blur(pixels: &mut [u8], width: usize, radius: usize) {
             }
         }
     }
+}
+
+pub(super) fn animations_enabled() -> bool {
+    let mut enabled = 1i32;
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut i32).cast()),
+            Default::default(),
+        )
+    };
+    enabled != 0
 }
 
 pub(crate) struct CaptureToolbar {
@@ -273,15 +301,7 @@ impl CaptureToolbar {
         let cell = super::icons::cell_size(scale);
         let (factory, fonts) = resources.factories()?.clone();
         let layer = Layer::new(owner, &factory, LayerKind::Capture)?;
-        let mut animate = 1i32;
-        let _ = unsafe {
-            SystemParametersInfoW(
-                SPI_GETCLIENTAREAANIMATION,
-                0,
-                Some((&mut animate as *mut i32).cast()),
-                Default::default(),
-            )
-        };
+        let animate = animations_enabled();
         let hint = Layer::new(owner, &factory, LayerKind::ColorHint)?;
         let mut toolbar = Self {
             atlas: atlas(cell, resources.icons(cell)?, layer.target())?,
@@ -290,7 +310,7 @@ impl CaptureToolbar {
             size,
             scale,
             last_color: None,
-            animate: animate != 0,
+            animate,
             hint,
             font: text_format(
                 &fonts,
@@ -305,7 +325,7 @@ impl CaptureToolbar {
             hovered: None,
             pressed: None,
             start: Instant::now(),
-            motion: if animate != 0 {
+            motion: if animate {
                 entrance(0.0, scale)
             } else {
                 Motion::default()
@@ -366,6 +386,7 @@ impl CaptureToolbar {
                         tr("Pantalla", "Screen")
                     }
                     .to_owned(),
+                    Action::Record => tr("Grabar vídeo", "Record video").to_owned(),
                     Action::Cancel => tr("Salir · Esc", "Exit · Esc").to_owned(),
                 };
                 let rect = button_rect(action).scaled(self.scale);
@@ -506,48 +527,7 @@ impl CaptureToolbar {
 
     fn draw_hint(&mut self, origin: POINT, label: &str, color: Option<u32>) -> Result<()> {
         self.last_color = color;
-        let scale = self.scale;
-        let size = SIZE {
-            cx: (HINT_WIDTH * scale).round().max(1.0) as i32,
-            cy: (HINT_HEIGHT * scale).round().max(1.0) as i32,
-        };
-        self.hint.render(origin, size, |target| {
-            let brush = unsafe { target.CreateSolidColorBrush(&rgb(0x101010), None)? };
-            unsafe {
-                target.FillRoundedRectangle(
-                    &PxRect::new(0.0, 0.0, HINT_WIDTH, HINT_HEIGHT)
-                        .scaled(scale)
-                        .as_rounded(8.0 * scale),
-                    &brush,
-                );
-                if let Some(color) = color {
-                    let chip = PxRect::new(5.0, 5.0, 29.0, 29.0)
-                        .scaled(scale)
-                        .as_rounded(8.0 * scale);
-                    brush.SetColor(&rgb(color));
-                    target.FillRoundedRectangle(&chip, &brush);
-                    brush.SetColor(&rgb(0xffffff));
-                    target.DrawRoundedRectangle(&chip, &brush, scale, None);
-                }
-                brush.SetColor(&rgb(0xffffff));
-                target.DrawText(
-                    &label.encode_utf16().collect::<Vec<_>>(),
-                    &self.font,
-                    &PxRect::new(
-                        if color.is_some() { 28.0 } else { 0.0 },
-                        0.0,
-                        HINT_WIDTH,
-                        HINT_HEIGHT,
-                    )
-                    .scaled(scale)
-                    .as_d2d(),
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-            Ok(())
-        })
+        render_hint(&mut self.hint, &self.font, self.scale, origin, label, color)
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -572,7 +552,7 @@ impl CaptureToolbar {
                 fill(bar, 15.0, 0x444444);
                 fill(bar.inset(1.0), 14.0, 0x0c0c0c);
                 fill(
-                    PxRect::new(168.0, PAD + 14.0, 169.0, PAD + 34.0),
+                    PxRect::new(208.0, PAD + 14.0, 209.0, PAD + 34.0),
                     0.0,
                     0x383838,
                 );
@@ -594,6 +574,7 @@ impl CaptureToolbar {
                                 (Icon::Monitor, false)
                             }
                         }
+                        Action::Record => (Icon::Record, false),
                         Action::Cancel => (Icon::Exit, false),
                     };
                     let pressed = self.pressed == Some(action);
@@ -631,8 +612,60 @@ impl CaptureToolbar {
     }
 }
 
-const HINT_WIDTH: f32 = 116.;
-const HINT_HEIGHT: f32 = 34.;
+pub(super) const HINT_WIDTH: f32 = 116.;
+pub(super) const HINT_HEIGHT: f32 = 34.;
+
+/// Draws the dark label shared by the capture and recording bars.
+pub(super) fn render_hint(
+    hint: &mut Layer,
+    font: &IDWriteTextFormat,
+    scale: f32,
+    origin: POINT,
+    label: &str,
+    color: Option<u32>,
+) -> Result<()> {
+    let size = SIZE {
+        cx: (HINT_WIDTH * scale).round().max(1.0) as i32,
+        cy: (HINT_HEIGHT * scale).round().max(1.0) as i32,
+    };
+    hint.render(origin, size, |target| {
+        let brush = unsafe { target.CreateSolidColorBrush(&rgb(0x101010), None)? };
+        unsafe {
+            target.FillRoundedRectangle(
+                &PxRect::new(0.0, 0.0, HINT_WIDTH, HINT_HEIGHT)
+                    .scaled(scale)
+                    .as_rounded(8.0 * scale),
+                &brush,
+            );
+            if let Some(color) = color {
+                let chip = PxRect::new(5.0, 5.0, 29.0, 29.0)
+                    .scaled(scale)
+                    .as_rounded(8.0 * scale);
+                brush.SetColor(&rgb(color));
+                target.FillRoundedRectangle(&chip, &brush);
+                brush.SetColor(&rgb(0xffffff));
+                target.DrawRoundedRectangle(&chip, &brush, scale, None);
+            }
+            brush.SetColor(&rgb(0xffffff));
+            target.DrawText(
+                &label.encode_utf16().collect::<Vec<_>>(),
+                font,
+                &PxRect::new(
+                    if color.is_some() { 28.0 } else { 0.0 },
+                    0.0,
+                    HINT_WIDTH,
+                    HINT_HEIGHT,
+                )
+                .scaled(scale)
+                .as_d2d(),
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+        Ok(())
+    })
+}
 
 fn hint_origin(point: POINT, work: RECT, scale: f32) -> POINT {
     let axis = |p: i32, lo: i32, hi: i32, length: f32| {
@@ -693,7 +726,7 @@ mod tests {
     #[test]
     fn icon_variants_share_alpha() {
         let bytes = variants(48).unwrap();
-        let (white, black) = bytes.split_at(7 * 48 * 48 * 4);
+        let (white, black) = bytes.split_at(ICONS.len() * 48 * 48 * 4);
         assert_eq!(white.len(), black.len());
         for (&a, &b) in white
             .as_chunks::<4>()

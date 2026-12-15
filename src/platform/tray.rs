@@ -31,6 +31,7 @@ pub const WM_TRAY_ICON: u32 = WM_APP + 20;
 pub const SHOW_WINDOW_COMMAND: usize = 0x7f01;
 pub const ADMIN_SHORTCUT_COMMAND: usize = 0x7f03;
 pub const STOP_CAPTURE_COMMAND: usize = 0x7f02;
+pub const RECORD_COMMAND: usize = 0x7f04;
 
 const TRAY_ICON_ID: u32 = 1;
 static TASKBAR_CREATED_MESSAGE: OnceLock<u32> = OnceLock::new();
@@ -112,9 +113,9 @@ pub fn show_context_menu(
 ) -> Result<usize, String> {
     let menu = unsafe { CreatePopupMenu() }.map_err(|error| error.to_string())?;
     let (show, exit) = if language == Language::Spanish {
-        ("Abrir KGen View", "Detener capturas")
+        ("Abrir KGen View", "Detener capturas y grabación")
     } else {
-        ("Open KGen View", "Stop screenshot capture")
+        ("Open KGen View", "Stop capture and recording")
     };
     let show_text = wide(show);
     let exit_text = wide(exit);
@@ -127,11 +128,18 @@ pub fn show_context_menu(
                 PCWSTR(show_text.as_ptr()),
             )
             .map_err(|error| error.to_string())?;
+            let record = if language == Language::Spanish {
+                w!("Grabar pantalla...")
+            } else {
+                w!("Record screen...")
+            };
+            AppendMenuW(menu, MF_STRING, RECORD_COMMAND, record)
+                .map_err(|error| error.to_string())?;
             if let Some(active) = admin_shortcut {
                 let label = if language == Language::Spanish {
-                    w!("Usar Win + Mayús + S en aplicaciones de administrador")
+                    w!("Usar los atajos en aplicaciones de administrador")
                 } else {
-                    w!("Use Win + Shift + S in administrator apps")
+                    w!("Use the shortcuts in administrator apps")
                 };
                 let flags = if active {
                     MF_STRING | MF_CHECKED | MF_GRAYED

@@ -399,8 +399,8 @@ impl ThemedMenu {
             options,
             cmd::CAPTURE_TOGGLE,
             match language {
-                Language::Spanish => "Captura rectangular",
-                Language::English => "Rectangular capture",
+                Language::Spanish => "Captura y grabación de pantalla",
+                Language::English => "Screen capture and recording",
             },
             self.capture.enabled,
         )?;
@@ -439,6 +439,23 @@ impl ThemedMenu {
                 Language::English => "Start capture with Windows",
             },
             self.capture.start_with_windows,
+        )?;
+        self.separator(options)?;
+        self.item(
+            options,
+            cmd::RECORD_SCREEN,
+            match language {
+                Language::Spanish => "Grabar pantalla\tShift + Win + R",
+                Language::English => "Record screen\tShift + Win + R",
+            },
+        )?;
+        self.item(
+            options,
+            cmd::RECORD_SETTINGS,
+            match language {
+                Language::Spanish => "Configurar grabación...",
+                Language::English => "Recording settings...",
+            },
         )?;
 
         let help = self.popup(self.root.0, tr(language, Text::Help))?;

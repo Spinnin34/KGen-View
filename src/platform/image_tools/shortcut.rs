@@ -251,42 +251,7 @@ pub fn choose_hotkey(
         false,
     )
     .ok_or("No se pudo abrir la ventana de atajos.")?;
-    unsafe {
-        if focus.0.is_null() {
-            let _ = DestroyWindow(hwnd);
-            return Err("No se pudo crear el control de atajos.".into());
-        }
-        let _ = EnableWindow(owner, false);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetFocus(Some(focus));
-        let mut msg = MSG::default();
-        let mut error = None;
-        while IsWindow(Some(hwnd)).as_bool() {
-            match GetMessageW(&mut msg, None, 0, 0).0 {
-                0 => {
-                    PostQuitMessage(msg.wParam.0 as i32);
-                    break;
-                }
-                -1 => {
-                    error = Some(windows::core::Error::from_thread().to_string());
-                    break;
-                }
-                _ => {}
-            }
-            if !IsDialogMessageW(hwnd, &msg).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-        if IsWindow(Some(hwnd)).as_bool() {
-            close_dialog(hwnd);
-        }
-        let _ = EnableWindow(owner, true);
-        let _ = SetForegroundWindow(owner);
-        if let Some(error) = error {
-            return Err(error);
-        }
-    }
+    run_modal(hwnd, owner, focus)?;
     match &*dialog.body.borrow() {
         Body::Shortcut(panel) => Ok(panel.result),
         _ => Ok(None),

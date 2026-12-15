@@ -113,11 +113,26 @@ impl AppState {
                 }
             }
             cmd::CAPTURE_FOLDER => {
-                if let Err(error) = crate::platform::screenshot::choose_folder(self.hwnd) {
+                if let Err(error) = crate::platform::screenshot::Folder::Captures.choose(self.hwnd)
+                {
                     self.show_capture_error(&error.to_string());
                 }
             }
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
+            cmd::RECORD_SCREEN => {
+                if let Err(error) = crate::platform::screenshot::open_recorder() {
+                    self.show_capture_error(&error);
+                }
+            }
+            cmd::RECORD_SETTINGS => {
+                if let Err(error) = crate::platform::image_tools::edit_recording_settings(
+                    self.hwnd,
+                    self.lang(),
+                    self.settings.is_dark(),
+                ) {
+                    self.show_capture_error(&error);
+                }
+            }
             cmd::DEFAULT_APPS => {
                 let result = unsafe {
                     ShellExecuteW(
@@ -293,9 +308,9 @@ impl AppState {
         let preferences = CaptureSettings::load();
         if !preferences.enabled {
             let text = if self.lang() == Language::Spanish {
-                "Activa primero la captura rectangular para iniciar KGen con Windows."
+                "Activa primero la captura y grabación de pantalla para iniciar KGen con Windows."
             } else {
-                "Enable rectangular capture first to start KGen with Windows."
+                "Enable screen capture and recording first to start KGen with Windows."
             };
             let text = wide(text);
             unsafe {

@@ -104,6 +104,7 @@ struct OverlayState {
 #[derive(Clone, Copy)]
 pub(super) enum Completion {
     Save(RECT),
+    Record,
     Cancel,
 }
 
@@ -153,12 +154,13 @@ impl CaptureSession {
         )
     }
 
+    /// Without `resources` the overlay only selects and shows no toolbar.
     pub(super) fn new(
         owner: HWND,
         instance: HINSTANCE,
         spanish: bool,
         freeze: bool,
-        resources: &mut ToolbarResources,
+        resources: Option<&mut ToolbarResources>,
     ) -> Result<Self, String> {
         let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
         let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
@@ -272,8 +274,11 @@ impl CaptureSession {
         }
         super::hook::set_session_active(true);
         // Selecting still works if the toolbar cannot be drawn.
-        match CaptureToolbar::new(hwnd, info.rcWork, dpi, spanish, freeze, resources) {
-            Ok(toolbar) => session.toolbar = Some(toolbar),
+        match resources
+            .map(|shared| CaptureToolbar::new(hwnd, info.rcWork, dpi, spanish, freeze, shared))
+            .transpose()
+        {
+            Ok(toolbar) => session.toolbar = toolbar,
             Err(error) => eprintln!("KGen View could not open the capture toolbar: {error}"),
         }
         if let Some(toolbar) = &mut session.toolbar
@@ -344,6 +349,7 @@ impl CaptureSession {
                 self.state.monitor_click(self.hwnd);
             }
             Some(Action::Cancel) => self.state.finish(self.hwnd, Completion::Cancel),
+            Some(Action::Record) => self.state.finish(self.hwnd, Completion::Record),
             Some(Action::Freeze) => self.toggle_frozen()?,
             Some(Action::Eyedropper | Action::Region) => {
                 self.state.pending.set(None);
@@ -884,7 +890,7 @@ mod tests {
             instance,
             true,
             false,
-            &mut ToolbarResources::default(),
+            Some(&mut ToolbarResources::default()),
         )?;
         let hwnd = session.window();
         let send = |msg, x: isize, y: isize| unsafe {

@@ -45,6 +45,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Copiar la imagen o su ruta al portapapeles.
 - Actualizaciones desde GitHub: la instalación comprueba versiones al iniciar y muestra un botón para descargar e instalar la publicación más reciente.
 - Captura rectangular opcional con atajo global; copia la imagen y la guarda en `Imagenes\KGen` con autor de Windows, fecha UTC, titulo, descripcion y datos de KGen View en el PNG.
+- Grabación de pantalla con `Win + Mayús + R`: usa la GPU para codificar en MP4, mezcla el sonido del PC y el micrófono, y deja elegir calidad, resolución y fotogramas.
 - Envío a la Papelera de reciclaje con confirmación configurable.
 - Presentación con intervalo configurable.
 - Salto automático de archivos dañados o incompatibles durante la navegación.
@@ -109,21 +110,33 @@ La opción **Guardar como** también ofrece los codificadores disponibles y cons
 
 ## Atajos de teclado
 
-Activa **Opciones → Captura rectangular** y pulsa `Win + Mayús + S`. La barra negra muestra cinco botones. Pasa el puntero sobre uno para ver su nombre.
+Activa **Opciones → Captura y grabación de pantalla** y pulsa `Win + Mayús + S`. La barra negra muestra seis botones. Pasa el puntero sobre uno para ver su nombre.
 
 - **Recorte** guarda la zona al soltar el botón del ratón. Un clic sin arrastrar cancela la captura.
 - **Pausa y reproducción** alternan entre congelar el escritorio y verlo en directo. También puedes cambiar este ajuste en **Opciones → Congelar capturas**.
 - **Pipeta** muestra el color y su código junto al cursor. Un clic copia el valor hexadecimal al portapapeles, reproduce el sonido de captura y cierra la selección.
 - **Monitor** prepara la captura de la pantalla donde estaba el cursor al abrir la barra. Pulsa la marca de confirmación para guardarla. También puedes pulsar `Enter` dos veces.
+- **Grabar vídeo** abre la barra de grabación en el mismo sitio.
 - **Salir** o `Esc` cancela la captura.
 
 Si aparece Recortes sobre otra aplicación, puedes usar **Ctrl + Win + Z**. KGen registra esta segunda combinación cuando mantienes el atajo predeterminado y está libre.
 
-Para conservar **Win + Mayús + S** incluso cuando Windows gestione la combinación, instala KGen View y abre **Opciones → Configurar tipos de archivo predeterminados**. En **MS-SCREENCLIP**, selecciona **KGen View**. También puedes buscar `MS-SCREENCLIP` en las aplicaciones predeterminadas de Windows. La asociación abre el selector de KGen y requiere que **Captura rectangular** esté activa. Afecta a otros enlaces de este tipo, incluido Impr Pant si Windows lo usa para abrir Recortes. KGen no procesa parámetros de grabación de vídeo ni devuelve archivos a aplicaciones externas. Para deshacer el cambio, vuelve a elegir Recortes.
+Para conservar **Win + Mayús + S** incluso cuando Windows gestione la combinación, instala KGen View y abre **Opciones → Configurar tipos de archivo predeterminados**. En **MS-SCREENCLIP**, selecciona **KGen View**. También puedes buscar `MS-SCREENCLIP` en las aplicaciones predeterminadas de Windows. La asociación abre el selector de KGen y requiere que **Captura y grabación de pantalla** esté activa. Afecta a otros enlaces de este tipo, incluido Impr Pant si Windows lo usa para abrir Recortes. KGen no procesa parámetros de grabación de vídeo ni devuelve archivos a aplicaciones externas. Para deshacer el cambio, vuelve a elegir Recortes.
 
-Si prefieres mantener la asociación de Windows, la bandeja ofrece **Usar Win + Mayús + S en aplicaciones de administrador** con autorización temporal. Las pantallas seguras, los contenidos protegidos y algunos juegos en pantalla completa exclusiva pueden limitar las capturas. En juegos prueba el modo ventana sin bordes.
+Si prefieres mantener la asociación de Windows, la bandeja ofrece **Usar los atajos en aplicaciones de administrador** con autorización temporal. Las pantallas seguras, los contenidos protegidos y algunos juegos en pantalla completa exclusiva pueden limitar las capturas. En juegos prueba el modo ventana sin bordes.
 
-KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen** de forma predeterminada. Puedes elegir otro destino en **Opciones → Carpeta de capturas**. El sonido de captura funciona incluso con los sonidos de interfaz desactivados. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas**.
+KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen** de forma predeterminada. Puedes elegir otro destino en **Opciones → Carpeta de capturas**. El sonido de captura funciona incluso con los sonidos de interfaz desactivados. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas y grabación**.
+
+### Grabar la pantalla
+
+Con **Opciones → Captura y grabación de pantalla** activa, pulsa `Win + Mayús + R` para empezar a grabar la pantalla donde está el cursor y vuelve a pulsarlo para terminar. La captura empieza al momento: KGen guarda en la GPU los primeros fotogramas mientras arranca el codificador. También puedes abrir la barra desde **Opciones → Grabar pantalla**, la bandeja o el botón **Grabar vídeo** de la barra de capturas.
+
+- **Micrófono** y **sonido del PC** se silencian o activan en cualquier momento, también durante la grabación. KGen recuerda la elección. Con el micrófono silenciado, KGen cierra el dispositivo.
+- **Elegir zona** graba solo el rectángulo que selecciones y lo marca con un borde rojo.
+- **Configurar** abre los mismos ajustes que **Opciones → Configurar grabación**: calidad, resolución, 30, 60 o 120 fotogramas, H.264 o HEVC, cursor y carpeta.
+- Arrastra la barra por una zona vacía para moverla. Ni la barra ni el borde aparecen en el vídeo en Windows 10 2004 o posterior.
+
+Los vídeos se guardan como MP4 en **Vídeos\KGen** de forma predeterminada. Un clic en la notificación abre el archivo. La grabación usa el codificador de la tarjeta gráfica y recurre al de Windows si no hay uno compatible. El contenido protegido y las pantallas seguras de Windows no se pueden grabar. Si Windows se apaga o KGen se cierra durante una grabación, primero se completa el archivo. Un corte de luz sí puede dejarlo inservible.
 
 | Acción | Atajo |
 |---|---|
@@ -161,6 +174,7 @@ KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen** 
 | Presentación | `F5` |
 | Recargar imagen | `F9` |
 | Captura rectangular (si esta activada) | `Win + Mayús + S` (configurable) |
+| Empezar o terminar una grabación de pantalla (si esta activada) | `Win + Mayús + R` |
 | Pantalla completa | `F11` |
 | Salir de pantalla completa | `Esc` |
 | Enviar a la Papelera | `Supr` |

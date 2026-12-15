@@ -16,27 +16,40 @@ use windows::Win32::{
     UI::{Input::KeyboardAndMouse::GetAsyncKeyState, WindowsAndMessaging::*},
 };
 
-use super::{HOST_HOTKEY_ID, WM_CAPTURE_CANCEL};
+use super::{HOST_HOTKEY_ID, RECORD_HOTKEY_ID, WM_CAPTURE_CANCEL};
 
 static HOST: AtomicUsize = AtomicUsize::new(0);
 static RESERVED: AtomicBool = AtomicBool::new(false);
-static RESERVED_PRESSED: AtomicBool = AtomicBool::new(false);
+static RECORDING: AtomicBool = AtomicBool::new(false);
+/// Whether the capture and the recording key are held down.
+static PRESSED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ESCAPE_PRESSED: AtomicBool = AtomicBool::new(false);
+
+/// R, for the fixed Win+Shift+R combination.
+pub(super) const RECORD_KEY: u32 = 0x52;
 
 /// Windows removes a hook silently after repeated timeouts, for example while
 /// the PC is paging. Renewing it bounds how long the shortcut can stay dead.
 const RENEW_INTERVAL_MS: u32 = 30_000;
 
-pub(super) fn configure(host: HWND, reserved: bool) {
+pub(super) fn configure(host: HWND, reserved: bool, recording: bool) {
     HOST.store(host.0 as usize, Relaxed);
     RESERVED.store(reserved, Relaxed);
-    RESERVED_PRESSED.store(false, Relaxed);
+    RECORDING.store(recording, Relaxed);
+    for pressed in &PRESSED {
+        pressed.store(false, Relaxed);
+    }
 }
 
 /// Whether the reserved Win+Shift+S combination is the active shortcut.
 pub(super) fn reserved() -> bool {
     RESERVED.load(Relaxed)
+}
+
+/// Whether Win+Shift+R starts and stops recordings.
+pub(super) fn recording() -> bool {
+    RECORDING.load(Relaxed)
 }
 
 pub(super) fn set_session_active(active: bool) {
@@ -57,7 +70,8 @@ fn post(message: u32, wparam: usize) -> bool {
         .is_ok()
 }
 
-// Windows reserves Win+Shift+S, so intercept its S key before the shell sees it.
+// Windows reserves Win+Shift+S and Win+Shift+R, so intercept the letter before
+// the shell sees it.
 // The hook does no capture work: it only posts to the host's normal message loop.
 pub(super) unsafe extern "system" fn keyboard_proc(
     code: i32,
@@ -81,12 +95,17 @@ pub(super) unsafe extern "system" fn keyboard_proc(
                 return LRESULT(1);
             }
         }
-        if event.vkCode == 0x53 && reserved() {
-            if up && RESERVED_PRESSED.swap(false, Relaxed) {
+        let shortcut = match event.vkCode {
+            0x53 if reserved() => Some((&PRESSED[0], HOST_HOTKEY_ID)),
+            RECORD_KEY if recording() => Some((&PRESSED[1], RECORD_HOTKEY_ID)),
+            _ => None,
+        };
+        if let Some((held, hotkey)) = shortcut {
+            if up && held.swap(false, Relaxed) {
                 return LRESULT(1);
             }
             if down {
-                if RESERVED_PRESSED.load(Relaxed) {
+                if held.load(Relaxed) {
                     return LRESULT(1);
                 }
                 let pressed = |key| unsafe { GetAsyncKeyState(key) } < 0;
@@ -94,9 +113,9 @@ pub(super) unsafe extern "system" fn keyboard_proc(
                     && pressed(0x10)
                     && !pressed(0x11)
                     && !pressed(0x12)
-                    && post(WM_HOTKEY, HOST_HOTKEY_ID as usize)
+                    && post(WM_HOTKEY, hotkey as usize)
                 {
-                    RESERVED_PRESSED.store(true, Relaxed);
+                    held.store(true, Relaxed);
                     return LRESULT(1);
                 }
             }
@@ -168,7 +187,7 @@ impl Drop for KeyboardHook {
         {
             let _ = thread.join();
         }
-        configure(HWND::default(), false);
+        configure(HWND::default(), false, false);
     }
 }
 
