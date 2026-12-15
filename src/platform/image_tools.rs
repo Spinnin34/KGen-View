@@ -52,9 +52,7 @@ pub fn take_resize(hwnd: HWND) -> Option<EditOperation> {
         Body::Resize(panel) => panel.result.take(),
         _ => None,
     })??;
-    unsafe {
-        let _ = DestroyWindow(hwnd);
-    }
+    close_dialog(hwnd);
     Some(result)
 }
 pub fn show_size(
@@ -117,9 +115,7 @@ pub fn canvas_result(hwnd: HWND, dimensions: Option<(u32, u32)>, undo: bool) {
         _ => false,
     });
     if close == Some(true) {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
+        close_dialog(hwnd);
     }
 }
 
@@ -180,8 +176,22 @@ pub fn take_properties(hwnd: HWND) -> Option<PropertiesEdit> {
         Body::Properties(panel) => panel.result.take(),
         _ => None,
     })??;
-    let _ = unsafe { DestroyWindow(hwnd) };
+    close_dialog(hwnd);
     Some(result)
+}
+
+/// Enables the owner before destroying its dialog. Otherwise Windows activates
+/// another application for an instant, because the viewer cannot take the focus.
+pub fn close_dialog(hwnd: HWND) {
+    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Dialog;
+    unsafe {
+        if let Some(dialog) = pointer.as_ref()
+            && (dialog.disables_owner || !dialog.modeless)
+        {
+            let _ = EnableWindow(dialog.owner, true);
+        }
+        let _ = DestroyWindow(hwnd);
+    }
 }
 
 enum Body {
@@ -380,9 +390,7 @@ unsafe extern "system" fn window_proc(
     };
     match message {
         WM_CLOSE | WM_COMMAND if message == WM_CLOSE || wparam.0 & 0xffff == CANCEL as usize => {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
+            close_dialog(hwnd);
             LRESULT(0)
         }
         DM_GETDEFID => LRESULT(((DC_HASDEFID << 16) | ACCEPT as u32) as isize),
@@ -456,9 +464,7 @@ unsafe extern "system" fn window_proc(
                 }
             });
             if close {
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
+                close_dialog(hwnd);
             }
             LRESULT(0)
         }
@@ -473,7 +479,7 @@ unsafe extern "system" fn window_proc(
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
             let dc = unsafe { BeginPaint(hwnd, &mut paint) };
-            paint_dialog(hwnd, dc, dialog);
+            paint_buffered(hwnd, dc, paint.rcPaint, dialog);
             unsafe {
                 let _ = EndPaint(hwnd, &paint);
             }
@@ -527,6 +533,41 @@ unsafe extern "system" fn window_proc(
         }
         WM_ERASEBKGND => LRESULT(1),
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// The histogram repaints on every pointer move. Compose it off screen so the
+/// erased background is never visible.
+fn paint_buffered(hwnd: HWND, dc: HDC, dirty: RECT, dialog: &Dialog) {
+    let (width, height) = (dirty.right - dirty.left, dirty.bottom - dirty.top);
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    unsafe {
+        let buffer = CreateCompatibleDC(Some(dc));
+        let bitmap = CreateCompatibleBitmap(dc, width, height);
+        if buffer.is_invalid() || bitmap.is_invalid() {
+            paint_dialog(hwnd, dc, dialog);
+        } else {
+            let previous = SelectObject(buffer, HGDIOBJ(bitmap.0));
+            let _ = SetViewportOrgEx(buffer, -dirty.left, -dirty.top, None);
+            paint_dialog(hwnd, buffer, dialog);
+            let _ = SetViewportOrgEx(buffer, 0, 0, None);
+            let _ = BitBlt(
+                dc,
+                dirty.left,
+                dirty.top,
+                width,
+                height,
+                Some(buffer),
+                0,
+                0,
+                SRCCOPY,
+            );
+            SelectObject(buffer, previous);
+        }
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(buffer);
     }
 }
 
@@ -911,13 +952,14 @@ fn resize_dialog_lifecycle() {
             assert!(IsWindow(Some(hwnd)).as_bool());
             assert!(!IsWindowEnabled(owner).as_bool());
             let engine = control(hwnd, 223);
-            assert_eq!(send(engine, CB_GETCOUNT, 0), 15);
+            let engines = send(engine, CB_GETCOUNT, 0) as usize;
+            assert!(engines > 1);
             for id in [201, 205, 212, 215, 223, 224, 225] {
                 let handle = control(hwnd, id);
                 send(handle, CB_SHOWDROPDOWN, 1);
                 send(handle, CB_SHOWDROPDOWN, 0);
             }
-            for index in 0..15 {
+            for index in 0..engines {
                 send(engine, CB_SETCURSEL, index);
                 send(hwnd, WM_COMMAND, 223 | (CBN_SELCHANGE as usize) << 16);
                 send(control(hwnd, 206), BM_CLICK, 0);

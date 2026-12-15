@@ -1,7 +1,8 @@
 //! Only the reserved shortcut needs an optional higher-integrity listener.
 //! The existing non-elevated host owns the overlay, files and clipboard.
 use super::{
-    CAPTURE_HOOK_HOST, CAPTURE_HOOK_S_ENABLED, CaptureMutex, capture_keyboard_hook, find_host,
+    CaptureMutex, find_host,
+    hook::{self, KeyboardHook},
     host_message,
 };
 use std::{
@@ -32,7 +33,7 @@ thread_local! {
 }
 
 pub(super) fn menu_state() -> Option<bool> {
-    if !CAPTURE_HOOK_S_ENABLED.get() || unsafe { IsUserAnAdmin() }.as_bool() {
+    if !hook::reserved() || unsafe { IsUserAnAdmin() }.as_bool() {
         return None;
     }
     Some(HELPER.with_borrow(|slot| {
@@ -99,20 +100,9 @@ pub fn run_shortcut_helper() -> Result<(), String> {
         return Ok(());
     }
     let module = unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
-    CAPTURE_HOOK_HOST.set(host.0 as usize);
-    CAPTURE_HOOK_S_ENABLED.set(true);
-    let hook = unsafe {
-        SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(capture_keyboard_hook),
-            Some(module.into()),
-            0,
-        )
-    }
-    .map_err(|e| e.to_string())?;
-    let result = wait_for_host(&process);
-    unsafe { UnhookWindowsHookEx(hook) }.map_err(|e| e.to_string())?;
-    result
+    hook::configure(host, true);
+    let _keyboard = KeyboardHook::start(module.into())?;
+    wait_for_host(&process)
 }
 
 fn wait_for_host(process: &OwnedHandle) -> Result<(), String> {
@@ -127,7 +117,6 @@ fn wait_for_host(process: &OwnedHandle) -> Result<(), String> {
         if signal.0 != WAIT_OBJECT_0.0 + 1 {
             return Err(windows::core::Error::from_thread().to_string());
         }
-        // PeekMessage delivers the low-level shortcut callback, including sent messages.
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
             if message.message == WM_QUIT {
                 return Ok(());
@@ -142,7 +131,7 @@ mod tests {
     use super::*;
     #[test]
     fn custom_shortcuts_do_not_offer_elevation() {
-        CAPTURE_HOOK_S_ENABLED.set(false);
+        hook::configure(HWND::default(), false);
         assert!(menu_state().is_none());
     }
     #[test]

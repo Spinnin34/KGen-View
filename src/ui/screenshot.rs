@@ -82,8 +82,48 @@ enum Icon {
     Exit,
 }
 
-fn atlas(size: u32, target: &ID2D1DCRenderTarget) -> Result<ID2D1Bitmap> {
-    let bytes = variants(size)?;
+/// Objects reused between captures. Loading Direct2D and rasterizing the icons
+/// is the slowest part of opening the toolbar.
+#[derive(Default)]
+pub(crate) struct ToolbarResources {
+    factories: Option<(ID2D1Factory, IDWriteFactory)>,
+    icons: Option<(u32, Vec<u8>)>,
+}
+
+impl ToolbarResources {
+    pub(crate) fn prepare(&mut self, dpi: u32) -> Result<()> {
+        self.factories()?;
+        self.icons(super::icons::cell_size(dpi.max(96) as f32 / 96.0))?;
+        Ok(())
+    }
+
+    fn factories(&mut self) -> Result<&(ID2D1Factory, IDWriteFactory)> {
+        if self.factories.is_none() {
+            self.factories = Some(unsafe {
+                (
+                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                )
+            });
+        }
+        self.factories
+            .as_ref()
+            .ok_or_else(|| windows::Win32::Foundation::E_UNEXPECTED.into())
+    }
+
+    fn icons(&mut self, size: u32) -> Result<&[u8]> {
+        if self
+            .icons
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != size)
+        {
+            self.icons = Some((size, variants(size)?));
+        }
+        Ok(self.icons.as_ref().map_or(&[], |(_, bytes)| bytes))
+    }
+}
+
+fn atlas(size: u32, bytes: &[u8], target: &ID2D1DCRenderTarget) -> Result<ID2D1Bitmap> {
     let properties = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -227,11 +267,11 @@ impl CaptureToolbar {
         dpi: u32,
         spanish: bool,
         frozen: bool,
+        resources: &mut ToolbarResources,
     ) -> Result<Self> {
         let (scale, origin, size) = toolbar_geometry(work, dpi);
-        let factory: ID2D1Factory =
-            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
-        let fonts: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let cell = super::icons::cell_size(scale);
+        let (factory, fonts) = resources.factories()?.clone();
         let layer = Layer::new(owner, &factory, LayerKind::Capture)?;
         let mut animate = 1i32;
         let _ = unsafe {
@@ -244,7 +284,7 @@ impl CaptureToolbar {
         };
         let hint = Layer::new(owner, &factory, LayerKind::ColorHint)?;
         let mut toolbar = Self {
-            atlas: atlas(super::icons::cell_size(scale), layer.target())?,
+            atlas: atlas(cell, resources.icons(cell)?, layer.target())?,
             layer,
             origin,
             size,

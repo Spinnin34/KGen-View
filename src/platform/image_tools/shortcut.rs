@@ -181,6 +181,21 @@ impl Panel {
         let modifiers = flags(code >> 8, MODIFIERS.map(|(a, b)| (b, a)))
             | if checked(hwnd, WINDOWS) { 8 } else { 0 };
         let hotkey = CaptureHotkey { key, modifiers };
+        if steals_typing(hotkey) {
+            set_text(
+                control(hwnd, STATUS),
+                d.text(
+                    "Añade Ctrl, Alt o Windows para poder seguir escribiendo.",
+                    "Add Ctrl, Alt or Windows so you can keep typing.",
+                ),
+            );
+            if id == ACCEPT {
+                unsafe {
+                    let _ = SetFocus(Some(input));
+                }
+            }
+            return false;
+        }
         if id != ACCEPT {
             Self::preview(hwnd, d, hotkey);
             return false;
@@ -188,6 +203,22 @@ impl Panel {
         self.result = Some(hotkey);
         true
     }
+}
+
+/// A global shortcut takes its key away from every program. Letters, digits,
+/// the space bar and punctuation need a modifier other than Shift.
+fn steals_typing(hotkey: CaptureHotkey) -> bool {
+    hotkey.modifiers & !4 == 0
+        && matches!(hotkey.key, 0x08..=0x28 | 0x2d..=0x2e | 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xe2)
+}
+
+#[test]
+fn typing_keys_need_a_modifier() {
+    let hotkey = |key, modifiers| CaptureHotkey { key, modifiers };
+    assert!(steals_typing(hotkey(0x53, 0)) && steals_typing(hotkey(0x53, 4)));
+    assert!(!steals_typing(hotkey(0x53, 12)) && !steals_typing(hotkey(0x53, 2)));
+    // Print Screen and the function keys are fine on their own.
+    assert!(!steals_typing(hotkey(0x2c, 0)) && !steals_typing(hotkey(0x77, 0)));
 }
 
 pub fn choose_hotkey(
@@ -248,7 +279,7 @@ pub fn choose_hotkey(
             }
         }
         if IsWindow(Some(hwnd)).as_bool() {
-            let _ = DestroyWindow(hwnd);
+            close_dialog(hwnd);
         }
         let _ = EnableWindow(owner, true);
         let _ = SetForegroundWindow(owner);

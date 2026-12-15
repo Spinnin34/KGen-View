@@ -55,7 +55,7 @@ foreach ($commit in $commits) {
     $structured = $false
     foreach ($line in $message | Select-Object -Skip 1) {
         $text = Remove-Emoji $line
-        if (!$text) { continue }
+        if (!$text -or $text -match '^Co-Authored-By:') { continue }
         if ($text -match '^#{1,4}\s+(.+)$') {
             $section = $Matches[1].Trim('*').Trim()
             $item = $null

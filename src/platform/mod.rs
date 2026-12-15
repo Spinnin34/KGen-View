@@ -8,6 +8,7 @@ pub mod image_tools;
 pub mod menu;
 pub mod playback;
 pub mod remote;
+pub mod save_path;
 pub mod screenshot;
 pub mod text;
 pub mod text_prompt;

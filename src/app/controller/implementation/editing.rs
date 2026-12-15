@@ -126,9 +126,7 @@ impl AppState {
                 return;
             }
             if action == image_tools::INSTALL_ALL {
-                unsafe {
-                    let _ = DestroyWindow(window);
-                }
+                image_tools::close_dialog(window);
                 self.file_busy = self.file_service.submit(FileTask::InstallModels);
                 if self.file_busy {
                     self.begin_resize();

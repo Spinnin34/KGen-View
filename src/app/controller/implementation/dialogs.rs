@@ -51,7 +51,11 @@ impl AppState {
             lpstrFilter: PCWSTR(filter.as_ptr()),
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
-            Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY,
+            Flags: OFN_EXPLORER
+                | OFN_FILEMUSTEXIST
+                | OFN_PATHMUSTEXIST
+                | OFN_HIDEREADONLY
+                | OFN_NOCHANGEDIR,
             ..Default::default()
         };
         if unsafe { GetOpenFileNameW(&mut dialog) }.as_bool() {
@@ -143,7 +147,7 @@ impl AppState {
             lpstrFilter: PCWSTR(filter.as_ptr()),
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
-            Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT,
+            Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
             nFilterIndex: default_format as u32 + 1,
             lpstrDefExt: PCWSTR(default_extension.as_ptr()),
             ..Default::default()
@@ -171,7 +175,15 @@ impl AppState {
             .and_then(|value| value.to_str())
             .unwrap_or("");
         if !format.accepts_extension(path_extension) {
-            path.set_extension(format.extension());
+            let Some(complete) = crate::platform::save_path::complete(
+                self.hwnd,
+                path,
+                format.extension(),
+                self.lang(),
+            ) else {
+                return false;
+            };
+            path = complete;
         }
         let document = self.document.as_ref().unwrap().export_snapshot();
         self.file_busy = self.file_service.submit(FileTask::Save {

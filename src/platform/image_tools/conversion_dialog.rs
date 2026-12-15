@@ -192,7 +192,8 @@ pub(super) fn begin_conversion(hwnd: HWND, state: &DialogState) {
         nFilterIndex: 1,
         Flags: windows::Win32::UI::Controls::Dialogs::OFN_EXPLORER
             | windows::Win32::UI::Controls::Dialogs::OFN_PATHMUSTEXIST
-            | windows::Win32::UI::Controls::Dialogs::OFN_OVERWRITEPROMPT,
+            | windows::Win32::UI::Controls::Dialogs::OFN_OVERWRITEPROMPT
+            | windows::Win32::UI::Controls::Dialogs::OFN_NOCHANGEDIR,
         lpstrDefExt: PCWSTR(extension.as_ptr()),
         ..Default::default()
     };
@@ -210,7 +211,12 @@ pub(super) fn begin_conversion(hwnd: HWND, state: &DialogState) {
         .and_then(|value| value.to_str())
         .unwrap_or("");
     if !format.accepts_extension(path_extension) {
-        path.set_extension(format.extension());
+        let Some(complete) =
+            crate::platform::save_path::complete(hwnd, path, format.extension(), state.language)
+        else {
+            return;
+        };
+        path = complete;
     }
 
     if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != identity {

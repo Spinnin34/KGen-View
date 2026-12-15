@@ -1935,7 +1935,7 @@ impl AppState {
             lpstrFilter: PCWSTR(filter.as_ptr()),
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: buffer.len() as u32,
-            Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT,
+            Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
             lpstrDefExt: PCWSTR(extension.as_ptr()),
             ..Default::default()
         };
@@ -1947,7 +1947,12 @@ impl AppState {
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
         {
-            path.set_extension("pdf");
+            let Some(complete) =
+                crate::platform::save_path::complete(self.hwnd, path, "pdf", self.lang())
+            else {
+                return false;
+            };
+            path = complete;
         }
         if let Some(view) = self.pdf.as_ref() {
             if view.saving {

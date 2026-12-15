@@ -43,8 +43,8 @@ use windows::{
         UI::{
             Controls::Dialogs::{
                 GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
-                OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-                PD_PAGENUMS, PD_RETURNDC, PRINTDLGW, PrintDlgW,
+                OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+                OPENFILENAMEW, PD_PAGENUMS, PD_RETURNDC, PRINTDLGW, PrintDlgW,
             },
             Input::KeyboardAndMouse::{
                 GetKeyState, ReleaseCapture, SetCapture, VK_ADD, VK_CONTROL, VK_DELETE, VK_END,

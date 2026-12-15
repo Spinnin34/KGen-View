@@ -1,12 +1,7 @@
-use std::env;
+use std::{env, fs, path::PathBuf};
 
-#[cfg(windows)]
-use std::{fs, path::PathBuf};
-
-#[cfg(windows)]
 #[path = "build/filetypes.rs"]
 mod filetypes;
-#[cfg(windows)]
 #[path = "src/formats.rs"]
 mod formats;
 
@@ -32,15 +27,9 @@ fn main() {
         println!("cargo:rustc-env=KGEN_RELEASE_TAG={tag}");
     }
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
-    } else {
-        #[cfg(windows)]
-        build_windows_resources();
-    }
+    build_windows_resources();
 }
 
-#[cfg(windows)]
 fn build_windows_resources() {
     println!("cargo:rerun-if-changed=resources/app.manifest");
     println!("cargo:rerun-if-changed=resources/kgen-view-logo.png");
@@ -129,7 +118,6 @@ END
         .unwrap();
 }
 
-#[cfg(windows)]
 fn picker_cursor() -> Vec<u8> {
     let source = image::open("resources/capture-icons/color-picker.png")
         .expect("decode picker")
@@ -151,7 +139,6 @@ fn picker_cursor() -> Vec<u8> {
     resource
 }
 
-#[cfg(windows)]
 fn build_icon(logo: &std::path::Path) -> Vec<u8> {
     let source = image::open(logo)
         .expect("decode KGen View logo")
@@ -159,7 +146,6 @@ fn build_icon(logo: &std::path::Path) -> Vec<u8> {
     encode_scaled_icon(&source)
 }
 
-#[cfg(windows)]
 fn encode_scaled_icon(source: &image::RgbaImage) -> Vec<u8> {
     use image::imageops::FilterType;
 
@@ -172,12 +158,10 @@ fn encode_scaled_icon(source: &image::RgbaImage) -> Vec<u8> {
     encode_ico(images)
 }
 
-#[cfg(windows)]
 fn icon_sizes() -> impl Iterator<Item = u32> {
     [16u32, 24, 32, 48, 64, 128, 256].into_iter()
 }
 
-#[cfg(windows)]
 fn encode_ico(images: Vec<(u32, image::RgbaImage)>) -> Vec<u8> {
     let images: Vec<_> = images
         .into_iter()

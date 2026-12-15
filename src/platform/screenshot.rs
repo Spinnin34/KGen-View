@@ -1,12 +1,12 @@
 //! Optional, event-driven rectangular screen capture.
 
 use std::{
-    cell::Cell,
     fs,
     io::Write,
     mem::size_of,
     os::windows::ffi::OsStringExt,
     path::PathBuf,
+    sync::Mutex,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -24,14 +24,21 @@ use windows::{
             LibraryLoader::GetModuleHandleW,
             Recovery::{RESTART_NO_REBOOT, RegisterApplicationRestart},
             SystemInformation::GetSystemTime,
-            Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+            Threading::{
+                ABOVE_NORMAL_PRIORITY_CLASS, CreateMutexW, GetCurrentProcess,
+                PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, ReleaseMutex,
+                SetPriorityClass, SetProcessInformation, SetProcessWorkingSetSize,
+                WaitForSingleObject,
+            },
             Time::SystemTimeToTzSpecificLocalTime,
             WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
         },
         UI::{
+            HiDpi::GetDpiForSystem,
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-                MOD_WIN, RegisterHotKey, UnregisterHotKey,
+                HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+                RegisterHotKey, UnregisterHotKey,
             },
             Shell::{FOLDERID_Pictures, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath},
             WindowsAndMessaging::*,
@@ -44,9 +51,10 @@ use crate::{
     i18n::Language,
     platform::{clipboard::PreparedImage, tray},
     settings::{CaptureHotkey, CaptureSettings, Settings},
-    ui::video::WM_CAPTURE_TOOLBAR_INPUT,
+    ui::{screenshot::ToolbarResources, video::WM_CAPTURE_TOOLBAR_INPUT},
 };
 
+mod hook;
 mod shortcut;
 pub use shortcut::run_shortcut_helper;
 mod overlay;
@@ -72,87 +80,13 @@ const WM_CAPTURE_QUERY: u32 = WM_APP + 70;
 const WM_CAPTURE_SAVED: u32 = WM_APP + 71;
 const WM_CAPTURE_CANCEL: u32 = WM_APP + 74;
 const WM_OPEN_VIEWER: u32 = WM_APP + 73;
+// A slow PC that is still signing in can need several seconds to load the host.
+const HOST_START_TIMEOUT: Duration = Duration::from_secs(6);
+// Bounds the pixels held by captures that are still being written to disk.
+const MAX_PENDING_SAVES: usize = 3;
 const HOST_RUN_ARGUMENT: &str = "--capture-background";
 const APP_USER_MODEL_ID: &str = "KGen.View";
 const DESKTOP_SHADE_ALPHA: u8 = 120;
-
-thread_local! {
-    static CAPTURE_HOOK_HOST: Cell<usize> = const { Cell::new(0) };
-    static CAPTURE_HOOK_PRESSED: Cell<bool> = const { Cell::new(false) };
-    static CAPTURE_HOOK_S_ENABLED: Cell<bool> = const { Cell::new(false) };
-    static CAPTURE_SESSION_ACTIVE: Cell<bool> = const { Cell::new(false) };
-    static CAPTURE_ESCAPE_PRESSED: Cell<bool> = const { Cell::new(false) };
-}
-
-// Windows reserves Win+Shift+S, so intercept its S key before the shell sees it.
-// The hook does no capture work: it only posts to the host's normal message loop.
-unsafe extern "system" fn capture_keyboard_hook(
-    code: i32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if code == HC_ACTION as i32 && lparam.0 != 0 {
-        let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        if event.vkCode == 0x1b {
-            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            let up = matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP);
-            if up && CAPTURE_ESCAPE_PRESSED.replace(false) {
-                return LRESULT(1);
-            }
-            if down && CAPTURE_SESSION_ACTIVE.get() {
-                if !CAPTURE_ESCAPE_PRESSED.replace(true) {
-                    let host = CAPTURE_HOOK_HOST.get();
-                    if host != 0 {
-                        let _ = unsafe {
-                            PostMessageW(
-                                Some(HWND(host as *mut _)),
-                                WM_CAPTURE_CANCEL,
-                                WPARAM(0),
-                                LPARAM(0),
-                            )
-                        };
-                    }
-                }
-                return LRESULT(1);
-            }
-        }
-        if event.vkCode == 0x53 && CAPTURE_HOOK_S_ENABLED.get() {
-            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            let up = matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP);
-            if up && CAPTURE_HOOK_PRESSED.replace(false) {
-                return LRESULT(1);
-            }
-            if down {
-                if CAPTURE_HOOK_PRESSED.get() {
-                    return LRESULT(1);
-                }
-                let pressed = |key| unsafe { GetAsyncKeyState(key) } < 0;
-                if (pressed(0x5b) || pressed(0x5c))
-                    && pressed(0x10)
-                    && !pressed(0x11)
-                    && !pressed(0x12)
-                {
-                    let host = CAPTURE_HOOK_HOST.get();
-                    if host != 0
-                        && unsafe {
-                            PostMessageW(
-                                Some(HWND(host as *mut _)),
-                                WM_HOTKEY,
-                                WPARAM(HOST_HOTKEY_ID as usize),
-                                LPARAM(0),
-                            )
-                        }
-                        .is_ok()
-                    {
-                        CAPTURE_HOOK_PRESSED.set(true);
-                        return LRESULT(1);
-                    }
-                }
-            }
-        }
-    }
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
-}
 
 struct CaptureMutex(HANDLE);
 
@@ -203,7 +137,7 @@ pub fn start_background() -> Result<(), String> {
     } else {
         None
     };
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + HOST_START_TIMEOUT;
     while Instant::now() < deadline {
         if let Some(hwnd) = find_host() {
             if host_message(hwnd, WM_CAPTURE_QUERY) == Some(1) {
@@ -285,13 +219,15 @@ fn host_message(hwnd: HWND, message: u32) -> Option<usize> {
 }
 
 pub fn run_background() -> Result<(), String> {
-    let Some(singleton) = CaptureMutex::acquire(HOST_MUTEX, 0)? else {
+    let Some(singleton) = CaptureMutex::acquire(HOST_MUTEX, 1_000)? else {
         return Ok(());
     };
     let capture = CaptureSettings::load();
     if !capture.enabled || find_host().is_some() {
         return Ok(());
     }
+    keep_responsive();
+    restart_after_panic();
     let module = unsafe { GetModuleHandleW(None) }.map_err(|error| error.to_string())?;
     let instance = HINSTANCE(module.0);
     register_window_class(
@@ -321,20 +257,11 @@ pub fn run_background() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     let shortcut = capture.hotkey;
     let reserved_shortcut = shortcut.key == 0x53 && shortcut.modifiers == 0x0c;
-    CAPTURE_HOOK_HOST.set(hwnd.0 as usize);
-    CAPTURE_HOOK_S_ENABLED.set(reserved_shortcut);
-    let hook = match unsafe {
-        SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(capture_keyboard_hook),
-            Some(instance),
-            0,
-        )
-    } {
-        Ok(hook) => Some(hook),
+    hook::configure(hwnd, reserved_shortcut);
+    let keyboard = match hook::KeyboardHook::start(instance) {
+        Ok(keyboard) => keyboard,
         Err(error) => {
-            CAPTURE_HOOK_HOST.set(0);
-            CAPTURE_HOOK_S_ENABLED.set(false);
+            hook::configure(HWND::default(), false);
             let _ = unsafe { DestroyWindow(hwnd) };
             return Err(format!(
                 "No se pudo registrar el control global de captura: {error}"
@@ -346,11 +273,7 @@ pub fn run_background() -> Result<(), String> {
         if let Err(error) =
             unsafe { RegisterHotKey(Some(hwnd), HOST_HOTKEY_ID, modifiers, shortcut.key) }
         {
-            if let Some(hook) = hook {
-                let _ = unsafe { UnhookWindowsHookEx(hook) };
-            }
-            CAPTURE_HOOK_HOST.set(0);
-            CAPTURE_HOOK_S_ENABLED.set(false);
+            drop(keyboard);
             let _ = unsafe { DestroyWindow(hwnd) };
             return Err(format!("No se pudo registrar el atajo global: {error}"));
         }
@@ -362,11 +285,17 @@ pub fn run_background() -> Result<(), String> {
     let backup = register_backup(hwnd, reserved_shortcut);
     add_tray_icon(hwnd);
 
+    // Load what the first capture needs while the PC is idle, not on the shortcut.
+    let mut resources = ToolbarResources::default();
+    if let Err(error) = resources.prepare(unsafe { GetDpiForSystem() }) {
+        eprintln!("KGen View could not prepare the capture toolbar: {error}");
+    }
+
     const EXIT_TIMER: usize = 0x4b49;
     let mut exiting: Option<crate::ui::screenshot::CaptureToolbar> = None;
     let mut session: Option<CaptureSession> = None;
     let mut viewer_starting = None;
-    let mut job: Option<JoinHandle<Result<(), String>>> = None;
+    let mut jobs: Vec<(usize, SaveJob)> = Vec::new();
     let mut job_id = 0usize;
     let mut message = MSG::default();
     let result = loop {
@@ -401,20 +330,18 @@ pub fn run_background() -> Result<(), String> {
                         || (backup && message.wParam.0 == BACKUP_HOTKEY_ID as usize)) =>
             {
                 exiting = None;
-                if job.as_ref().is_some_and(JoinHandle::is_finished) {
-                    report_job(job.take());
-                }
                 if session.is_some() {
                     if message.lParam.0 != SCREENCLIP_REQUEST {
                         drop(session.take());
                     }
-                } else if job.is_none() {
+                } else {
                     let spanish = Settings::saved_language() == Language::Spanish;
                     match CaptureSession::new(
                         hwnd,
                         instance,
                         spanish,
                         CaptureSettings::freeze_captures(),
+                        &mut resources,
                     ) {
                         Ok(overlay) => session = Some(overlay),
                         Err(error) => show_error(&error),
@@ -438,10 +365,8 @@ pub fn run_background() -> Result<(), String> {
                 drop(session.take());
             }
             WM_CAPTURE_SAVED if message.hwnd == hwnd => {
-                // A notification may still be queued after the hotkey has reaped
-                // the previous job. Never join a new job on that stale message.
-                if job_id == message.wParam.0 {
-                    report_job(job.take());
+                if let Some(index) = jobs.iter().position(|(id, _)| *id == message.wParam.0) {
+                    report_job(jobs.swap_remove(index).1);
                 }
             }
             _ => unsafe {
@@ -471,38 +396,78 @@ pub fn run_background() -> Result<(), String> {
                 bar.start_exit();
                 exiting = Some(bar);
             }
+            while jobs.len() >= MAX_PENDING_SAVES {
+                report_job(jobs.remove(0).1);
+            }
             let result = captured.and_then(|pixels| {
                 let spanish = Settings::saved_language() == Language::Spanish;
                 start_save(hwnd, job_id, pixels, now, spanish)
             });
             match result {
-                Ok(worker) => job = Some(worker),
+                Ok(worker) => jobs.push((job_id, worker)),
                 Err(error) => show_error(&error),
             }
         }
-        if let Some(overlay) = &mut session
-            && let Err(error) = overlay.sync_toolbar()
-        {
-            drop(session.take());
-            show_error(&error);
+        if let Some(overlay) = &mut session {
+            overlay.sync_toolbar();
         }
     };
     drop(session);
-    if let Some(hook) = hook {
-        let _ = unsafe { UnhookWindowsHookEx(hook) };
-        CAPTURE_HOOK_HOST.set(0);
-        CAPTURE_HOOK_PRESSED.set(false);
-        CAPTURE_HOOK_S_ENABLED.set(false);
-    }
+    drop(keyboard);
     if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
     drop(singleton);
     // A normal stop lets the last PNG finish even if the viewer is already gone.
-    if let Some(job) = job {
+    for (_, job) in jobs {
         let _ = job.join();
     }
     result
+}
+
+/// The host sleeps for hours and must still react at once. Windows otherwise
+/// slows background processes down and pages them out on small PCs.
+fn keep_responsive() {
+    let throttling = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    unsafe {
+        let process = GetCurrentProcess();
+        let results = [
+            SetProcessInformation(
+                process,
+                ProcessPowerThrottling,
+                (&raw const throttling).cast(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            ),
+            SetPriorityClass(process, ABOVE_NORMAL_PRIORITY_CLASS),
+            // A soft minimum: Windows can still reclaim it when memory runs out.
+            SetProcessWorkingSetSize(process, 24 << 20, 256 << 20),
+        ];
+        for error in results.into_iter().filter_map(Result::err) {
+            eprintln!("KGen View could not tune the capture process: {error}");
+        }
+    }
+}
+
+/// Release builds abort on panic. Relaunch the listener so a single failure does
+/// not leave the shortcut dead until the next sign-in.
+fn restart_after_panic() {
+    let started = Instant::now();
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        // Only a process that had been working is relaunched, never a crash loop.
+        if started.elapsed() > Duration::from_secs(60)
+            && let Ok(executable) = std::env::current_exe()
+        {
+            let _ = std::process::Command::new(executable)
+                .args([HOST_RUN_ARGUMENT, "--quiet"])
+                .spawn();
+        }
+    }));
 }
 
 fn add_tray_icon(hwnd: HWND) {
@@ -511,19 +476,21 @@ fn add_tray_icon(hwnd: HWND) {
     }
 }
 
+type SaveJob = JoinHandle<Result<(), String>>;
+
 fn start_save(
     host: HWND,
     job_id: usize,
     pixels: CapturePixels,
     captured_at: SYSTEMTIME,
     spanish: bool,
-) -> Result<JoinHandle<Result<(), String>>, String> {
+) -> Result<SaveJob, String> {
     let host = host.0 as usize;
     thread::Builder::new()
         .name("capture-save".into())
         .spawn(move || {
             let owner = HWND(host as *mut _);
-            let result = save_capture(owner, pixels, captured_at, spanish);
+            let result = save_capture(owner, job_id, pixels, captured_at, spanish);
             let _ =
                 unsafe { PostMessageW(Some(owner), WM_CAPTURE_SAVED, WPARAM(job_id), LPARAM(0)) };
             result
@@ -531,13 +498,11 @@ fn start_save(
         .map_err(|error| format!("No se pudo iniciar el guardado de la captura: {error}"))
 }
 
-fn report_job(job: Option<JoinHandle<Result<(), String>>>) {
-    if let Some(job) = job {
-        match job.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => show_error(&error),
-            Err(_) => show_error("El guardado de la captura se interrumpió."),
-        }
+fn report_job(job: SaveJob) {
+    match job.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => show_error(&error),
+        Err(_) => show_error("El guardado de la captura se interrumpió."),
     }
 }
 
@@ -580,7 +545,7 @@ unsafe extern "system" fn host_window_proc(
         return LRESULT(0);
     }
     match message {
-        shortcut::QUERY_RESERVED => LRESULT(isize::from(CAPTURE_HOOK_S_ENABLED.get())),
+        shortcut::QUERY_RESERVED => LRESULT(isize::from(hook::reserved())),
         WM_CAPTURE_QUERY => LRESULT(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) }),
         tray::WM_TRAY_ICON => {
             match lparam.0 as u32 {
@@ -648,12 +613,40 @@ fn find_host() -> Option<HWND> {
     unsafe { FindWindowW(HOST_CLASS, HOST_TITLE) }.ok()
 }
 
+/// Captures taken in quick succession save in parallel. An older one that ends
+/// late must not replace the newer image in the clipboard.
+fn copy_capture(owner: HWND, job_id: usize, pixels: &CapturePixels) -> Result<(), String> {
+    static LATEST: Mutex<usize> = Mutex::new(0);
+    let mut clipboard = PreparedImage::new(pixels.width, pixels.height, &pixels.bgra)?;
+    for attempt in 0.. {
+        let mut latest = LATEST.lock().unwrap_or_else(|error| error.into_inner());
+        if *latest > job_id {
+            return Ok(());
+        }
+        match clipboard.try_publish(owner) {
+            Ok(()) => {
+                *latest = job_id;
+                break;
+            }
+            Err(error) if attempt == 8 => return Err(error),
+            Err(_) => {
+                drop(latest);
+                thread::sleep(Duration::from_millis(35));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn save_capture(
     owner: HWND,
+    job_id: usize,
     mut pixels: CapturePixels,
     captured_at: SYSTEMTIME,
     spanish: bool,
 ) -> Result<(), String> {
+    // Paste works right away, even when the disk is slow.
+    let copied = copy_capture(owner, job_id, &pixels);
     let saved = (|| {
         let destination = crate::settings::read_string(CAPTURE_FOLDER)
             .map(PathBuf::from)
@@ -671,16 +664,7 @@ fn save_capture(
             captured_at,
         )
     })();
-    let copied = (|| {
-        let mut clipboard = PreparedImage::new(pixels.width, pixels.height, &pixels.bgra)?;
-        for _ in 0..4 {
-            match clipboard.try_publish(owner) {
-                Ok(()) => return Ok(()),
-                Err(_) => thread::sleep(Duration::from_millis(35)),
-            }
-        }
-        clipboard.try_publish(owner)
-    })();
+    drop(pixels);
     // Independent of UI feedback and of the notification service.
     if saved.is_ok() || copied.is_ok() {
         super::sounds::play(super::sounds::Sound::Capture);
@@ -906,16 +890,21 @@ fn unique_capture_path(directory: &std::path::Path, utc: SYSTEMTIME) -> PathBuf 
     directory.join(format!("{base}-overflow.png"))
 }
 
+/// Reports from another thread: an open dialog must not stop the shortcut.
 fn show_error(message: &str) {
-    let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        let _ = MessageBoxW(
-            None,
-            PCWSTR(message.as_ptr()),
-            w!("KGen View - Captura"),
-            windows::Win32::UI::WindowsAndMessaging::MB_OK
-                | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
-        );
+    let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+    let dialog = thread::Builder::new()
+        .name("capture-error".into())
+        .spawn(move || unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(text.as_ptr()),
+                w!("KGen View - Captura"),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        });
+    if let Err(error) = dialog {
+        eprintln!("{message}: {error}");
     }
 }
 

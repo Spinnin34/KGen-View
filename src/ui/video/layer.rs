@@ -23,7 +23,8 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{
-                GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+                GetCapture, IsWindowEnabled, ReleaseCapture, SetCapture, TME_LEAVE,
+                TRACKMOUSEEVENT, TrackMouseEvent,
             },
             Shell::{DragAcceptFiles, DragFinish, HDROP},
             WindowsAndMessaging::*,
@@ -76,6 +77,7 @@ pub struct Layer {
     hwnd: HWND,
     target: ID2D1DCRenderTarget,
     bitmap: Option<LayerBitmap>,
+    topmost: bool,
     pub visible: bool,
 }
 
@@ -160,6 +162,7 @@ impl Layer {
                 hwnd,
                 target,
                 bitmap: None,
+                topmost: extra_style.contains(WS_EX_TOPMOST),
                 visible: false,
             })
         }
@@ -242,11 +245,45 @@ impl Layer {
                 ULW_ALPHA,
             )?;
             if !self.visible {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                if self.topmost {
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                } else {
+                    self.show_above_owner();
+                }
                 self.visible = true;
             }
         }
         Ok(())
+    }
+
+    /// Shows the layer right above its owner. `ShowWindow` would raise it over
+    /// unrelated windows that partly cover an inactive viewer.
+    fn show_above_owner(&self) {
+        unsafe {
+            let is_topmost =
+                |window: HWND| GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            let after = GetWindow(self.hwnd, GW_OWNER)
+                .ok()
+                .and_then(|owner| {
+                    GetWindow(owner, GW_HWNDPREV)
+                        .ok()
+                        .filter(|&above| is_topmost(above) == is_topmost(owner))
+                })
+                .unwrap_or(HWND_TOP);
+            let flags = SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOACTIVATE
+                | SWP_NOOWNERZORDER
+                | SWP_SHOWWINDOW
+                | if after == self.hwnd {
+                    SWP_NOZORDER
+                } else {
+                    SET_WINDOW_POS_FLAGS(0)
+                };
+            if SetWindowPos(self.hwnd, Some(after), 0, 0, 0, 0, flags).is_err() {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
     }
 
     pub fn hide(&mut self) {
@@ -381,6 +418,15 @@ unsafe extern "system" fn window_proc(
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
                 if msg == WM_LBUTTONDOWN {
+                    // The layer itself never activates. Bring its viewer forward so
+                    // the keyboard follows a click on controls shown without focus.
+                    if route != WM_CAPTURE_TOOLBAR_INPUT
+                        && let Ok(owner) = GetWindow(hwnd, GW_OWNER)
+                        && GetForegroundWindow() != owner
+                        && IsWindowEnabled(owner).as_bool()
+                    {
+                        let _ = SetForegroundWindow(owner);
+                    }
                     SetCapture(hwnd);
                 }
                 if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {

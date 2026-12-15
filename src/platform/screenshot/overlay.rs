@@ -30,7 +30,7 @@ use super::{
     pixels::{CapturePixels, DesktopFrame, color_hex, dimensions, intersect, sample_color},
     register_window_class,
 };
-use crate::ui::screenshot::{Action, CaptureToolbar};
+use crate::ui::screenshot::{Action, CaptureToolbar, ToolbarResources};
 
 const CLASS: PCWSTR = w!("KGenView.CaptureOverlay");
 const NON_FULLSCREEN: PCWSTR = w!("NonRudeHWND");
@@ -158,6 +158,7 @@ impl CaptureSession {
         instance: HINSTANCE,
         spanish: bool,
         freeze: bool,
+        resources: &mut ToolbarResources,
     ) -> Result<Self, String> {
         let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
         let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
@@ -197,13 +198,16 @@ impl CaptureSession {
             )
         }
         .map_err(|e| e.to_string())?;
+        // Without memory for a still copy, a live selection is better than none.
+        let frame = freeze
+            .then(|| DesktopFrame::grab(desktop, true).ok())
+            .flatten();
+        let freeze = frame.is_some();
         let mut state = Box::new(OverlayState {
             picker_cursor: PickerCursor(HCURSOR(picker.0)),
             desktop,
             monitor: intersect(desktop, info.rcMonitor),
-            frame: freeze
-                .then(|| DesktopFrame::grab(desktop, true))
-                .transpose()?,
+            frame,
             release: Cell::new(None),
             drag: Cell::new(None),
             displayed: Cell::new(None),
@@ -266,17 +270,19 @@ impl CaptureSession {
                 let _ = SetFocus(Some(hwnd));
             }
         }
-        session.toolbar = Some(
-            CaptureToolbar::new(hwnd, info.rcWork, dpi, spanish, freeze)
-                .map_err(|error| format!("No se pudo abrir la barra de captura: {error}"))?,
-        );
+        super::hook::set_session_active(true);
+        // Selecting still works if the toolbar cannot be drawn.
+        match CaptureToolbar::new(hwnd, info.rcWork, dpi, spanish, freeze, resources) {
+            Ok(toolbar) => session.toolbar = Some(toolbar),
+            Err(error) => eprintln!("KGen View could not open the capture toolbar: {error}"),
+        }
         if let Some(toolbar) = &mut session.toolbar
             && toolbar.entering()
             && unsafe { SetTimer(Some(hwnd), ENTRANCE_TIMER, 15, None) } == 0
+            && toolbar.finish_entrance().is_err()
         {
-            toolbar.finish_entrance().map_err(|e| e.to_string())?;
+            session.toolbar = None;
         }
-        super::CAPTURE_SESSION_ACTIVE.set(true);
         Ok(session)
     }
 
@@ -288,7 +294,15 @@ impl CaptureSession {
         self.state.completed.get()
     }
 
-    pub(super) fn sync_toolbar(&mut self) -> Result<(), String> {
+    /// A drawing failure only removes the toolbar, never the selection in progress.
+    pub(super) fn sync_toolbar(&mut self) {
+        if let Err(error) = self.update_toolbar() {
+            eprintln!("KGen View could not update the capture toolbar: {error}");
+            self.toolbar = None;
+        }
+    }
+
+    fn update_toolbar(&mut self) -> Result<(), String> {
         if let Some(toolbar) = &mut self.toolbar {
             if let Some(point) = self.state.preview_point.take()
                 && self.state.eyedropper.get()
@@ -488,8 +502,7 @@ impl CaptureSession {
     }
 
     fn close(&mut self) {
-        super::CAPTURE_SESSION_ACTIVE.set(false);
-        super::CAPTURE_ESCAPE_PRESSED.set(false);
+        super::hook::set_session_active(false);
         self.toolbar = None;
         let hwnd = std::mem::take(&mut self.hwnd);
         if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
@@ -866,7 +879,13 @@ mod tests {
                 .0,
         );
         CaptureSession::register(instance)?;
-        let mut session = CaptureSession::new(HWND::default(), instance, true, false)?;
+        let mut session = CaptureSession::new(
+            HWND::default(),
+            instance,
+            true,
+            false,
+            &mut ToolbarResources::default(),
+        )?;
         let hwnd = session.window();
         let send = |msg, x: isize, y: isize| unsafe {
             SendMessageW(hwnd, msg, Some(WPARAM(0)), Some(LPARAM((y << 16) | x)))
@@ -891,7 +910,7 @@ mod tests {
         session.set_picker(true)?;
         for x in [30, 40] {
             send(WM_MOUSEMOVE, x, 50);
-            session.sync_toolbar()?;
+            session.update_toolbar()?;
             send(WM_LBUTTONDOWN, x, 50);
             send(WM_LBUTTONUP, x, 50);
             assert!(session.take_sample_request().is_some());
@@ -907,7 +926,7 @@ mod tests {
         }
         session.set_picker(false)?;
         send(WM_LBUTTONDOWN, 10, 10);
-        session.sync_toolbar()?;
+        session.update_toolbar()?;
         let start = Instant::now();
         for n in 1..=100 {
             send(WM_MOUSEMOVE, 10 + n * 12, 10 + n * 7);

@@ -14,6 +14,7 @@ use crate::{
 };
 use windows::Win32::UI::{
     HiDpi::GetDpiForWindow,
+    Input::KeyboardAndMouse::GetCapture,
     WindowsAndMessaging::{
         GA_ROOTOWNER, GetAncestor, GetCursorPos, IsWindowVisible, KillTimer, SW_HIDE, SetCursor,
         WM_CAPTURECHANGED, WM_SETCURSOR, WS_CHILD, WS_DISABLED, WS_EX_NOPARENTNOTIFY,
@@ -26,12 +27,24 @@ mod menu;
 use clock::Playhead;
 
 const VIDEO_SURFACE_CLASS: PCWSTR = windows::core::w!("KGenView.VideoSurface");
-pub(super) const TIMER_VIDEO_PANEL: usize = 9;
+pub(super) const TIMER_VIDEO_PANEL: usize = 12;
 const ACTIVE_INTERVAL_MS: u32 = 15;
 const PROGRESS_INTERVAL_MS: u32 = 33;
 const IDLE_INTERVAL_MS: u32 = 70;
 const BUFFER_NOTICE_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 const HIDE_AFTER: std::time::Duration = std::time::Duration::from_millis(2400);
+
+/// The floating controls answer to the pointer like any other window under the
+/// cursor, so they must not wait for a click to give the viewer the focus.
+fn controls_interactive(hwnd: HWND) -> bool {
+    let owned =
+        |window: HWND| !window.is_invalid() && unsafe { GetAncestor(window, GA_ROOTOWNER) } == hwnd;
+    if owned(unsafe { GetForegroundWindow() }) || owned(unsafe { GetCapture() }) {
+        return true;
+    }
+    let mut screen = POINT::default();
+    unsafe { GetCursorPos(&mut screen) }.is_ok() && owned(unsafe { WindowFromPoint(screen) })
+}
 
 fn approach(value: f32, target: f32, step: f32) -> f32 {
     if value < target {
@@ -172,6 +185,7 @@ struct VideoPanel {
     drag: Option<f32>,
     menu: Option<VideoMenu>,
     timer_interval: u32,
+    interactive: bool,
     timeline_key: Option<(i32, i64)>,
     last_panel_paint: Option<Instant>,
     painted_activity: Option<Activity>,
@@ -203,6 +217,7 @@ impl VideoPanel {
             drag: None,
             menu: None,
             timer_interval: 0,
+            interactive: false,
             timeline_key: None,
             last_panel_paint: None,
             painted_activity: None,
@@ -837,14 +852,12 @@ impl AppState {
         };
         let allowed = !view.closing
             && unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() };
-        let foreground_window = unsafe { GetForegroundWindow() };
-        let foreground = allowed
-            && (foreground_window == self.hwnd
-                || unsafe { GetAncestor(foreground_window, GA_ROOTOWNER) == self.hwnd });
+        let interactive = allowed && controls_interactive(self.hwnd);
+        panel.interactive = interactive;
         let now = Instant::now();
         let status = view.display_status(now);
         let activity = view.activity(now);
-        let show = foreground && panel.wants_visible(view.controls_pinned(activity), now);
+        let show = interactive && panel.wants_visible(view.controls_pinned(activity), now);
         if show && let Some(layout) = &panel.layout {
             let mut model = Self::video_model(
                 view,
@@ -875,7 +888,7 @@ impl AppState {
         }
         let menu_open = panel.menu.as_ref().is_some_and(VideoMenu::opened);
         if let Some(volume) = &mut panel.volume {
-            if foreground && !menu_open && volume.wants_visible(now) {
+            if interactive && !menu_open && volume.wants_visible(now) {
                 if let Err(error) = volume.draw(self.hwnd, view.preferences) {
                     report_failure("draw volume controls", error.code().0);
                     volume.layer.hide();
@@ -885,7 +898,7 @@ impl AppState {
             }
         }
         if let Some(progress) = &mut panel.progress {
-            let show = foreground && !panel.layer.visible && !view.failed();
+            let show = interactive && !panel.layer.visible && !view.failed();
             if show && let Some((mut origin, size)) = panel.edges.and_then(EdgeLayout::progress) {
                 unsafe {
                     let _ = ClientToScreen(self.hwnd, &mut origin);
@@ -899,7 +912,7 @@ impl AppState {
             }
         }
         if let Some(menu) = &mut panel.menu {
-            if foreground
+            if interactive
                 && menu_open
                 && let Some(dock) = &panel.layout
             {
@@ -911,12 +924,12 @@ impl AppState {
                 menu.close();
             }
         }
-        let interactive = panel.layer.visible
+        let controls_shown = panel.layer.visible
             || panel
                 .volume
                 .as_ref()
                 .is_some_and(|volume| volume.layer.visible);
-        let interval = if interactive {
+        let interval = if controls_shown {
             ACTIVE_INTERVAL_MS
         } else if status.phase == Phase::Playing
             && panel
@@ -958,19 +971,17 @@ impl AppState {
         let Some(panel) = &mut view.panel else {
             return;
         };
-        let foreground_window = unsafe { GetForegroundWindow() };
-        let foreground = foreground_window == self.hwnd
-            || unsafe { GetAncestor(foreground_window, GA_ROOTOWNER) == self.hwnd };
-        if !foreground {
+        if !controls_interactive(self.hwnd) {
             crate::ui::video::set_video_cursor_hidden(false);
-            let visible = panel.layer.visible
+            let visible = panel.interactive
+                || panel.layer.visible
                 || panel.menu.as_ref().is_some_and(VideoMenu::opened)
                 || panel
                     .volume
                     .as_ref()
                     .is_some_and(|volume| volume.layer.visible);
             panel.clear_input();
-            if visible || panel.timeline_changed(status, now) {
+            if visible {
                 self.render_video_panel();
             }
             return;
@@ -1089,6 +1100,7 @@ impl AppState {
         panel.seek_emphasis = approach(panel.seek_emphasis, target, step);
         let mut redraw = (panel.wants_visible(pinned, now) && panel.layout.is_some())
             != panel.layer.visible
+            || !panel.interactive
             || before != (panel.hover, panel.seek_hover, panel.drag, panel.focus)
             || previous_emphasis != panel.seek_emphasis
             || preview_changed
@@ -1126,6 +1138,7 @@ impl AppState {
             .as_ref()
             .is_some_and(|volume| volume.wants_visible(now));
         let hide_cursor = inside_player
+            && unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) } == self.hwnd
             && matches!(status.phase, Phase::Playing | Phase::Paused | Phase::Ended)
             && !controls_visible
             && !menu_open
@@ -1148,7 +1161,10 @@ impl AppState {
             .filter(|view| view.active && !view.closing)
             .and_then(|view| view.panel.as_mut())
         {
-            panel.cursor = None;
+            // Losing the focus must not count as moving a pointer that is at rest.
+            if active {
+                panel.cursor = None;
+            }
             panel.cursor_activity = Instant::now();
         }
         if active {

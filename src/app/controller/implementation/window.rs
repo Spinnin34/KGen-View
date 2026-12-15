@@ -142,9 +142,19 @@ pub fn run() -> Result<(), WinError> {
         }
         state.begin_update_check(false);
     }
-    if capture_enabled && let Err(error) = crate::platform::screenshot::start_background() {
-        unsafe { state_mut(hwnd).present_startup_window() };
-        fatal_error(&error);
+    if capture_enabled {
+        // Starting the resident process can take seconds on a busy PC. The window
+        // must stay usable meanwhile.
+        let starter = std::thread::Builder::new()
+            .name("capture-start".into())
+            .spawn(|| {
+                if let Err(error) = crate::platform::screenshot::start_background() {
+                    fatal_error(&error);
+                }
+            });
+        if let Err(error) = starter {
+            eprintln!("KGen View could not start the capture process: {error}");
+        }
     }
     if paths.len() > 1
         && let Ok(executable) = std::env::current_exe()
