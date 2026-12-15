@@ -136,7 +136,7 @@ Con **Opciones → Captura y grabación de pantalla** activa, pulsa `Win + Mayú
 - **Configurar** abre los mismos ajustes que **Opciones → Configurar grabación**: calidad, resolución, 30, 60 o 120 fotogramas, H.264 o HEVC, cursor y carpeta.
 - Arrastra la barra por una zona vacía para moverla. Ni la barra ni el borde aparecen en el vídeo en Windows 10 2004 o posterior.
 
-Los vídeos se guardan como MP4 en **Vídeos\KGen** de forma predeterminada. Un clic en la notificación abre el archivo. La grabación usa el codificador de la tarjeta gráfica y recurre al de Windows si no hay uno compatible. El contenido protegido y las pantallas seguras de Windows no se pueden grabar. Si Windows se apaga o KGen se cierra durante una grabación, primero se completa el archivo. Un corte de luz sí puede dejarlo inservible.
+Los vídeos se guardan como MP4 en **Vídeos\KGen** de forma predeterminada. Un clic en la notificación abre el archivo. La grabación usa el codificador de la tarjeta gráfica y recurre al de Windows si no hay uno compatible. Para no restar rendimiento a los juegos, KGen pide a Windows que mantenga a tiempo los hilos de vídeo y audio aunque la aplicación esté en segundo plano, y solo combina el cursor con la imagen cuando está visible. En equipos sin codificador por hardware, el procesador comprime el vídeo; en ese caso KGen graba a 30 fotogramas por segundo como máximo y limita el lado corto a 1080 píxeles. El contenido protegido y las pantallas seguras de Windows no se pueden grabar. Si Windows se apaga o KGen se cierra durante una grabación, primero se completa el archivo. Un corte de luz sí puede dejarlo inservible.
 
 | Acción | Atajo |
 |---|---|

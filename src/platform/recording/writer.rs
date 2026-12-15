@@ -6,6 +6,7 @@ use windows::{
     Win32::{
         Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, ID3D11Device, ID3D11Texture2D},
         Media::MediaFoundation::*,
+        System::Com::CoTaskMemFree,
     },
     core::{Error, GUID, HSTRING, Interface, Result},
 };
@@ -22,6 +23,40 @@ pub(super) struct Format {
     pub fps: u32,
     pub bitrate: u32,
     pub hevc: bool,
+}
+
+/// Whether Windows offers a hardware encoder for the codec. Without one the
+/// processor compresses every frame, which competes with a game for the CPU.
+pub(super) fn has_hardware_encoder(hevc: bool) -> bool {
+    let output = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: if hevc {
+            MFVideoFormat_HEVC
+        } else {
+            MFVideoFormat_H264
+        },
+    };
+    let mut found = std::ptr::null_mut();
+    let mut count = 0u32;
+    unsafe {
+        let listed = MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+            None,
+            Some(&output),
+            &mut found,
+            &mut count,
+        );
+        if !found.is_null() {
+            // The array and every activation object belong to the caller.
+            for activate in std::slice::from_raw_parts_mut(found, count as usize) {
+                drop(activate.take());
+            }
+            CoTaskMemFree(Some(found.cast_const().cast()));
+        }
+        // An unanswered query keeps the requested settings.
+        listed.is_err() || count > 0
+    }
 }
 
 /// Thread-safe for `WriteSample`: the sink writer locks every stream itself.

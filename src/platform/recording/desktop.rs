@@ -133,8 +133,32 @@ struct Pointer {
     visible: bool,
     x: i32,
     y: i32,
+    size: (u32, u32),
     normal: Option<ID2D1Bitmap1>,
     inverted: Option<ID2D1Bitmap1>,
+}
+
+impl Pointer {
+    /// Where the pointer covers the recorded area, if it is shown there.
+    fn place(&self, area: RECT) -> Option<RECT> {
+        if !self.visible || (self.normal.is_none() && self.inverted.is_none()) {
+            return None;
+        }
+        cover(area, (self.x, self.y), self.size)
+    }
+}
+
+/// Part of `area`, in its own coordinates, that an image at desktop `position` covers.
+fn cover(area: RECT, (x, y): (i32, i32), (width, height): (u32, u32)) -> Option<RECT> {
+    let (limit_x, limit_y) = size(area);
+    let (left, top) = (x - area.left, y - area.top);
+    let place = RECT {
+        left: left.max(0),
+        top: top.max(0),
+        right: left.saturating_add(width as i32).min(limit_x as i32),
+        bottom: top.saturating_add(height as i32).min(limit_y as i32),
+    };
+    (place.left < place.right && place.top < place.bottom).then_some(place)
 }
 
 struct Shape {
@@ -225,11 +249,15 @@ struct Canvas {
     raw_texture: Option<ID3D11Texture2D>,
     clean: ID3D11Texture2D,
     clean_target: ID2D1Bitmap1,
+    clean_input: ID3D11VideoProcessorInputView,
+    /// The desktop with the pointer. Only kept up to date while one is drawn.
     composed: ID3D11Texture2D,
     composed_target: ID2D1Bitmap1,
+    composed_input: ID3D11VideoProcessorInputView,
+    /// Pointer area in `composed`, or none to encode `clean` directly.
+    drawn: Option<RECT>,
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    input: ID3D11VideoProcessorInputView,
 }
 
 pub(super) struct Desktop {
@@ -246,7 +274,8 @@ pub(super) struct Desktop {
     pointer: Pointer,
     shape_buffer: Vec<u8>,
     primed: bool,
-    dirty: bool,
+    desktop_changed: bool,
+    pointer_changed: bool,
 }
 
 impl Desktop {
@@ -299,7 +328,8 @@ impl Desktop {
                 pointer: Pointer::default(),
                 shape_buffer: Vec::new(),
                 primed: false,
-                dirty: false,
+                desktop_changed: false,
+                pointer_changed: false,
             })
         }
     }
@@ -436,13 +466,17 @@ impl Desktop {
                 ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
                 ..Default::default()
             };
-            let mut input = None;
-            self.video_device.CreateVideoProcessorInputView(
-                &composed,
-                &enumerator,
-                &description,
-                Some(&mut input),
-            )?;
+            let input = |texture: &ID3D11Texture2D| {
+                let mut view = None;
+                self.video_device.CreateVideoProcessorInputView(
+                    texture,
+                    &enumerator,
+                    &description,
+                    Some(&mut view),
+                )?;
+                view.ok_or_else(Error::empty)
+            };
+            let (clean_input, composed_input) = (input(&clean)?, input(&composed)?);
             let context = &self.video_context;
             // Drivers may otherwise sharpen or denoise the desktop.
             context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
@@ -476,11 +510,13 @@ impl Desktop {
                 raw_texture,
                 clean,
                 clean_target,
+                clean_input,
                 composed,
                 composed_target,
+                composed_input,
+                drawn: None,
                 enumerator,
                 processor,
-                input: input.ok_or_else(Error::empty)?,
             })
         }
     }
@@ -522,18 +558,18 @@ impl Desktop {
             if self.pointer.visible {
                 (self.pointer.x, self.pointer.y) = (position.Position.x, position.Position.y);
             }
-            self.dirty = true;
+            self.pointer_changed = true;
         }
         if info.PointerShapeBufferSize > 0 && self.show_pointer {
             self.read_shape(duplication, info.PointerShapeBufferSize)?;
-            self.dirty = true;
+            self.pointer_changed = true;
         }
         // A pointer-only update does not carry a desktop image.
         if info.LastPresentTime != 0 || (info.AccumulatedFrames > 0 && !self.primed) {
             let texture: ID3D11Texture2D = resource.ok_or_else(Error::empty)?.cast()?;
             self.copy(&texture)?;
             self.primed = true;
-            self.dirty = true;
+            self.desktop_changed = true;
         }
         Ok(())
     }
@@ -572,6 +608,7 @@ impl Desktop {
             let normal = bitmap(&shape.normal)?;
             let inverted = shape.inverted.as_deref().map(bitmap).transpose()?;
             (self.pointer.normal, self.pointer.inverted) = (Some(normal), inverted);
+            self.pointer.size = (shape.width, shape.height);
         }
         Ok(())
     }
@@ -655,13 +692,42 @@ impl Desktop {
         }
     }
 
+    /// Puts the pointer over the desktop. A hidden pointer, as in most games,
+    /// costs nothing, and a pointer that only moves repaints just its old area
+    /// instead of copying the whole screen again.
     fn compose(&mut self) -> Result<()> {
+        let desktop_changed = std::mem::take(&mut self.desktop_changed);
+        let pointer_changed = std::mem::take(&mut self.pointer_changed);
         let Some(canvas) = &self.canvas else {
             return Ok(());
         };
-        unsafe { self.context.CopyResource(&canvas.composed, &canvas.clean) };
-        let pointer = &self.pointer;
-        if pointer.visible && (pointer.normal.is_some() || pointer.inverted.is_some()) {
+        let place = self.pointer.place(canvas.area);
+        if place.is_some() {
+            match canvas.drawn {
+                Some(_) if !desktop_changed && !pointer_changed => return Ok(()),
+                Some(previous) if !desktop_changed => unsafe {
+                    let area = D3D11_BOX {
+                        left: previous.left as u32,
+                        top: previous.top as u32,
+                        front: 0,
+                        right: previous.right as u32,
+                        bottom: previous.bottom as u32,
+                        back: 1,
+                    };
+                    self.context.CopySubresourceRegion(
+                        &canvas.composed,
+                        0,
+                        previous.left as u32,
+                        previous.top as u32,
+                        0,
+                        &canvas.clean,
+                        0,
+                        Some(&area),
+                    );
+                },
+                _ => unsafe { self.context.CopyResource(&canvas.composed, &canvas.clean) },
+            }
+            let pointer = &self.pointer;
             let layers: Vec<_> = [
                 (pointer.normal.as_ref(), D2D1_COMPOSITE_MODE_SOURCE_OVER),
                 (pointer.inverted.as_ref(), D2D1_COMPOSITE_MODE_MASK_INVERT),
@@ -673,13 +739,15 @@ impl Desktop {
             let y = (pointer.y - canvas.area.top) as f32;
             self.paint(&canvas.composed_target, &layers, [1.0, 0.0, 0.0, 1.0, x, y])?;
         }
-        self.dirty = false;
+        if let Some(canvas) = &mut self.canvas {
+            canvas.drawn = place;
+        }
         Ok(())
     }
 
     /// Writes the current image into an encoder texture.
     pub(super) fn render(&mut self, frame: &Frame) -> Result<()> {
-        if self.dirty {
+        if self.desktop_changed || self.pointer_changed {
             self.compose()?;
         }
         let canvas = self.canvas.as_ref().ok_or_else(Error::empty)?;
@@ -707,7 +775,11 @@ impl Desktop {
             )?;
             let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
-                pInputSurface: ManuallyDrop::new(Some(canvas.input.clone())),
+                pInputSurface: ManuallyDrop::new(Some(if canvas.drawn.is_some() {
+                    canvas.composed_input.clone()
+                } else {
+                    canvas.clean_input.clone()
+                })),
                 ..Default::default()
             }];
             let result =
@@ -773,6 +845,29 @@ mod tests {
         let tall = letterbox((1080, 1920), (1920, 1080));
         assert_eq!(size(tall), (608, 1080));
         assert_eq!(tall.left, 656);
+    }
+
+    #[test]
+    fn pointer_area_is_clipped_to_the_recorded_area() {
+        let area = RECT {
+            left: 100,
+            top: 50,
+            right: 500,
+            bottom: 350,
+        };
+        let inside = cover(area, (120, 60), (32, 32)).unwrap();
+        assert_eq!(
+            (inside.left, inside.top, inside.right, inside.bottom),
+            (20, 10, 52, 42)
+        );
+        let edge = cover(area, (90, 340), (32, 32)).unwrap();
+        assert_eq!(
+            (edge.left, edge.top, edge.right, edge.bottom),
+            (0, 290, 22, 300)
+        );
+        assert!(cover(area, (500, 60), (32, 32)).is_none());
+        assert!(cover(area, (40, 60), (32, 32)).is_none());
+        assert!(cover(area, (120, 60), (0, 0)).is_none());
     }
 
     #[test]

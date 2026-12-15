@@ -175,6 +175,18 @@ impl RecordingSettings {
         write_dword(Self::SYSTEM_AUDIO, u32::from(enabled));
     }
 
+    /// Settings that a processor can encode next to a game. Only used when the
+    /// PC has no hardware encoder: the image keeps its sharpness, but the video
+    /// has at most 30 frames per second and a short side of 1080 pixels.
+    pub fn for_software_encoder(mut self) -> Self {
+        const SOFTWARE_FPS: u32 = 30;
+        const SOFTWARE_HEIGHT: usize = 2;
+        self.fps = self.fps.min(SOFTWARE_FPS);
+        // Higher indices of `HEIGHTS` are smaller videos.
+        self.resolution = self.resolution.max(SOFTWARE_HEIGHT);
+        self
+    }
+
     /// Size of the video. Never enlarges and respects the limits of the encoders.
     pub fn output_size(&self, (width, height): (u32, u32)) -> (u32, u32) {
         let (long, short) = (width.max(height).max(1), width.min(height).max(1));
@@ -562,6 +574,30 @@ mod tests {
         assert!(settings.bitrate(1920, 1080) < 9_953_280);
         settings.quality = 3;
         assert_eq!(settings.bitrate(8192, 4320), 120_000_000);
+    }
+
+    #[test]
+    fn software_encoding_caps_rate_and_size_but_keeps_smaller_choices() {
+        let settings = RecordingSettings {
+            quality: 2,
+            resolution: 0,
+            fps: 120,
+            hevc: false,
+            cursor: true,
+            microphone: true,
+            system_audio: true,
+        };
+        let light = settings.for_software_encoder();
+        assert_eq!((light.fps, light.quality), (30, 2));
+        assert_eq!(light.output_size((2560, 1440)), (1920, 1080));
+        assert_eq!(light.output_size((1366, 768)), (1366, 768));
+        let small = RecordingSettings {
+            resolution: 3,
+            fps: 30,
+            ..settings
+        }
+        .for_software_encoder();
+        assert_eq!((small.resolution, small.fps), (3, 30));
     }
 
     #[test]

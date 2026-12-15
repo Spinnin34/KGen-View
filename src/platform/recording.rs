@@ -23,14 +23,18 @@ use windows::{
                 ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
             },
             Threading::{
+                AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
                 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW,
-                GetCurrentThread, INFINITE, SetEvent, SetThreadPriority, SetWaitableTimer,
-                THREAD_PRIORITY_HIGHEST, TIMER_ALL_ACCESS, WaitForMultipleObjects,
+                GetCurrentThread, INFINITE, SetEvent, SetThreadInformation, SetThreadPriority,
+                SetWaitableTimer, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+                THREAD_PRIORITY_HIGHEST, TIMER_ALL_ACCESS, ThreadPowerThrottling,
+                WaitForMultipleObjects,
             },
         },
         UI::WindowsAndMessaging::{PostMessageW, WM_APP},
     },
-    core::{PCWSTR, Result as WinResult},
+    core::{PCWSTR, Result as WinResult, w},
 };
 
 use crate::settings::RecordingSettings;
@@ -66,6 +70,48 @@ unsafe impl Sync for KernelHandle {}
 impl Drop for KernelHandle {
     fn drop(&mut self) {
         let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Keeps a recording thread on time while a game takes the foreground.
+///
+/// KGen View is a background process during a game, so Windows 11 may run its
+/// threads on efficiency cores at a low clock (EcoQoS) and the video stutters.
+/// Multimedia scheduling gives these short, periodic threads their slot at the
+/// right moment without taking more processor time from the game.
+struct ThreadBoost(Option<HANDLE>);
+
+impl ThreadBoost {
+    fn new(task: PCWSTR) -> Self {
+        let throttling = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        unsafe {
+            // Only Windows 10 1709 and later know this class; older ones ignore it.
+            let _ = SetThreadInformation(
+                GetCurrentThread(),
+                ThreadPowerThrottling,
+                (&raw const throttling).cast(),
+                size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+            );
+            let mut index = 0;
+            let scheduled = AvSetMmThreadCharacteristicsW(task, &mut index).ok();
+            if scheduled.is_none() {
+                // Without the multimedia service, keep the previous fixed priority.
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            }
+            Self(scheduled)
+        }
+    }
+}
+
+impl Drop for ThreadBoost {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            let _ = unsafe { AvRevertMmThreadCharacteristics(handle) };
+        }
     }
 }
 
@@ -233,6 +279,15 @@ fn record(
         }
     };
     let describe = |error| format!("No se pudo preparar la grabación de la pantalla: {error}");
+    let hardware = writer::has_hardware_encoder(false)
+        || (settings.hevc && writer::has_hardware_encoder(true));
+    let settings = if hardware {
+        settings
+    } else {
+        eprintln!("KGen View found no hardware encoder and records a lighter video.");
+        settings.for_software_encoder()
+    };
+    mark("encoder check");
     let mut desktop =
         Desktop::open(target.monitor, target.region, settings.cursor).map_err(describe)?;
     mark("device");
@@ -274,8 +329,8 @@ fn record(
     }
     mark("first image");
 
+    let boost = ThreadBoost::new(w!("Capture"));
     unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         let _ = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
     }
     let origin = audio::now_100ns();
@@ -283,6 +338,7 @@ fn record(
     let sound = {
         let shared = shared.clone();
         in_background("recording-audio", move || {
+            let _boost = ThreadBoost::new(w!("Audio"));
             audio::record(&shared, &sinks, origin)
         })?
     };
@@ -299,6 +355,7 @@ fn record(
     mark("stopped");
     // After an error the encoder may still be opening and using the device.
     let _ = encoder.advance(true);
+    drop(boost);
     unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
     // Free the monitor before the file is closed, so another recording can start.
     drop(desktop);
