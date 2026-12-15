@@ -256,9 +256,13 @@ impl AppState {
     }
 
     fn change_capture_hotkey(&mut self) {
-        let spanish = self.lang() == Language::Spanish;
         let current = CaptureSettings::load().hotkey;
-        let selected = crate::platform::screenshot::choose_hotkey(self.hwnd, current, spanish);
+        let selected = crate::platform::image_tools::choose_hotkey(
+            self.hwnd,
+            current,
+            self.lang(),
+            self.settings.is_dark(),
+        );
         let selected = match selected {
             Ok(Some(value)) => value,
             Ok(None) => return,

@@ -1,11 +1,163 @@
 use super::*;
+use crate::imaging::{ExportFormat, ImageDocument};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    thread,
+};
+use windows::Win32::{
+    System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+    UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus},
+};
+
+pub(super) const CLIENT: (i32, i32) = (448, 246);
+pub(super) const TIMER_CONVERSION: usize = 17;
+pub(super) const WM_CONVERSION_DONE: u32 = WM_APP + 16;
+pub const WM_CONVERSION_CLOSED: u32 = WM_APP + 17;
+pub use super::tool_message;
+
+#[derive(Default, Clone, Copy)]
+struct Controls {
+    formats: HWND,
+    convert: HWND,
+    close: HWND,
+    status: HWND,
+}
+pub(super) struct DialogState {
+    language: Language,
+    snapshot: Arc<ImageDocument>,
+    formats: Vec<ExportFormat>,
+    initial_format: usize,
+    completion: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    busy: Cell<bool>,
+    dots: Cell<usize>,
+    controls: Cell<Controls>,
+}
+
+impl DialogState {
+    fn label<'a>(&self, es: &'a str, en: &'a str) -> &'a str {
+        if self.language == Language::Spanish {
+            es
+        } else {
+            en
+        }
+    }
+    fn set_status(&self, text: &str) {
+        set_text(self.controls.get().status, text);
+    }
+    pub(super) fn create(&self, hwnd: HWND, d: &Dialog) -> HWND {
+        d.group(
+            hwnd,
+            d.text("Imagen abierta", "Open image"),
+            [8, 8, 432, 76],
+        );
+        let name = self
+            .snapshot
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        d.control(
+            hwnd,
+            0,
+            w!("STATIC"),
+            &name,
+            SS_NOPREFIX | WINDOW_STYLE(0x4000),
+            [20, 30, 406, 20],
+        );
+        let (w, h) = self.snapshot.view_dimensions();
+        d.label(
+            hwnd,
+            0,
+            &format!("{}   ·   {w} × {h} px", self.snapshot.format_name),
+            [20, 52, 406, 20],
+        );
+        d.group(
+            hwnd,
+            d.text("Imagen de salida", "Output image"),
+            [8, 92, 432, 68],
+        );
+        d.label(hwnd, 0, d.text("Formato", "Format"), [20, 121, 76, 21]);
+        let labels: Vec<_> = self
+            .formats
+            .iter()
+            .map(ExportFormat::filter_label)
+            .collect();
+        let items: Vec<_> = labels.iter().map(String::as_str).collect();
+        let formats = d.combo(hwnd, 101, &items, self.initial_format, [96, 116, 330, 240]);
+        let status = d.label(
+            hwnd,
+            102,
+            d.text(
+                "Se guardará una copia de la imagen.",
+                "A copy of the image will be saved.",
+            ),
+            [12, 166, 424, 32],
+        );
+        d.divider(hwnd, 8, 198, 432);
+        let convert = d.button(
+            hwnd,
+            ACCEPT,
+            d.text("Convertir", "Convert"),
+            BS_DEFPUSHBUTTON,
+            [232, 206, 98, 29],
+        );
+        let close = d.button(
+            hwnd,
+            CANCEL,
+            d.text("Cerrar", "Close"),
+            BS_PUSHBUTTON,
+            [338, 206, 98, 29],
+        );
+        self.controls.set(Controls {
+            formats,
+            convert,
+            close,
+            status,
+        });
+        formats
+    }
+}
+
+pub(super) fn panel(hwnd: HWND) -> Option<Rc<DialogState>> {
+    with_body(hwnd, |_, body| match body {
+        Body::Conversion(panel) => Some(panel.clone()),
+        _ => None,
+    })
+    .flatten()
+}
+
+pub fn show(
+    owner: HWND,
+    dark: bool,
+    language: Language,
+    document: &ImageDocument,
+    formats: Vec<ExportFormat>,
+    selected_format: usize,
+) -> Option<HWND> {
+    let state = Rc::new(DialogState {
+        language,
+        snapshot: Arc::new(document.export_snapshot()),
+        initial_format: selected_format.min(formats.len().checked_sub(1)?),
+        formats,
+        completion: Default::default(),
+        busy: Cell::new(false),
+        dots: Cell::new(0),
+        controls: Cell::default(),
+    });
+    let title = state.label("Convertir formato", "Convert image format");
+    let hwnd = show_modeless(owner, language, dark, title, Body::Conversion(state));
+    (!hwnd.0.is_null()).then_some(hwnd)
+}
 
 pub(super) fn begin_conversion(hwnd: HWND, state: &DialogState) {
     if state.busy.get() {
         return;
     }
     let selected =
-        unsafe { SendMessageW(state.controls.get().formats, LB_GETCURSEL, None, None) }.0;
+        unsafe { SendMessageW(state.controls.get().formats, CB_GETCURSEL, None, None) }.0;
     let Some(format) = state.formats.get(selected as usize).cloned() else {
         return;
     };
@@ -30,6 +182,7 @@ pub(super) fn begin_conversion(hwnd: HWND, state: &DialogState) {
     let mut buffer = vec![0u16; 32768];
     let count = suggested.len().min(buffer.len());
     buffer[..count].copy_from_slice(&suggested[..count]);
+    let identity = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
     let mut dialog = windows::Win32::UI::Controls::Dialogs::OPENFILENAMEW {
         lStructSize: size_of::<windows::Win32::UI::Controls::Dialogs::OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
@@ -60,15 +213,12 @@ pub(super) fn begin_conversion(hwnd: HWND, state: &DialogState) {
         path.set_extension(format.extension());
     }
 
-    if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != std::ptr::from_ref(state) as isize {
+    if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != identity {
         return;
     }
     set_busy(hwnd, state, true);
     state.dots.set(0);
-    state.set_status(
-        state.label("Convirtiendo…", "Converting…"),
-        state.palette.muted,
-    );
+    state.set_status(state.label("Convirtiendo…", "Converting…"));
     unsafe {
         let _ = SetTimer(Some(hwnd), TIMER_CONVERSION, 320, None);
     }
@@ -134,10 +284,7 @@ pub(super) fn conversion_tick(hwnd: HWND, state: &DialogState, animate: bool) {
         let dots = (state.dots.get() + 1) % 3;
         state.dots.set(dots);
         let label = state.label("Convirtiendo", "Converting");
-        state.set_status(
-            &format!("{label}{}", ".".repeat(dots + 1)),
-            state.palette.muted,
-        );
+        state.set_status(&format!("{label}{}", ".".repeat(dots + 1)));
     }
 }
 
@@ -153,9 +300,9 @@ fn finish_conversion(hwnd: HWND, state: &DialogState, result: Result<PathBuf, St
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
             let label = state.label("Guardado como", "Saved as");
-            state.set_status(&format!("{label} {name}"), state.palette.text);
+            state.set_status(&format!("{label} {name}"));
         }
-        Err(error) => state.set_status(&error, if state.dark { 0xffaca3 } else { 0xa02921 }),
+        Err(error) => state.set_status(&error),
     }
 }
 

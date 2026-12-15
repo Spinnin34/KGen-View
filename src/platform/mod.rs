@@ -2,7 +2,7 @@
 //! platform behavior independently testable and keeps `app` focused on workflow.
 
 pub mod clipboard;
-pub mod conversion_dialog;
+pub use image_tools::conversion_dialog;
 pub mod explorer;
 pub mod image_tools;
 pub mod menu;

@@ -21,6 +21,9 @@ use crate::{
     platform::{text::wide, theme::apply_window_theme},
 };
 
+pub mod conversion_dialog;
+mod shortcut;
+pub use shortcut::choose_hotkey;
 mod histogram;
 mod paint;
 mod properties;
@@ -182,6 +185,8 @@ pub fn take_properties(hwnd: HWND) -> Option<PropertiesEdit> {
 }
 
 enum Body {
+    Shortcut(shortcut::Panel),
+    Conversion(std::rc::Rc<conversion_dialog::DialogState>),
     Canvas(size::CanvasPanel),
     Resize(size::ResizePanel),
     Histogram(histogram::Panel),
@@ -249,6 +254,8 @@ fn create(
     }
     let window_dpi = unsafe { GetDpiForWindow(owner) }.max(96);
     let (client_w, client_h) = match &body {
+        Body::Shortcut(_) => shortcut::CLIENT,
+        Body::Conversion(_) => conversion_dialog::CLIENT,
         Body::Canvas(_) => size::CANVAS_CLIENT,
         Body::Resize(panel) => {
             let (w, h) = size::RESIZE_CLIENT;
@@ -335,6 +342,8 @@ fn create(
     let focus = {
         let mut body = dialog.body.borrow_mut();
         match &mut *body {
+            Body::Shortcut(panel) => panel.create(hwnd, &dialog),
+            Body::Conversion(panel) => panel.create(hwnd, &dialog),
             Body::Canvas(panel) => panel.create(hwnd, &dialog),
             Body::Resize(panel) => panel.create(hwnd, &dialog),
             Body::Histogram(panel) => panel.create(hwnd, &dialog),
@@ -384,21 +393,50 @@ unsafe extern "system" fn window_proc(
                     let _ = EnableWindow(dialog.owner, true);
                     let _ = SetForegroundWindow(dialog.owner);
                 }
-                let _ = PostMessageW(
-                    Some(dialog.owner),
-                    WM_IMAGE_TOOL,
-                    WPARAM(hwnd.0 as usize),
-                    LPARAM(TOOL_CLOSED),
-                );
+                if matches!(dialog.body.try_borrow().as_deref(), Ok(Body::Conversion(_))) {
+                    let _ = PostMessageW(
+                        Some(dialog.owner),
+                        conversion_dialog::WM_CONVERSION_CLOSED,
+                        WPARAM(0),
+                        LPARAM(hwnd.0 as isize),
+                    );
+                } else {
+                    let _ = PostMessageW(
+                        Some(dialog.owner),
+                        WM_IMAGE_TOOL,
+                        WPARAM(hwnd.0 as usize),
+                        LPARAM(TOOL_CLOSED),
+                    );
+                }
                 drop(Box::from_raw(pointer.cast_mut()));
             }
             DefWindowProcW(hwnd, message, wparam, lparam)
         },
+        WM_TIMER if wparam.0 == conversion_dialog::TIMER_CONVERSION => {
+            if let Some(panel) = conversion_dialog::panel(hwnd) {
+                conversion_dialog::conversion_tick(hwnd, &panel, true);
+            }
+            LRESULT(0)
+        }
+        conversion_dialog::WM_CONVERSION_DONE => {
+            if let Some(panel) = conversion_dialog::panel(hwnd) {
+                conversion_dialog::conversion_tick(hwnd, &panel, false);
+            }
+            LRESULT(0)
+        }
         WM_COMMAND => {
+            if wparam.0 & 0xffff == ACCEPT as usize
+                && let Some(panel) = conversion_dialog::panel(hwnd)
+            {
+                conversion_dialog::begin_conversion(hwnd, &panel);
+                return LRESULT(0);
+            }
             let close = dialog.body.try_borrow_mut().is_ok_and(|mut body| {
                 let id = (wparam.0 & 0xffff) as i32;
                 let notification = (wparam.0 >> 16) as u32;
                 match &mut *body {
+                    Body::Shortcut(panel) => panel.command(hwnd, dialog, id),
+                    Body::Conversion(_) => false,
                     Body::Canvas(panel) => panel.command(hwnd, dialog, id, notification),
                     Body::Resize(panel) => {
                         if id == 226 && notification == 0 {
