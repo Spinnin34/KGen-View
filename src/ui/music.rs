@@ -67,6 +67,28 @@ const EXTRA_WIDTH: f32 = 80.0;
 const EXTRA_HEIGHT: f32 = 118.0;
 const TOUCH: i32 = 5;
 const GRACE: Duration = Duration::from_millis(750);
+const TRACK_PREVIEW: Duration = Duration::from_secs(3);
+
+// Players can send new metadata while still reporting Paused or Changing.
+// Keep the previous song until playback starts, ignoring artwork refreshes.
+#[derive(Default)]
+struct SongChanges {
+    previous: Option<Arc<Track>>,
+}
+
+impl SongChanges {
+    fn playing_new_song(&mut self, view: &View) -> bool {
+        if self.previous.is_some() && !view.playing {
+            return false;
+        }
+        let changed = self
+            .previous
+            .as_ref()
+            .is_some_and(|old| old.title != view.track.title || old.artist != view.track.artist);
+        self.previous = Some(view.track.clone());
+        changed
+    }
+}
 
 fn corner(point: POINT) -> bool {
     (0..TOUCH).contains(&point.x) && (0..TOUCH).contains(&point.y)
@@ -161,7 +183,8 @@ pub(crate) struct Bar {
     drag: Option<Gesture>,
     corner_mode: bool,
     tucked: bool,
-    away: Option<Instant>,
+    hide_at: Option<Instant>,
+    songs: SongChanges,
     expanded: bool,
     zoom: f32,
     large_title: IDWriteTextFormat,
@@ -207,7 +230,8 @@ impl Bar {
             drag: None,
             corner_mode: Settings::music_corner(),
             tucked: false,
-            away: None,
+            hide_at: None,
+            songs: SongChanges::default(),
             expanded: false,
             zoom: 0.0,
             large_title: label(w!("Segoe UI Semibold"), 18.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
@@ -235,7 +259,8 @@ impl Bar {
 
     fn stop_corner(&mut self) {
         let _ = unsafe { KillTimer(Some(self.host), CORNER_TIMER) };
-        self.away = None;
+        self.hide_at = None;
+        self.songs = SongChanges::default();
         self.tucked = false;
     }
 
@@ -255,7 +280,7 @@ impl Bar {
 
     fn pointer_at(&mut self, point: POINT) -> Result<()> {
         if corner(point) {
-            self.away = None;
+            self.hide_at = None;
             if self.tucked || matches!(self.animation, Some((Transition::Tuck, _))) {
                 self.tucked = false;
                 self.animate(Transition::Show)?;
@@ -267,9 +292,12 @@ impl Bar {
                 && point.y >= self.origin.y
                 && point.y < self.origin.y + height;
             if inside || self.drag.is_some() || self.pressed.is_some() {
-                self.away = None;
-            } else if self.away.get_or_insert_with(Instant::now).elapsed() >= GRACE {
-                self.animate(Transition::Tuck)?;
+                self.hide_at = None;
+            } else {
+                let now = Instant::now();
+                if now >= *self.hide_at.get_or_insert(now + GRACE) {
+                    self.animate(Transition::Tuck)?;
+                }
             }
         }
         Ok(())
@@ -323,7 +351,17 @@ impl Bar {
                 .as_deref()
                 .and_then(|bytes| self.bitmap(bytes).ok());
         }
+        let preview = self.corner_mode && self.songs.playing_new_song(&view);
         self.view = Some(view);
+        if preview {
+            // Reuse the corner timer. Rapid skips extend the preview without
+            // replaying the entrance while the bar is already visible.
+            self.hide_at = Some(Instant::now() + TRACK_PREVIEW);
+            if self.tucked || matches!(self.animation, Some((Transition::Tuck, _))) {
+                self.tucked = false;
+                return self.animate(Transition::Show);
+            }
+        }
         if showing
             && self.corner_mode
             && unsafe { SetTimer(Some(self.host), CORNER_TIMER, 100, None) } != 0
@@ -396,7 +434,7 @@ impl Bar {
                 (self.hover, self.pressed, self.drag) = (None, None, None);
                 self.expanded = false;
                 self.zoom = 0.0;
-                self.away = None;
+                self.hide_at = None;
                 Ok(())
             }
             Transition::Resize(_) => {
@@ -732,6 +770,32 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn song(title: &str, playing: bool) -> View {
+        View {
+            track: Arc::new(Track {
+                title: title.into(),
+                artist: "Nora Vega".into(),
+                album: "Horizonte".into(),
+                cover: None,
+            }),
+            playing,
+            enabled: [true; 3],
+        }
+    }
+
+    #[test]
+    fn preview_waits_for_playback_and_ignores_metadata_refreshes() {
+        let mut songs = SongChanges::default();
+        assert!(!songs.playing_new_song(&song("Primera", true)));
+        assert!(!songs.playing_new_song(&song("Primera", false)));
+        let mut refresh = song("Primera", true);
+        Arc::get_mut(&mut refresh.track).unwrap().cover = Some(vec![255; 4]);
+        assert!(!songs.playing_new_song(&refresh));
+        assert!(!songs.playing_new_song(&song("Segunda", false)));
+        assert!(songs.playing_new_song(&song("Segunda", true)));
+        assert!(!songs.playing_new_song(&song("Segunda", true)));
+    }
+
     #[test]
     fn corner_stays_tiny_and_expansion_settles() {
         assert!(corner(POINT { x: 0, y: 0 }));
@@ -863,10 +927,36 @@ mod tests {
         bar.pointer_at(POINT::default())?;
         bar.finish(Transition::Show)?;
         assert!(!bar.tucked && bar.layer.visible);
-        bar.away = Some(Instant::now() - GRACE);
+        bar.hide_at = Some(Instant::now());
         bar.pointer_at(POINT { x: 1000, y: 1000 })?;
         bar.finish(Transition::Tuck)?;
         assert!(bar.tucked && !bar.layer.visible && bar.view.is_some());
+        let outside = POINT { x: 1000, y: 1000 };
+        let start = Instant::now();
+        bar.update(Some(song("Otra canción", true)))?;
+        assert!(!bar.tucked && bar.layer.visible);
+        assert!(
+            bar.hide_at
+                .is_some_and(|deadline| deadline >= start + TRACK_PREVIEW)
+        );
+        bar.pointer_at(outside)?;
+        bar.finish(Transition::Show)?;
+        bar.hide_at = Some(Instant::now());
+        bar.update(Some(song("Siguiente", true)))?;
+        assert!(
+            bar.hide_at
+                .is_some_and(|deadline| deadline > Instant::now())
+        );
+        bar.hide_at = Some(Instant::now());
+        bar.pointer_at(outside)?;
+        assert!(bar.tucked || matches!(bar.animation, Some((Transition::Tuck, _))));
+        bar.finish(Transition::Tuck)?;
+        bar.update(Some(view.clone()))?;
+        bar.pointer_at(POINT {
+            x: bar.origin.x + 20,
+            y: bar.origin.y + 20,
+        })?;
+        assert!(bar.hide_at.is_none());
         bar.pointer_at(POINT::default())?;
         bar.finish(Transition::Show)?;
         bar.update(Some(View {
