@@ -146,9 +146,12 @@ El contenido protegido y las pantallas seguras de Windows no se pueden grabar. S
 
 ### Barra flotante de música
 
-Activa **Opciones → Barra flotante de música**. Cuando un reproductor compatible comparte su sesión con Windows, la barra aparece en la esquina superior izquierda de la pantalla principal. Puedes moverla arrastrando la portada o el título. Los botones permiten volver a la canción anterior, pausar o reanudar y pasar a la siguiente. Los controles que el reproductor no admite quedan atenuados.
+Abre **Opciones → Barra flotante de música → Activar barra**. Aparece en la esquina superior izquierda de la pantalla principal. Pulsa el título para ampliar o contraer la barra y ver el álbum cuando esté disponible. Pulsa la portada para volver al reproductor o arrastra la barra para moverla. La activación depende de que Windows identifique la aplicación y permita traerla al frente. En navegadores se abre la ventana, sin elegir una pestaña concreta.
 
-La barra sigue disponible en pausa y se oculta al detener o cerrar la sesión. Si falta la portada, muestra una nota musical. KGen recuerda la opción y mantiene los controles disponibles al cerrar el visor. Desmarca la misma opción para cerrar el proceso de música. Funciona independientemente de las capturas.
+- **Solo música (excluir navegadores)** viene marcado. Filtra por el tipo de contenido que comunica Windows y descarta navegadores conocidos, incluso si indican que un vídeo es música. Desmárcalo para admitir sesiones web, vídeos y reproductores que no declaran el tipo.
+- **Ocultar hasta acercar el ratón a la esquina** es opcional. Acerca el puntero a los primeros 5 píxeles de la esquina superior izquierda. Al alejarte, la barra espera un instante antes de ocultarse. Al reaparecer vuelve a su posición inicial.
+
+Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canción. Los controles que el reproductor no admite quedan atenuados. La barra permanece disponible en pausa y se oculta al detener o cerrar la sesión. KGen recuerda las opciones al cerrar el visor. Desmarca **Activar barra** para cerrar el proceso de música. Funciona independientemente de las capturas.
 
 ### Atajos
 

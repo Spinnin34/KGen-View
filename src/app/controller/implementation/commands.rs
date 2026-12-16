@@ -119,6 +119,16 @@ impl AppState {
                 }
             }
             cmd::CAPTURE_HOTKEY => self.change_capture_hotkey(),
+            cmd::MUSIC_ONLY | cmd::MUSIC_CORNER => {
+                if id == cmd::MUSIC_ONLY {
+                    Settings::set_music_only(!Settings::music_only());
+                } else {
+                    Settings::set_music_corner(!Settings::music_corner());
+                }
+                if let Err(error) = crate::platform::music::refresh() {
+                    self.show_error(&error);
+                }
+            }
             cmd::MUSIC_OVERLAY => {
                 if let Err(error) = crate::platform::music::toggle() {
                     self.show_error(&error);

@@ -22,9 +22,11 @@ use windows::{
     core::Result,
 };
 
-use super::{Action, Event, Track, View};
+use super::{Action, Event, Track, View, player};
+use crate::settings::Settings;
 
 struct Watch {
+    source: String,
     session: Session,
     playback: i64,
     media: i64,
@@ -47,6 +49,11 @@ impl Watch {
                 let _ = session.RemovePlaybackInfoChanged(playback);
             })?;
         Ok(Self {
+            source: session
+                .SourceAppUserModelId()
+                .unwrap_or_default()
+                .to_string()
+                .to_lowercase(),
             session,
             playback,
             media,
@@ -61,18 +68,35 @@ impl Drop for Watch {
     }
 }
 
+fn allowed(source: &str, kind: Option<MediaPlaybackType>, music_only: bool) -> bool {
+    if kind == Some(MediaPlaybackType::Image) {
+        return false;
+    }
+    if !music_only {
+        return true;
+    }
+    kind == Some(MediaPlaybackType::Music)
+        && !source.is_empty()
+        && !player::browser(source)
+        && ![
+            "youtube",
+            "twitch",
+            "netflix",
+            "disneyplus",
+            "primevideo",
+            "crunchyroll",
+            "streamlabs",
+        ]
+        .iter()
+        .any(|name| source.contains(name))
+}
+
 fn rank(
     status: Status,
     kind: Option<MediaPlaybackType>,
     current: bool,
     selected: bool,
 ) -> Option<u8> {
-    if matches!(
-        kind,
-        Some(MediaPlaybackType::Video | MediaPlaybackType::Image)
-    ) {
-        return None;
-    }
     let playing = match status {
         Status::Playing => 8,
         Status::Paused => 0,
@@ -91,6 +115,7 @@ fn choose<'a>(
     watches: &'a [Watch],
     manager: &Manager,
     selected: Option<&Session>,
+    music_only: bool,
 ) -> Option<(&'a Session, Info)> {
     let current = manager.GetCurrentSession().ok();
     watches
@@ -99,6 +124,9 @@ fn choose<'a>(
             let session = &watch.session;
             let info = session.GetPlaybackInfo().ok()?;
             let kind = info.PlaybackType().and_then(|kind| kind.Value()).ok();
+            if !allowed(&watch.source, kind, music_only) {
+                return None;
+            }
             let score = rank(
                 info.PlaybackStatus().ok()?,
                 kind,
@@ -115,6 +143,7 @@ fn perform(session: &Session, action: Action) -> Result<bool> {
     let info = session.GetPlaybackInfo()?;
     let controls = info.Controls()?;
     match action {
+        Action::Open => return player::open(&session.SourceAppUserModelId()?),
         Action::Previous => session.TrySkipPreviousAsync()?,
         Action::Next => session.TrySkipNextAsync()?,
         Action::Toggle if controls.IsPlayPauseToggleEnabled()? => {
@@ -145,8 +174,12 @@ pub(super) fn listen(
     let mut watches = Vec::new();
     let mut selected = None;
     let mut cached: Option<Arc<Track>> = None;
+    let mut music_only = Settings::music_only();
     let mut event = Event::Sessions;
     loop {
+        if matches!(event, Event::Filter) {
+            music_only = Settings::music_only();
+        }
         if matches!(event, Event::Sessions) {
             watches.clear();
             for session in manager.GetSessions()? {
@@ -161,11 +194,14 @@ pub(super) fn listen(
             && cached
                 .as_ref()
                 .is_some_and(|active| Arc::ptr_eq(active, track))
-            && let Err(error) = perform(session, *action)
         {
-            eprintln!("Music command failed: {error}");
+            match perform(session, *action) {
+                Ok(true) => {}
+                Ok(false) => eprintln!("Music player did not accept {action:?}"),
+                Err(error) => eprintln!("Music command failed: {error}"),
+            }
         }
-        if let Some((session, info)) = choose(&watches, &manager, selected.as_ref()) {
+        if let Some((session, info)) = choose(&watches, &manager, selected.as_ref(), music_only) {
             let changed = selected.as_ref() != Some(session);
             if changed || cached.is_none() || matches!(event, Event::Track) {
                 selected = Some(session.clone());
@@ -223,12 +259,13 @@ pub(super) fn listen(
 fn metadata(session: &Session) -> Result<Track> {
     let properties = session.TryGetMediaPropertiesAsync()?.join()?;
     let title = properties.Title()?.to_string();
+    let album = properties.AlbumTitle().unwrap_or_default().to_string();
     let mut artist = properties.Artist()?.to_string();
     if artist.is_empty() {
         artist = properties.AlbumArtist().unwrap_or_default().to_string();
     }
     if artist.is_empty() {
-        artist = properties.AlbumTitle().unwrap_or_default().to_string();
+        artist.clone_from(&album);
     }
     let title = if title.is_empty() {
         session.SourceAppUserModelId()?.to_string()
@@ -238,6 +275,11 @@ fn metadata(session: &Session) -> Result<Track> {
     Ok(Track {
         title: title.chars().take(256).collect(),
         artist: artist.chars().take(256).collect(),
+        album: if album == artist {
+            String::new()
+        } else {
+            album.chars().take(256).collect()
+        },
         cover: artwork(&properties).ok().flatten(),
     })
 }
@@ -307,10 +349,27 @@ mod tests {
     use super::*;
     #[test]
     fn music_wins_over_video_and_idle_players() {
-        assert_eq!(
-            rank(Status::Playing, Some(MediaPlaybackType::Video), true, false),
-            None
-        );
+        let music = Some(MediaPlaybackType::Music);
+        for id in [
+            "helium.x.userdata.profile2",
+            "chrome",
+            "msedge.exe",
+            "firefox",
+            "youtube",
+            "twitch",
+            "308046b0af4a39cb",
+        ] {
+            assert!(!allowed(id, music, true));
+            assert!(allowed(id, music, false));
+        }
+        assert!(allowed(
+            "spotifyab.spotifymusic_zpdnekdrzrea0!spotify",
+            music,
+            true
+        ));
+        assert!(!allowed("unknown", None, true));
+        assert!(!allowed("player", Some(MediaPlaybackType::Video), true));
+        assert!(allowed("player", Some(MediaPlaybackType::Video), false));
         assert_eq!(rank(Status::Stopped, None, true, true), None);
         assert!(
             rank(Status::Playing, None, false, false)

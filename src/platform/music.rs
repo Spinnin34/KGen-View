@@ -26,6 +26,7 @@ use crate::{
     ui::{music::Bar, video::WM_CAPTURE_TOOLBAR_INPUT},
 };
 
+mod player;
 mod session;
 pub(crate) use session::COVER;
 
@@ -33,18 +34,21 @@ const CLASS: windows::core::PCWSTR = w!("KGenView.MusicHost");
 const UPDATE: u32 = WM_APP + 81;
 const CONFIG: u32 = WM_APP + 82;
 pub(crate) const TIMER: usize = 0x4b51;
+pub(crate) const CORNER_TIMER: usize = 0x4b52;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
     Previous,
     Toggle,
     Next,
+    Open,
 }
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Track {
     pub title: String,
     pub artist: String,
+    pub album: String,
     pub cover: Option<Vec<u8>>,
 }
 
@@ -58,6 +62,7 @@ pub(crate) struct View {
 enum Event {
     Sessions,
     Playback,
+    Filter,
     Track,
     Command(Action, Arc<Track>),
     Stop,
@@ -72,12 +77,16 @@ pub(crate) fn toggle() -> std::result::Result<(), String> {
     if enabled {
         start().inspect_err(|_| Settings::set_music_overlay(false))
     } else {
-        if let Ok(host) = unsafe { FindWindowW(CLASS, None) } {
-            unsafe { PostMessageW(Some(host), CONFIG, WPARAM(0), LPARAM(0)) }
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        refresh()
     }
+}
+
+pub(crate) fn refresh() -> std::result::Result<(), String> {
+    if let Ok(host) = unsafe { FindWindowW(CLASS, None) } {
+        unsafe { PostMessageW(Some(host), CONFIG, WPARAM(1), LPARAM(0)) }
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn start() -> std::result::Result<(), String> {
@@ -201,8 +210,16 @@ fn host() -> Result<()> {
                 if !Settings::music_overlay() {
                     break;
                 }
+                if message.wParam.0 != 0 {
+                    let _ = events.send(Event::Filter);
+                }
                 if let Some(bar) = &mut bar {
                     bar.relayout()?;
+                }
+            }
+            WM_TIMER if message.hwnd == hwnd && message.wParam.0 == CORNER_TIMER => {
+                if let Some(bar) = &mut bar {
+                    bar.check_corner()?;
                 }
             }
             WM_TIMER if message.hwnd == hwnd && message.wParam.0 == TIMER => {

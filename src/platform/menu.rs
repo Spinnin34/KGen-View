@@ -80,7 +80,7 @@ impl ThemedMenu {
     ) -> Result<Self, WinError> {
         let root = Popup::new()?;
         let bounds = MenuBounds::new(hwnd, anchor);
-        let cascades = matches!(index, 3 | OVERFLOW_MENU_INDEX);
+        let cascades = matches!(index, 3 | 4 | OVERFLOW_MENU_INDEX);
         let style = if high_contrast() {
             None
         } else {
@@ -459,14 +459,45 @@ impl ThemedMenu {
         )?;
 
         self.separator(options)?;
-        self.toggle(
+        let spanish = language == Language::Spanish;
+        let music = self.popup(
             options,
+            if spanish {
+                "Barra flotante de música"
+            } else {
+                "Floating music controls"
+            },
+        )?;
+        self.toggle(
+            music,
             cmd::MUSIC_OVERLAY,
-            match language {
-                Language::Spanish => "Barra flotante de música",
-                Language::English => "Floating music controls",
+            if spanish {
+                "Activar barra"
+            } else {
+                "Enable controls"
             },
             Settings::music_overlay(),
+        )?;
+        self.separator(music)?;
+        self.toggle(
+            music,
+            cmd::MUSIC_ONLY,
+            if spanish {
+                "Solo música (excluir navegadores)"
+            } else {
+                "Music only (exclude browsers)"
+            },
+            Settings::music_only(),
+        )?;
+        self.toggle(
+            music,
+            cmd::MUSIC_CORNER,
+            if spanish {
+                "Ocultar hasta acercar el ratón a la esquina"
+            } else {
+                "Hide until pointer reaches corner"
+            },
+            Settings::music_corner(),
         )?;
 
         let help = self.popup(self.root.0, tr(language, Text::Help))?;

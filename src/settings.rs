@@ -270,6 +270,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn music_only() -> bool {
+        read_dword("MusicOnly") != Some(0)
+    }
+
+    pub fn set_music_only(enabled: bool) {
+        write_dword("MusicOnly", u32::from(enabled));
+    }
+
+    pub fn music_corner() -> bool {
+        read_dword("MusicCorner") == Some(1)
+    }
+
+    pub fn set_music_corner(enabled: bool) {
+        write_dword("MusicCorner", u32::from(enabled));
+    }
+
     pub fn music_overlay() -> bool {
         read_dword("MusicOverlay") == Some(1)
     }

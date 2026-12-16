@@ -1,5 +1,9 @@
-//! Compact, non-activating media controls. No timer runs between transitions.
-use std::{sync::Arc, time::Instant};
+//! Compact, non-activating media controls. Only corner mode samples the pointer.
+use crate::settings::Settings;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use windows::{
     Win32::{
@@ -36,7 +40,7 @@ use super::{
     theme::rgb,
     video::{Layer, LayerKind, WM_CAPTURE_TOOLBAR_LEAVE, text_format},
 };
-use crate::platform::music::{Action, COVER, TIMER, Track, View};
+use crate::platform::music::{Action, CORNER_TIMER, COVER, TIMER, Track, View};
 
 const ICONS: [&[u8]; 5] = [
     include_bytes!("../../resources/capture-icons/previous.svg"),
@@ -58,9 +62,56 @@ enum Icon {
 const WIDTH: f32 = 310.0;
 const BUTTONS: [Action; 3] = [Action::Previous, Action::Toggle, Action::Next];
 
-fn button(i: usize) -> PxRect {
-    let x = 196.0 + i as f32 * 36.0;
-    PxRect::new(x, PAD + 6.0, x + 36.0, PAD + 42.0)
+const EXTRA_WIDTH: f32 = 66.0;
+const EXTRA_HEIGHT: f32 = 28.0;
+const TOUCH: i32 = 5;
+const GRACE: Duration = Duration::from_millis(750);
+
+fn corner(point: POINT) -> bool {
+    (0..TOUCH).contains(&point.x) && (0..TOUCH).contains(&point.y)
+}
+
+// Damped spring with a short overshoot. Both directions start at the
+// current size, even if the previous transition was interrupted.
+fn spring(t: f32) -> f32 {
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let x = t * 7.0;
+    1.0 - (-x).exp() * ((1.2 * x).cos() + (1.2 * x).sin() / 1.2)
+}
+
+fn button(i: usize, zoom: f32) -> PxRect {
+    let edge = 36.0 + 4.0 * zoom;
+    let x = WIDTH + EXTRA_WIDTH * zoom - 6.0 - (3 - i) as f32 * edge;
+    let top = PAD + (TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom - edge) / 2.0;
+    PxRect::new(x, top, x + edge, top + edge)
+}
+
+// Average a sparse grid of premultiplied BGRA samples once per cover.
+fn cover_tint(bytes: &[u8]) -> [u8; 3] {
+    let mut total = [0u32; 3];
+    let mut count = 0;
+    for pixel in bytes.as_chunks::<4>().0.iter().step_by(101) {
+        for (sum, &v) in total.iter_mut().zip(pixel[..3].iter().rev()) {
+            *sum += u32::from(v);
+        }
+        count += 1;
+    }
+    total.map(|sum| (sum / count.max(1)) as u8)
+}
+
+fn artwork(zoom: f32) -> PxRect {
+    let inset = 6.0 + 2.0 * zoom;
+    let end = TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom - inset;
+    PxRect::new(inset, PAD + inset, end, PAD + end)
+}
+
+struct Gesture {
+    start: POINT,
+    origin: POINT,
+    cover: bool,
+    moved: bool,
 }
 
 fn work_area() -> Result<RECT> {
@@ -96,6 +147,8 @@ enum Transition {
     Hide,
     Track,
     Playback,
+    Resize(f32),
+    Tuck,
 }
 
 pub(crate) struct Bar {
@@ -113,7 +166,14 @@ pub(crate) struct Bar {
     animation: Option<(Transition, Instant)>,
     hover: Option<usize>,
     pressed: Option<usize>,
-    drag: Option<(POINT, POINT)>,
+    drag: Option<Gesture>,
+    corner_mode: bool,
+    tucked: bool,
+    away: Option<Instant>,
+    expanded: bool,
+    zoom: f32,
+    large_title: IDWriteTextFormat,
+    tint: [u8; 3],
 }
 
 impl Bar {
@@ -153,16 +213,27 @@ impl Bar {
             hover: None,
             pressed: None,
             drag: None,
+            corner_mode: Settings::music_corner(),
+            tucked: false,
+            away: None,
+            expanded: false,
+            zoom: 0.0,
+            tint: [0; 3],
+            large_title: label(w!("Segoe UI Semibold"), 15.0)?,
         })
     }
 
     pub(crate) fn relayout(&mut self) -> Result<()> {
         let work = work_area()?;
-        if work == self.work && geometry(work, unsafe { GetDpiForSystem() }).0 == self.scale {
+        if self.corner_mode == Settings::music_corner()
+            && work == self.work
+            && geometry(work, unsafe { GetDpiForSystem() }).0 == self.scale
+        {
             return Ok(());
         }
         let view = self.view.clone();
         let hiding = matches!(self.animation, Some((Transition::Hide, _)));
+        self.stop_corner();
         *self = Self::new(self.host)?;
         if !hiding {
             self.update(view)?;
@@ -170,10 +241,77 @@ impl Bar {
         Ok(())
     }
 
+    fn stop_corner(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.host), CORNER_TIMER) };
+        self.away = None;
+        self.tucked = false;
+    }
+
+    pub(crate) fn check_corner(&mut self) -> Result<()> {
+        if !self.corner_mode
+            || self.view.is_none()
+            || matches!(self.animation, Some((Transition::Hide, _)))
+        {
+            return Ok(());
+        }
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_err() {
+            return Ok(());
+        }
+        self.pointer_at(point)
+    }
+
+    fn pointer_at(&mut self, point: POINT) -> Result<()> {
+        if corner(point) {
+            self.away = None;
+            if self.tucked || matches!(self.animation, Some((Transition::Tuck, _))) {
+                self.tucked = false;
+                self.animate(Transition::Show)?;
+            }
+        } else if !self.tucked && !matches!(self.animation, Some((Transition::Tuck, _))) {
+            let (width, height) = self.extent();
+            let inside = point.x >= self.origin.x
+                && point.x < self.origin.x + width
+                && point.y >= self.origin.y
+                && point.y < self.origin.y + height;
+            if inside || self.drag.is_some() || self.pressed.is_some() {
+                self.away = None;
+            } else if self.away.get_or_insert_with(Instant::now).elapsed() >= GRACE {
+                self.animate(Transition::Tuck)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn extent(&self) -> (i32, i32) {
+        (
+            self.size.cx + (self.zoom * EXTRA_WIDTH * self.scale).round() as i32,
+            self.size.cy + (self.zoom * EXTRA_HEIGHT * self.scale).round() as i32,
+        )
+    }
+
+    fn clamp_origin(&mut self) {
+        let (width, height) = self.extent();
+        self.origin.x = self.origin.x.clamp(
+            self.work.left,
+            (self.work.right - width).max(self.work.left),
+        );
+        self.origin.y = self.origin.y.clamp(
+            self.work.top,
+            (self.work.bottom - height).max(self.work.top),
+        );
+    }
+
     pub(crate) fn update(&mut self, view: Option<View>) -> Result<()> {
         let Some(view) = view else {
             if self.view.is_some() && !matches!(self.animation, Some((Transition::Hide, _))) {
-                self.animate(Transition::Hide)?;
+                let hidden = self.tucked;
+                self.stop_corner();
+                if hidden {
+                    self.finish(Transition::Hide)?;
+                } else {
+                    self.animate(Transition::Hide)?;
+                }
             }
             return Ok(());
         };
@@ -186,6 +324,8 @@ impl Bar {
         }
         if changed {
             self.pressed = None;
+            self.drag = None;
+            self.tint = cover_tint(view.track.cover.as_deref().unwrap_or_default());
             self.cover = view
                 .track
                 .cover
@@ -193,9 +333,19 @@ impl Bar {
                 .and_then(|bytes| self.bitmap(bytes).ok());
         }
         self.view = Some(view);
-        if showing {
+        if showing
+            && self.corner_mode
+            && unsafe { SetTimer(Some(self.host), CORNER_TIMER, 100, None) } != 0
+        {
+            self.finish(Transition::Tuck)
+        } else if self.tucked || matches!(self.animation, Some((Transition::Tuck, _))) {
+            Ok(())
+        } else if showing {
             self.animate(Transition::Show)
-        } else if matches!(self.animation, Some((Transition::Show, _))) {
+        } else if matches!(
+            self.animation,
+            Some((Transition::Show | Transition::Resize(_), _))
+        ) {
             self.draw()
         } else if changed {
             self.animate(Transition::Track)
@@ -242,20 +392,39 @@ impl Bar {
     fn finish(&mut self, kind: Transition) -> Result<()> {
         let _ = unsafe { KillTimer(Some(self.host), TIMER) };
         self.animation = None;
-        if matches!(kind, Transition::Hide) {
-            self.layer.hide();
-            self.view = None;
-            self.cover = None;
-            (self.hover, self.pressed, self.drag) = (None, None, None);
-            Ok(())
-        } else {
-            self.draw()
+        match kind {
+            Transition::Hide | Transition::Tuck => {
+                self.layer.hide();
+                if matches!(kind, Transition::Hide) {
+                    self.view = None;
+                    self.cover = None;
+                } else {
+                    self.tucked = true;
+                    self.origin = geometry(self.work, unsafe { GetDpiForSystem() }).2;
+                }
+                (self.hover, self.pressed, self.drag) = (None, None, None);
+                self.expanded = false;
+                self.zoom = 0.0;
+                self.away = None;
+                Ok(())
+            }
+            Transition::Resize(_) => {
+                self.zoom = if self.expanded { 1.0 } else { 0.0 };
+                self.clamp_origin();
+                self.draw()
+            }
+            _ => self.draw(),
         }
     }
 
     pub(crate) fn tick(&mut self) -> Result<()> {
         if let Some((kind, start)) = self.animation {
-            if start.elapsed().as_secs_f32() >= 0.265 {
+            let duration = if matches!(kind, Transition::Resize(_)) {
+                0.38
+            } else {
+                0.265
+            };
+            if start.elapsed().as_secs_f32() >= duration {
                 self.finish(kind)?;
             } else {
                 self.draw()?;
@@ -270,29 +439,35 @@ impl Bar {
         let Some(view) = &self.view else {
             return Ok(None);
         };
-        if matches!(self.animation, Some((Transition::Hide, _))) {
+        if self.tucked
+            || matches!(
+                self.animation,
+                Some((Transition::Hide | Transition::Tuck, _))
+            )
+        {
             return Ok(None);
         }
         let point = POINT {
             x: i32::from(lp.0 as i16),
             y: i32::from((lp.0 >> 16) as i16),
         };
-        let hit = (0..3).find(|&i| button(i).scaled(self.scale).contains(point));
+        let hit = (0..3).find(|&i| button(i, self.zoom).scaled(self.scale).contains(point));
         let before = (self.hover, self.pressed, self.origin);
         let mut action = None;
         let mut pointer = POINT::default();
         match msg {
             WM_MOUSEMOVE => {
-                if let Some((from, origin)) = self.drag {
+                if let Some(gesture) = &mut self.drag {
                     if unsafe { GetCursorPos(&mut pointer) }.is_ok() {
-                        self.origin.x = (origin.x + pointer.x - from.x).clamp(
-                            self.work.left,
-                            (self.work.right - self.size.cx).max(self.work.left),
-                        );
-                        self.origin.y = (origin.y + pointer.y - from.y).clamp(
-                            self.work.top,
-                            (self.work.bottom - self.size.cy).max(self.work.top),
-                        );
+                        let (dx, dy) = (pointer.x - gesture.start.x, pointer.y - gesture.start.y);
+                        gesture.moved |= dx.abs().max(dy.abs()) as f32 >= 4.0 * self.scale;
+                        if gesture.moved {
+                            self.origin = POINT {
+                                x: gesture.origin.x + dx,
+                                y: gesture.origin.y + dy,
+                            };
+                            self.clamp_origin();
+                        }
                     }
                 } else {
                     self.hover = hit;
@@ -302,11 +477,38 @@ impl Bar {
                 self.hover = hit;
                 self.pressed = hit.filter(|&i| view.enabled[i]);
                 if hit.is_none() && unsafe { GetCursorPos(&mut pointer) }.is_ok() {
-                    self.drag = Some((pointer, self.origin));
+                    self.drag = Some(Gesture {
+                        start: pointer,
+                        origin: self.origin,
+                        cover: artwork(self.zoom).scaled(self.scale).contains(point),
+                        moved: false,
+                    });
                 }
             }
             WM_LBUTTONUP => {
-                self.drag = None;
+                if let Some(gesture) = self.drag.take()
+                    && !gesture.moved
+                    && hit.is_none()
+                {
+                    let inside = PxRect::new(
+                        0.0,
+                        PAD,
+                        WIDTH + EXTRA_WIDTH * self.zoom,
+                        PAD + TOOLBAR_HEIGHT + EXTRA_HEIGHT * self.zoom,
+                    )
+                    .scaled(self.scale)
+                    .contains(point);
+                    if inside
+                        && gesture.cover == artwork(self.zoom).scaled(self.scale).contains(point)
+                    {
+                        if gesture.cover {
+                            return Ok(Some((Action::Open, view.track.clone())));
+                        }
+                        self.expanded = !self.expanded;
+                        self.animate(Transition::Resize(self.zoom))?;
+                        return Ok(None);
+                    }
+                }
                 self.hover = hit;
                 if let Some(i) = self
                     .pressed
@@ -327,6 +529,13 @@ impl Bar {
     }
 
     fn draw(&mut self) -> Result<()> {
+        if let Some((Transition::Resize(from), start)) = self.animation {
+            let target = if self.expanded { 1.0 } else { 0.0 };
+            self.zoom = (from + (target - from) * spring(start.elapsed().as_secs_f32() / 0.38))
+                .clamp(0.0, 1.08);
+            self.clamp_origin();
+        }
+        let zoom = self.zoom;
         let Some(view) = &self.view else {
             return Ok(());
         };
@@ -337,7 +546,8 @@ impl Bar {
             let elapsed = start.elapsed().as_secs_f32().min(0.265);
             let remaining = 1.0 - elapsed / 0.265;
             match kind {
-                Transition::Show | Transition::Hide => {
+                Transition::Resize(_) => {}
+                Transition::Show | Transition::Hide | Transition::Tuck => {
                     let seconds = if matches!(kind, Transition::Show) {
                         elapsed
                     } else {
@@ -357,9 +567,14 @@ impl Bar {
                 Transition::Playback => pulse = (std::f32::consts::PI * remaining).sin(),
             }
         }
+        // Keep the backing bitmap stable throughout the spring animation.
+        let canvas = SIZE {
+            cx: self.size.cx + (EXTRA_WIDTH * 1.1 * scale).ceil() as i32,
+            cy: self.size.cy + (EXTRA_HEIGHT * 1.1 * scale).ceil() as i32,
+        };
         let mut filter = |bytes: &mut [u8]| {
             if radius > 0 {
-                vertical_blur(bytes, self.size.cx as usize, radius);
+                vertical_blur(bytes, canvas.cx as usize, radius);
             }
             if opacity < 1.0 {
                 for b in bytes {
@@ -369,7 +584,7 @@ impl Bar {
         };
         self.layer.render_filtered(
             origin,
-            self.size,
+            canvas,
             |target| unsafe {
                 let brush = target.CreateSolidColorBrush(&rgb(0), None)?;
                 let fill = |area: PxRect, round: f32, color| {
@@ -390,10 +605,22 @@ impl Bar {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 };
-                let body = PxRect::new(0.0, PAD, WIDTH, PAD + TOOLBAR_HEIGHT);
-                fill(body, 15.0, 0x444444);
-                fill(body.inset(1.0), 14.0, 0x0c0c0c);
-                let cover = PxRect::new(6.0, PAD + 6.0, 42.0, PAD + 42.0).inset(pop * 4.0);
+                let body = PxRect::new(
+                    0.0,
+                    PAD,
+                    WIDTH + EXTRA_WIDTH * zoom,
+                    PAD + TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom,
+                );
+                fill(body, 15.0 + 5.0 * zoom, 0x444444);
+                let tone = self
+                    .tint
+                    .map(|channel| 12 + (f32::from(channel) * 0.13 * zoom) as u8);
+                fill(
+                    body.inset(1.0),
+                    14.0 + 5.0 * zoom,
+                    u32::from_be_bytes([0, tone[0], tone[1], tone[2]]),
+                );
+                let cover = artwork(zoom).inset(pop * 4.0);
                 if let Some(bitmap) = &self.cover {
                     target.DrawBitmap(
                         bitmap,
@@ -413,26 +640,42 @@ impl Bar {
                         0.9,
                     );
                 }
-                let left = 51.0 + pop * 7.0;
-                let middle = PAD
-                    + if view.track.artist.is_empty() {
-                        24.0
+                let left = cover.right + 9.0 + zoom * 3.0 + pop * 7.0;
+                let right = button(0, zoom).left - 4.0;
+                let album = !view.track.album.is_empty() && !view.track.artist.is_empty();
+                let middle = PAD + 24.0 + 14.0 * zoom
+                    - if view.track.artist.is_empty() {
+                        0.0
                     } else {
-                        16.0
+                        8.0 + if album { 10.0 * zoom } else { 2.0 * zoom }
                     };
                 text(
                     &view.track.title.encode_utf16().collect::<Vec<_>>(),
-                    &self.title,
-                    PxRect::new(left, middle - 10.0, 192.0, middle + 10.0),
+                    if zoom > 0.5 {
+                        &self.large_title
+                    } else {
+                        &self.title
+                    },
+                    PxRect::new(left, middle - 10.0, right, middle + 10.0),
                     0xfafafa,
                 );
                 if !view.track.artist.is_empty() {
+                    let line = middle + 16.0 + zoom * 3.0;
                     text(
                         &view.track.artist.encode_utf16().collect::<Vec<_>>(),
                         &self.artist,
-                        PxRect::new(left, PAD + 23.0, 192.0, PAD + 41.0),
+                        PxRect::new(left, line - 9.0, right, line + 9.0),
                         0xb2b2b6,
                     );
+                    if album && zoom > 0.55 {
+                        let tint = (12.0 + 135.0 * ((zoom - 0.55) / 0.45).min(1.0)) as u32;
+                        text(
+                            &view.track.album.encode_utf16().collect::<Vec<_>>(),
+                            &self.artist,
+                            PxRect::new(left, line + 8.0, right, line + 26.0),
+                            tint * 0x010101,
+                        );
+                    }
                 }
                 for (i, icon) in [
                     Icon::Previous,
@@ -446,7 +689,7 @@ impl Bar {
                 .into_iter()
                 .enumerate()
                 {
-                    let area = button(i);
+                    let area = button(i, zoom);
                     let enabled = view.enabled[i];
                     let hot = enabled && self.hover == Some(i);
                     let push = if self.pressed == Some(i) { 2.0 } else { 0.0 };
@@ -482,6 +725,23 @@ impl Bar {
 mod tests {
     use super::*;
     #[test]
+    fn corner_stays_tiny_and_expansion_settles() {
+        assert!(corner(POINT { x: 0, y: 0 }));
+        assert!(corner(POINT { x: 4, y: 4 }));
+        for (x, y) in [(0, 5), (5, 0), (-1, 0), (0, -1)] {
+            assert!(!corner(POINT { x, y }));
+        }
+        assert_eq!(spring(0.0), 0.0);
+        assert!(spring(0.38) > 1.0);
+        assert_eq!(spring(1.0), 1.0);
+        assert_eq!(cover_tint(&[12, 34, 56, 255]), [56, 34, 12]);
+        for zoom in [0.0, 0.5, 1.0, 1.08] {
+            assert!(artwork(zoom).right + 100.0 < button(0, zoom).left);
+            assert!(button(2, zoom).right < WIDTH + EXTRA_WIDTH * zoom);
+        }
+    }
+
+    #[test]
     fn fits_screen_and_matches_capture_height() {
         for dpi in [96, 120, 144, 192] {
             let work = RECT {
@@ -499,12 +759,12 @@ mod tests {
                 ((TOOLBAR_HEIGHT + 2.0 * PAD) * scale).round() as i32
             );
             for i in 0..3 {
-                let rect = button(i);
+                let rect = button(i, 0.0);
                 assert!(
                     rect.right < WIDTH && rect.top >= PAD && rect.bottom <= PAD + TOOLBAR_HEIGHT
                 );
                 if i > 0 {
-                    assert!(button(i - 1).right <= rect.left);
+                    assert!(button(i - 1, 0.0).right <= rect.left);
                 }
             }
         }
@@ -530,10 +790,12 @@ mod tests {
             )?
         };
         let mut bar = Bar::new(host)?;
+        bar.corner_mode = false;
         let view = View {
             track: Arc::new(Track {
                 title: "Luz de medianoche".into(),
                 artist: "Nora Vega".into(),
+                album: "Horizonte".into(),
                 cover: Some(vec![255; (COVER * COVER * 4) as usize]),
             }),
             playing: true,
@@ -543,7 +805,7 @@ mod tests {
         bar.finish(Transition::Show)?;
         assert!(bar.animation.is_none());
         for (i, expected) in BUTTONS.iter().enumerate() {
-            let rect = button(i).scaled(bar.scale);
+            let rect = button(i, 0.0).scaled(bar.scale);
             let point = LPARAM(
                 (((rect.top + rect.bottom) * 0.5) as isize) << 16
                     | ((rect.left + rect.right) * 0.5) as isize,
@@ -560,6 +822,34 @@ mod tests {
             bar.input(WM_LBUTTONDOWN, point)?;
             assert!(bar.input(WM_LBUTTONUP, LPARAM(0))?.is_none());
         }
+        let click = |bar: &mut Bar, x: f32| -> Result<Option<Action>> {
+            let at = LPARAM(((33.0 * bar.scale) as isize) << 16 | (x * bar.scale) as isize);
+            bar.input(WM_LBUTTONDOWN, at)?;
+            Ok(bar.input(WM_LBUTTONUP, at)?.map(|v| v.0))
+        };
+        assert_eq!(click(&mut bar, 24.0)?, Some(Action::Open));
+        assert_eq!(click(&mut bar, 110.0)?, None);
+        bar.finish(Transition::Resize(0.0))?;
+        assert!(bar.expanded && bar.zoom == 1.0);
+        assert_eq!(click(&mut bar, 110.0)?, None);
+        bar.finish(Transition::Resize(1.0))?;
+        assert!(!bar.expanded && bar.zoom == 0.0);
+        bar.update(None)?;
+        bar.finish(Transition::Hide)?;
+        bar.corner_mode = true;
+        bar.update(Some(view.clone()))?;
+        assert!(bar.tucked && !bar.layer.visible);
+        bar.pointer_at(POINT { x: 10, y: 2 })?;
+        assert!(bar.tucked);
+        bar.pointer_at(POINT::default())?;
+        bar.finish(Transition::Show)?;
+        assert!(!bar.tucked && bar.layer.visible);
+        bar.away = Some(Instant::now() - GRACE);
+        bar.pointer_at(POINT { x: 1000, y: 1000 })?;
+        bar.finish(Transition::Tuck)?;
+        assert!(bar.tucked && !bar.layer.visible && bar.view.is_some());
+        bar.pointer_at(POINT::default())?;
+        bar.finish(Transition::Show)?;
         bar.update(Some(View {
             playing: false,
             enabled: [false, true, false],
