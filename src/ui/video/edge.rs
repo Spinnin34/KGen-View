@@ -242,7 +242,7 @@ impl VolumeLayout {
 pub struct VolumePainter {
     scale: f32,
     percent: IDWriteTextFormat,
-    icon: IDWriteTextFormat,
+    icons: VideoIcons,
     brush: ID2D1SolidColorBrush,
 }
 
@@ -266,12 +266,7 @@ impl VolumePainter {
                     12.0 * scale,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?,
-                icon: text_format(
-                    &factory,
-                    w!("Segoe MDL2 Assets"),
-                    15.0 * scale,
-                    DWRITE_TEXT_ALIGNMENT_CENTER,
-                )?,
+                icons: VideoIcons::new(target, scale, 19.0)?,
                 brush: unsafe { target.CreateSolidColorBrush(&INK, None)? },
             });
         }
@@ -341,11 +336,11 @@ impl VolumePainter {
         if pressed == Some(VolumeHit::Mute) {
             fill(layout.mute, 5.0, rgb(0x555555));
         }
-        label(
-            &[speaker_glyph(preferences)],
+        painter.icons.draw(
+            target,
+            speaker_icon(preferences),
             layout.mute,
-            &painter.icon,
-            if preferences.muted { MUTED } else { INK },
+            if preferences.muted { 0.7 } else { 1.0 },
         );
         Ok(())
     }

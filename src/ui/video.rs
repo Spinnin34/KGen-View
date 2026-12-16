@@ -30,6 +30,8 @@ use crate::{
 use super::{layout::PxRect, theme::rgb};
 
 mod edge;
+mod icons;
+use icons::{Icon, VideoIcons};
 mod layer;
 mod menu;
 pub use edge::{EdgeLayout, EdgeZone, ProgressLine, VolumeHit, VolumeLayout, VolumePainter};
@@ -296,14 +298,14 @@ impl Model<'_> {
         }
     }
 
-    fn glyph(&self, action: Action) -> u16 {
+    fn icon(&self, action: Action) -> Icon {
         match action {
-            Action::Play if self.status.phase == Phase::Playing => 0xe769,
-            Action::Play => 0xe768,
-            Action::Volume => speaker_glyph(self.preferences),
-            Action::Fullscreen if self.fullscreen => 0xe73f,
-            Action::Fullscreen => 0xe740,
-            Action::More => 0xe713,
+            Action::Play if self.status.phase == Phase::Playing => Icon::Pause,
+            Action::Play => Icon::Play,
+            Action::Volume => speaker_icon(self.preferences),
+            Action::Fullscreen if self.fullscreen => Icon::Collapse,
+            Action::Fullscreen => Icon::Expand,
+            Action::More => Icon::Settings,
         }
     }
 
@@ -340,17 +342,17 @@ pub fn rate_label(rate: f32, language: Language) -> String {
 
 pub struct Painter {
     scale: f32,
-    icons: IDWriteTextFormat,
+    icons: VideoIcons,
     label: IDWriteTextFormat,
     brush: ID2D1SolidColorBrush,
     thumbnail: Option<(i64, usize, ID2D1Bitmap)>,
 }
 
-fn speaker_glyph(preferences: Preferences) -> u16 {
+fn speaker_icon(preferences: Preferences) -> Icon {
     if preferences.muted || preferences.volume == 0 {
-        0xe74f
+        Icon::Mute
     } else {
-        0xe767
+        Icon::Speaker
     }
 }
 
@@ -384,7 +386,7 @@ impl Painter {
             let format = |name, size, align| text_format(&factory, name, size * scale, align);
             Ok(Self {
                 scale,
-                icons: format(w!("Segoe MDL2 Assets"), 15.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                icons: VideoIcons::new(target, scale, 19.0)?,
                 label: format(w!("Segoe UI"), 11.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 brush: target.CreateSolidColorBrush(&rgb(0xf1f1f6), None)?,
                 thumbnail: None,
@@ -415,7 +417,6 @@ impl Painter {
         layout: &PanelLayout,
         model: &Model<'_>,
     ) {
-        const DISABLED: D2D1_COLOR_F = rgb(0x77777b);
         let scale = layout.scale;
         let brush = &self.brush;
         surface(target, brush, layout.play_surface, scale);
@@ -630,7 +631,6 @@ impl Painter {
             let highlighted =
                 model.hover == Some(Hit::Button(*button)) || model.focus == Some(*button);
             let pressed = model.pressed == Some(Hit::Button(*button)) && highlighted;
-            let color = if enabled { INK } else { DISABLED };
             unsafe {
                 let size = (rect.right - rect.left).min(rect.bottom - rect.top) * 0.5;
                 let x = (rect.left + rect.right) * 0.5;
@@ -657,7 +657,12 @@ impl Painter {
                     target.DrawRoundedRectangle(&button_shape, brush, 1.0, None);
                 }
             }
-            draw_chars(&[model.glyph(*button)], rect, &self.icons, &color);
+            self.icons.draw(
+                target,
+                model.icon(*button),
+                rect,
+                if enabled { 1.0 } else { 0.45 },
+            );
             if *button == Action::More && model.update_available {
                 unsafe {
                     brush.SetColor(&INK);

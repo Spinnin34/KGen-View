@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#fff">
+<path transform="rotate(0 12 12)" d="M5 2H10V5.5H5.5V10H2V5Q2 2 5 2Z"/>
+<path transform="rotate(90 12 12)" d="M5 2H10V5.5H5.5V10H2V5Q2 2 5 2Z"/>
+<path transform="rotate(180 12 12)" d="M5 2H10V5.5H5.5V10H2V5Q2 2 5 2Z"/>
+<path transform="rotate(270 12 12)" d="M5 2H10V5.5H5.5V10H2V5Q2 2 5 2Z"/>
+</svg>

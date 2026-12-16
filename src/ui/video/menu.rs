@@ -380,7 +380,7 @@ struct MenuPainter {
     title: IDWriteTextFormat,
     text: IDWriteTextFormat,
     detail: IDWriteTextFormat,
-    icons: IDWriteTextFormat,
+    icons: VideoIcons,
     brush: ID2D1SolidColorBrush,
 }
 
@@ -408,12 +408,7 @@ impl MenuPainter {
                 11.5 * scale,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?,
-            icons: text_format(
-                &factory,
-                w!("Segoe MDL2 Assets"),
-                11.0 * scale,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            )?,
+            icons: VideoIcons::new(target, scale, 15.0)?,
             brush: unsafe { target.CreateSolidColorBrush(&INK, None)? },
         })
     }
@@ -472,13 +467,13 @@ impl MenuPainter {
         if highlight == Some(MenuHit::Close) {
             fill(close, rgb(PALETTE.hover), 5.0);
         }
-        text(&[0xe711], close, &self.icons, rgb(PALETTE.muted));
+        self.icons.draw(target, Icon::Close, close, 0.75);
         if back {
             let back = r(7.0, 7.0, 37.0, 36.0);
             if highlight == Some(MenuHit::Back) {
                 fill(back, rgb(PALETTE.hover), 5.0);
             }
-            text(&[0xe72b], back, &self.icons, rgb(PALETTE.muted));
+            self.icons.draw(target, Icon::Back, back, 0.75);
         }
         text(
             &title.encode_utf16().collect::<Vec<_>>(),
@@ -523,24 +518,11 @@ impl MenuPainter {
                     rgb(PALETTE.muted),
                 );
             }
-            let glyph = if row.selected {
-                Some(0xe73e)
+            let marker = r(right - 31.0, top, right - 13.0, bottom);
+            if row.selected {
+                self.icons.draw(target, Icon::Check, marker, 1.0);
             } else if matches!(row.command, MenuCommand::Page(_)) {
-                Some(0xe76c)
-            } else {
-                None
-            };
-            if let Some(glyph) = glyph {
-                text(
-                    &[glyph],
-                    r(right - 31.0, top, right - 13.0, bottom),
-                    &self.icons,
-                    rgb(if row.selected {
-                        PALETTE.accent
-                    } else {
-                        PALETTE.muted
-                    }),
-                );
+                self.icons.draw(target, Icon::Chevron, marker, 0.75);
             }
         }
         if rows.len() > layout.visible_rows {
