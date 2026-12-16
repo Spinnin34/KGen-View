@@ -62,8 +62,7 @@ enum Icon {
 const WIDTH: f32 = 310.0;
 const BUTTONS: [Action; 3] = [Action::Previous, Action::Toggle, Action::Next];
 
-const EXTRA_WIDTH: f32 = 66.0;
-const EXTRA_HEIGHT: f32 = 28.0;
+const EXTRA_HEIGHT: f32 = 366.0;
 const TOUCH: i32 = 5;
 const GRACE: Duration = Duration::from_millis(750);
 
@@ -82,28 +81,15 @@ fn spring(t: f32) -> f32 {
 }
 
 fn button(i: usize, zoom: f32) -> PxRect {
-    let edge = 36.0 + 4.0 * zoom;
-    let x = WIDTH + EXTRA_WIDTH * zoom - 6.0 - (3 - i) as f32 * edge;
-    let top = PAD + (TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom - edge) / 2.0;
+    let edge = 36.0 + 10.0 * zoom;
+    let x = 196.0 - 138.0 * zoom + i as f32 * (36.0 + 38.0 * zoom);
+    let top = PAD + 6.0 + 348.0 * zoom;
     PxRect::new(x, top, x + edge, top + edge)
 }
 
-// Average a sparse grid of premultiplied BGRA samples once per cover.
-fn cover_tint(bytes: &[u8]) -> [u8; 3] {
-    let mut total = [0u32; 3];
-    let mut count = 0;
-    for pixel in bytes.as_chunks::<4>().0.iter().step_by(101) {
-        for (sum, &v) in total.iter_mut().zip(pixel[..3].iter().rev()) {
-            *sum += u32::from(v);
-        }
-        count += 1;
-    }
-    total.map(|sum| (sum / count.max(1)) as u8)
-}
-
 fn artwork(zoom: f32) -> PxRect {
-    let inset = 6.0 + 2.0 * zoom;
-    let end = TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom - inset;
+    let inset = 6.0 + 10.0 * zoom;
+    let end = inset + 36.0 + 242.0 * zoom.min(1.0);
     PxRect::new(inset, PAD + inset, end, PAD + end)
 }
 
@@ -128,8 +114,12 @@ fn work_area() -> Result<RECT> {
 }
 
 fn geometry(work: RECT, dpi: u32) -> (f32, SIZE, POINT) {
-    let scale =
-        (dpi.max(96) as f32 / 96.0).min((work.right - work.left - 16).max(1) as f32 / WIDTH);
+    let scale = (dpi.max(96) as f32 / 96.0)
+        .min((work.right - work.left - 16).max(1) as f32 / WIDTH)
+        .min(
+            (work.bottom - work.top - 16).max(1) as f32
+                / (TOOLBAR_HEIGHT + EXTRA_HEIGHT * 1.08 + PAD * 2.0),
+        );
     let size = SIZE {
         cx: (WIDTH * scale).round() as i32,
         cy: ((TOOLBAR_HEIGHT + 2.0 * PAD) * scale).round() as i32,
@@ -173,7 +163,7 @@ pub(crate) struct Bar {
     expanded: bool,
     zoom: f32,
     large_title: IDWriteTextFormat,
-    tint: [u8; 3],
+    large_artist: IDWriteTextFormat,
 }
 
 impl Bar {
@@ -218,8 +208,8 @@ impl Bar {
             away: None,
             expanded: false,
             zoom: 0.0,
-            tint: [0; 3],
-            large_title: label(w!("Segoe UI Semibold"), 15.0)?,
+            large_title: label(w!("Segoe UI Semibold"), 19.0)?,
+            large_artist: label(w!("Segoe UI"), 14.0)?,
         })
     }
 
@@ -285,7 +275,7 @@ impl Bar {
 
     fn extent(&self) -> (i32, i32) {
         (
-            self.size.cx + (self.zoom * EXTRA_WIDTH * self.scale).round() as i32,
+            self.size.cx,
             self.size.cy + (self.zoom * EXTRA_HEIGHT * self.scale).round() as i32,
         )
     }
@@ -325,7 +315,6 @@ impl Bar {
         if changed {
             self.pressed = None;
             self.drag = None;
-            self.tint = cover_tint(view.track.cover.as_deref().unwrap_or_default());
             self.cover = view
                 .track
                 .cover
@@ -493,7 +482,7 @@ impl Bar {
                     let inside = PxRect::new(
                         0.0,
                         PAD,
-                        WIDTH + EXTRA_WIDTH * self.zoom,
+                        WIDTH,
                         PAD + TOOLBAR_HEIGHT + EXTRA_HEIGHT * self.zoom,
                     )
                     .scaled(self.scale)
@@ -568,9 +557,13 @@ impl Bar {
             }
         }
         // Keep the backing bitmap stable throughout the spring animation.
-        let canvas = SIZE {
-            cx: self.size.cx + (EXTRA_WIDTH * 1.1 * scale).ceil() as i32,
-            cy: self.size.cy + (EXTRA_HEIGHT * 1.1 * scale).ceil() as i32,
+        let canvas = if zoom == 0.0 && !self.expanded {
+            self.size
+        } else {
+            SIZE {
+                cx: self.size.cx,
+                cy: self.size.cy + (EXTRA_HEIGHT * 1.1 * scale).ceil() as i32,
+            }
         };
         let mut filter = |bytes: &mut [u8]| {
             if radius > 0 {
@@ -605,21 +598,9 @@ impl Bar {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 };
-                let body = PxRect::new(
-                    0.0,
-                    PAD,
-                    WIDTH + EXTRA_WIDTH * zoom,
-                    PAD + TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom,
-                );
+                let body = PxRect::new(0.0, PAD, WIDTH, PAD + TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom);
                 fill(body, 15.0 + 5.0 * zoom, 0x444444);
-                let tone = self
-                    .tint
-                    .map(|channel| 12 + (f32::from(channel) * 0.13 * zoom) as u8);
-                fill(
-                    body.inset(1.0),
-                    14.0 + 5.0 * zoom,
-                    u32::from_be_bytes([0, tone[0], tone[1], tone[2]]),
-                );
+                fill(body.inset(1.0), 14.0 + 5.0 * zoom, 0x0c0c0c);
                 let cover = artwork(zoom).inset(pop * 4.0);
                 if let Some(bitmap) = &self.cover {
                     target.DrawBitmap(
@@ -630,50 +611,62 @@ impl Bar {
                         None,
                     );
                 } else {
-                    fill(cover, 8.0, 0x2a292e);
+                    fill(cover, 8.0 + 16.0 * zoom, 0x292929);
                     draw_cell(
                         target,
                         &self.icons,
                         Icon::Note as u32,
                         false,
-                        cover.inset(9.0).scaled(scale),
+                        cover.inset(9.0 + 68.0 * zoom).scaled(scale),
                         0.9,
                     );
                 }
-                let left = cover.right + 9.0 + zoom * 3.0 + pop * 7.0;
-                let right = button(0, zoom).left - 4.0;
-                let album = !view.track.album.is_empty() && !view.track.artist.is_empty();
-                let middle = PAD + 24.0 + 14.0 * zoom
-                    - if view.track.artist.is_empty() {
-                        0.0
+                // Fade the compact labels before the cover reaches them. The
+                // expanded labels follow the lower edge of the artwork.
+                let large = zoom > 0.5;
+                let visible = if large {
+                    ((zoom - 0.89) / 0.11).clamp(0.0, 1.0)
+                } else {
+                    (1.0 - zoom * 5.0).max(0.0)
+                };
+                if visible > 0.0 {
+                    let left = if large { 19.0 } else { cover.right + 9.0 } + pop * 7.0;
+                    let right = if large { WIDTH - 19.0 } else { 192.0 };
+                    let subtitle = if large && !view.track.album.is_empty() {
+                        std::borrow::Cow::Owned(format!(
+                            "{} · {}",
+                            view.track.artist, view.track.album
+                        ))
                     } else {
-                        8.0 + if album { 10.0 * zoom } else { 2.0 * zoom }
+                        std::borrow::Cow::Borrowed(view.track.artist.as_str())
                     };
-                text(
-                    &view.track.title.encode_utf16().collect::<Vec<_>>(),
-                    if zoom > 0.5 {
-                        &self.large_title
+                    let middle = if large {
+                        button(0, zoom).top - 38.0
                     } else {
-                        &self.title
-                    },
-                    PxRect::new(left, middle - 10.0, right, middle + 10.0),
-                    0xfafafa,
-                );
-                if !view.track.artist.is_empty() {
-                    let line = middle + 16.0 + zoom * 3.0;
+                        PAD + 16.0
+                    } + if subtitle.is_empty() { 9.0 } else { 0.0 };
+                    let gray = |v: f32| ((12.0 + (v - 12.0) * visible) as u32) * 0x010101;
                     text(
-                        &view.track.artist.encode_utf16().collect::<Vec<_>>(),
-                        &self.artist,
-                        PxRect::new(left, line - 9.0, right, line + 9.0),
-                        0xb2b2b6,
+                        &view.track.title.encode_utf16().collect::<Vec<_>>(),
+                        if large {
+                            &self.large_title
+                        } else {
+                            &self.title
+                        },
+                        PxRect::new(left, middle - 13.0, right, middle + 13.0),
+                        gray(250.0),
                     );
-                    if album && zoom > 0.55 {
-                        let tint = (12.0 + 135.0 * ((zoom - 0.55) / 0.45).min(1.0)) as u32;
+                    if !subtitle.is_empty() {
+                        let line = middle + if large { 21.0 } else { 16.0 };
                         text(
-                            &view.track.album.encode_utf16().collect::<Vec<_>>(),
-                            &self.artist,
-                            PxRect::new(left, line + 8.0, right, line + 26.0),
-                            tint * 0x010101,
+                            &subtitle.encode_utf16().collect::<Vec<_>>(),
+                            if large {
+                                &self.large_artist
+                            } else {
+                                &self.artist
+                            },
+                            PxRect::new(left, line - 10.0, right, line + 10.0),
+                            gray(176.0),
                         );
                     }
                 }
@@ -700,7 +693,11 @@ impl Bar {
                             if push > 0.0 { 0xbcbcbc } else { 0xf6f6f6 },
                         );
                     }
-                    let pad = if i == 1 { 10.0 - pulse } else { 9.0 };
+                    let pad = if i == 1 {
+                        10.0 - pulse
+                    } else {
+                        9.0 + 3.0 * zoom
+                    };
                     draw_cell(
                         target,
                         &self.icons,
@@ -734,10 +731,17 @@ mod tests {
         assert_eq!(spring(0.0), 0.0);
         assert!(spring(0.38) > 1.0);
         assert_eq!(spring(1.0), 1.0);
-        assert_eq!(cover_tint(&[12, 34, 56, 255]), [56, 34, 12]);
+        let full = artwork(1.0);
+        assert_eq!(
+            (full.right - full.left, full.bottom - full.top),
+            (278.0, 278.0)
+        );
         for zoom in [0.0, 0.5, 1.0, 1.08] {
-            assert!(artwork(zoom).right + 100.0 < button(0, zoom).left);
-            assert!(button(2, zoom).right < WIDTH + EXTRA_WIDTH * zoom);
+            assert!(
+                artwork(zoom).right < button(0, zoom).left
+                    || artwork(zoom).bottom < button(0, zoom).top
+            );
+            assert!(button(2, zoom).right < WIDTH);
         }
     }
 
@@ -831,7 +835,11 @@ mod tests {
         assert_eq!(click(&mut bar, 110.0)?, None);
         bar.finish(Transition::Resize(0.0))?;
         assert!(bar.expanded && bar.zoom == 1.0);
-        assert_eq!(click(&mut bar, 110.0)?, None);
+        assert_eq!(click(&mut bar, 110.0)?, Some(Action::Open));
+        let caption = LPARAM(((327.0 * bar.scale) as isize) << 16 | (110.0 * bar.scale) as isize);
+        bar.input(WM_LBUTTONDOWN, caption)?;
+        assert!(bar.input(WM_LBUTTONUP, caption)?.is_none());
+        assert!(!bar.expanded);
         bar.finish(Transition::Resize(1.0))?;
         assert!(!bar.expanded && bar.zoom == 0.0);
         bar.update(None)?;

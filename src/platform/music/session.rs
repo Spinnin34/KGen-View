@@ -299,7 +299,7 @@ fn artwork(properties: &Properties) -> Result<Option<Vec<u8>>> {
     Ok(decode_cover(&bytes))
 }
 
-pub(crate) const COVER: u32 = 96;
+pub(crate) const COVER: u32 = 320;
 
 fn decode_cover(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
@@ -391,9 +391,9 @@ mod tests {
             .write_to(&mut bytes, image::ImageFormat::Png)
             .unwrap();
         let cover = decode_cover(bytes.get_ref()).unwrap();
-        assert_eq!(cover.len(), 96 * 96 * 4);
+        assert_eq!(cover.len(), (COVER * COVER * 4) as usize);
         assert_eq!(&cover[..4], &[0; 4]);
-        let center = 48 * 97 * 4;
+        let center = (COVER / 2 * (COVER + 1) * 4) as usize;
         assert_eq!(&cover[center..center + 4], &[0, 0, 128, 128]);
         assert!(decode_cover(b"invalid").is_none());
     }
