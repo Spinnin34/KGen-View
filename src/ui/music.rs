@@ -15,7 +15,8 @@ use windows::{
                 D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1Bitmap,
             },
             DirectWrite::{
-                DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
+                DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
                 DWRITE_TRIMMING_GRANULARITY_CHARACTER, IDWriteTextFormat,
             },
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -62,7 +63,8 @@ enum Icon {
 const WIDTH: f32 = 310.0;
 const BUTTONS: [Action; 3] = [Action::Previous, Action::Toggle, Action::Next];
 
-const EXTRA_HEIGHT: f32 = 366.0;
+const EXTRA_WIDTH: f32 = 80.0;
+const EXTRA_HEIGHT: f32 = 118.0;
 const TOUCH: i32 = 5;
 const GRACE: Duration = Duration::from_millis(750);
 
@@ -82,14 +84,14 @@ fn spring(t: f32) -> f32 {
 
 fn button(i: usize, zoom: f32) -> PxRect {
     let edge = 36.0 + 10.0 * zoom;
-    let x = 196.0 - 138.0 * zoom + i as f32 * (36.0 + 38.0 * zoom);
-    let top = PAD + 6.0 + 348.0 * zoom;
+    let x = 196.0 - 11.0 * zoom + i as f32 * (36.0 + 28.0 * zoom);
+    let top = PAD + 6.0 + 87.0 * zoom;
     PxRect::new(x, top, x + edge, top + edge)
 }
 
 fn artwork(zoom: f32) -> PxRect {
-    let inset = 6.0 + 10.0 * zoom;
-    let end = inset + 36.0 + 242.0 * zoom.min(1.0);
+    let inset = 6.0 + 6.0 * zoom;
+    let end = inset + 36.0 + 106.0 * zoom;
     PxRect::new(inset, PAD + inset, end, PAD + end)
 }
 
@@ -115,7 +117,7 @@ fn work_area() -> Result<RECT> {
 
 fn geometry(work: RECT, dpi: u32) -> (f32, SIZE, POINT) {
     let scale = (dpi.max(96) as f32 / 96.0)
-        .min((work.right - work.left - 16).max(1) as f32 / WIDTH)
+        .min((work.right - work.left - 16).max(1) as f32 / (WIDTH + EXTRA_WIDTH * 1.08))
         .min(
             (work.bottom - work.top - 16).max(1) as f32
                 / (TOOLBAR_HEIGHT + EXTRA_HEIGHT * 1.08 + PAD * 2.0),
@@ -175,8 +177,8 @@ impl Bar {
         let layer = Layer::new(host, factory, LayerKind::Capture)?;
         let cell = super::icons::cell_size(scale);
         let icons = atlas(cell, &variants(&ICONS, cell)?, layer.target())?;
-        let label = |name, size| -> Result<_> {
-            let font = text_format(fonts, name, size * scale, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        let label = |name, size, align| -> Result<_> {
+            let font = text_format(fonts, name, size * scale, align)?;
             let trimming = DWRITE_TRIMMING {
                 granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                 ..Default::default()
@@ -194,8 +196,8 @@ impl Bar {
             scale,
             size,
             origin,
-            title: label(w!("Segoe UI Semibold"), 13.0)?,
-            artist: label(w!("Segoe UI"), 11.5)?,
+            title: label(w!("Segoe UI Semibold"), 13.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+            artist: label(w!("Segoe UI"), 11.5, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             icons,
             cover: None,
             view: None,
@@ -208,8 +210,8 @@ impl Bar {
             away: None,
             expanded: false,
             zoom: 0.0,
-            large_title: label(w!("Segoe UI Semibold"), 19.0)?,
-            large_artist: label(w!("Segoe UI"), 14.0)?,
+            large_title: label(w!("Segoe UI Semibold"), 18.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            large_artist: label(w!("Segoe UI"), 14.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
         })
     }
 
@@ -275,7 +277,7 @@ impl Bar {
 
     fn extent(&self) -> (i32, i32) {
         (
-            self.size.cx,
+            self.size.cx + (self.zoom * EXTRA_WIDTH * self.scale).round() as i32,
             self.size.cy + (self.zoom * EXTRA_HEIGHT * self.scale).round() as i32,
         )
     }
@@ -482,7 +484,7 @@ impl Bar {
                     let inside = PxRect::new(
                         0.0,
                         PAD,
-                        WIDTH,
+                        WIDTH + EXTRA_WIDTH * self.zoom,
                         PAD + TOOLBAR_HEIGHT + EXTRA_HEIGHT * self.zoom,
                     )
                     .scaled(self.scale)
@@ -561,7 +563,7 @@ impl Bar {
             self.size
         } else {
             SIZE {
-                cx: self.size.cx,
+                cx: self.size.cx + (EXTRA_WIDTH * 1.1 * scale).ceil() as i32,
                 cy: self.size.cy + (EXTRA_HEIGHT * 1.1 * scale).ceil() as i32,
             }
         };
@@ -598,7 +600,12 @@ impl Bar {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 };
-                let body = PxRect::new(0.0, PAD, WIDTH, PAD + TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom);
+                let body = PxRect::new(
+                    0.0,
+                    PAD,
+                    WIDTH + EXTRA_WIDTH * zoom,
+                    PAD + TOOLBAR_HEIGHT + EXTRA_HEIGHT * zoom,
+                );
                 fill(body, 15.0 + 5.0 * zoom, 0x444444);
                 fill(body.inset(1.0), 14.0 + 5.0 * zoom, 0x0c0c0c);
                 let cover = artwork(zoom).inset(pop * 4.0);
@@ -611,27 +618,31 @@ impl Bar {
                         None,
                     );
                 } else {
-                    fill(cover, 8.0 + 16.0 * zoom, 0x292929);
+                    fill(cover, 8.0 + 7.0 * zoom, 0x292929);
                     draw_cell(
                         target,
                         &self.icons,
                         Icon::Note as u32,
                         false,
-                        cover.inset(9.0 + 68.0 * zoom).scaled(scale),
+                        cover.inset(9.0 + 39.0 * zoom).scaled(scale),
                         0.9,
                     );
                 }
-                // Fade the compact labels before the cover reaches them. The
-                // expanded labels follow the lower edge of the artwork.
-                let large = zoom > 0.5;
+                // Crossfade between the compact row and the centered labels
+                // as the controls move below the title.
+                let large = zoom > 0.54;
                 let visible = if large {
-                    ((zoom - 0.89) / 0.11).clamp(0.0, 1.0)
+                    ((zoom - 0.73) / 0.25).clamp(0.0, 1.0)
                 } else {
-                    (1.0 - zoom * 5.0).max(0.0)
+                    (1.0 - zoom / 0.54).max(0.0)
                 };
                 if visible > 0.0 {
-                    let left = if large { 19.0 } else { cover.right + 9.0 } + pop * 7.0;
-                    let right = if large { WIDTH - 19.0 } else { 192.0 };
+                    let left = cover.right + 9.0 + zoom * 7.0 + pop * 7.0;
+                    let right = if large {
+                        body.right - 16.0
+                    } else {
+                        button(0, zoom).left - 4.0
+                    };
                     let subtitle = if large && !view.track.album.is_empty() {
                         std::borrow::Cow::Owned(format!(
                             "{} · {}",
@@ -641,7 +652,7 @@ impl Bar {
                         std::borrow::Cow::Borrowed(view.track.artist.as_str())
                     };
                     let middle = if large {
-                        button(0, zoom).top - 38.0
+                        PAD + 16.0 + 26.0 * zoom
                     } else {
                         PAD + 16.0
                     } + if subtitle.is_empty() { 9.0 } else { 0.0 };
@@ -657,7 +668,7 @@ impl Bar {
                         gray(250.0),
                     );
                     if !subtitle.is_empty() {
-                        let line = middle + if large { 21.0 } else { 16.0 };
+                        let line = middle + if large { 23.0 } else { 16.0 };
                         text(
                             &subtitle.encode_utf16().collect::<Vec<_>>(),
                             if large {
@@ -734,14 +745,14 @@ mod tests {
         let full = artwork(1.0);
         assert_eq!(
             (full.right - full.left, full.bottom - full.top),
-            (278.0, 278.0)
+            (142.0, 142.0)
         );
         for zoom in [0.0, 0.5, 1.0, 1.08] {
             assert!(
                 artwork(zoom).right < button(0, zoom).left
                     || artwork(zoom).bottom < button(0, zoom).top
             );
-            assert!(button(2, zoom).right < WIDTH);
+            assert!(button(2, zoom).right < WIDTH + EXTRA_WIDTH * zoom);
         }
     }
 
@@ -836,7 +847,7 @@ mod tests {
         bar.finish(Transition::Resize(0.0))?;
         assert!(bar.expanded && bar.zoom == 1.0);
         assert_eq!(click(&mut bar, 110.0)?, Some(Action::Open));
-        let caption = LPARAM(((327.0 * bar.scale) as isize) << 16 | (110.0 * bar.scale) as isize);
+        let caption = LPARAM(((52.0 * bar.scale) as isize) << 16 | (250.0 * bar.scale) as isize);
         bar.input(WM_LBUTTONDOWN, caption)?;
         assert!(bar.input(WM_LBUTTONUP, caption)?.is_none());
         assert!(!bar.expanded);
