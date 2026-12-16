@@ -35,8 +35,8 @@ use windows::{
 use super::{
     layout::PxRect,
     screenshot::{
-        PAD, TOOLBAR_HEIGHT, ToolbarResources, animations_enabled, atlas, draw_cell, entrance,
-        variants, vertical_blur,
+        PAD, TOOLBAR_HEIGHT, ToolbarResources, animations_enabled, atlas, draw_cell, variants,
+        vertical_blur,
     },
     theme::rgb,
     video::{Layer, LayerKind, WM_CAPTURE_TOOLBAR_LEAVE, text_format},
@@ -66,8 +66,7 @@ const BUTTONS: [Action; 3] = [Action::Previous, Action::Toggle, Action::Next];
 const EXTRA_WIDTH: f32 = 80.0;
 const EXTRA_HEIGHT: f32 = 118.0;
 const TOUCH: i32 = 5;
-const GRACE: Duration = Duration::from_millis(750);
-const TRACK_PREVIEW: Duration = Duration::from_secs(3);
+const HIDE_DELAY: Duration = Duration::from_secs(3);
 
 // Players can send new metadata while still reporting Paused or Changing.
 // Keep the previous song until playback starts, ignoring artwork refreshes.
@@ -163,6 +162,37 @@ enum Transition {
     Playback,
     Resize(f32),
     Tuck,
+}
+
+impl Transition {
+    fn seconds(self) -> f32 {
+        match self {
+            Self::Show => 0.34,
+            Self::Tuck | Self::Hide => 0.205,
+            Self::Resize(_) => 0.38,
+            Self::Track | Self::Playback => 0.265,
+        }
+    }
+
+    fn progress(self, start: Instant) -> f32 {
+        (start.elapsed().as_secs_f32() / self.seconds()).min(1.0)
+    }
+}
+
+// Both directions follow the same path so a returning pointer can reverse
+// the slide without a jump in position, sharpness or opacity.
+fn slide(visible: f32, scale: f32) -> (i32, i32, usize, f32) {
+    let u = 1.0 - visible;
+    let x = 56.0 * u * u * (1.15 - 2.15 * u);
+    let y = -7.0 * u * u * u;
+    let blur = 4.0 * (1.0 - visible * 2.5).max(0.0);
+    let fade = (visible * 2.0).min(1.0);
+    (
+        (x * scale).round() as i32,
+        (y * scale).round() as i32,
+        (blur * scale).round() as usize,
+        fade * fade * (3.0 - 2.0 * fade),
+    )
 }
 
 pub(crate) struct Bar {
@@ -279,26 +309,30 @@ impl Bar {
     }
 
     fn pointer_at(&mut self, point: POINT) -> Result<()> {
-        if corner(point) {
-            self.hide_at = None;
-            if self.tucked || matches!(self.animation, Some((Transition::Tuck, _))) {
-                self.tucked = false;
-                self.animate(Transition::Show)?;
+        if self.tucked && !corner(point) {
+            return Ok(());
+        }
+        let (width, height) = self.extent();
+        let inside = point.x >= self.origin.x
+            && point.x < self.origin.x + width
+            && point.y >= self.origin.y
+            && point.y < self.origin.y + height;
+        if corner(point) || inside || self.drag.is_some() || self.pressed.is_some() {
+            self.hold_open()?;
+        } else if !matches!(self.animation, Some((Transition::Tuck, _))) {
+            let now = Instant::now();
+            if now >= *self.hide_at.get_or_insert(now + HIDE_DELAY) {
+                self.animate(Transition::Tuck)?;
             }
-        } else if !self.tucked && !matches!(self.animation, Some((Transition::Tuck, _))) {
-            let (width, height) = self.extent();
-            let inside = point.x >= self.origin.x
-                && point.x < self.origin.x + width
-                && point.y >= self.origin.y
-                && point.y < self.origin.y + height;
-            if inside || self.drag.is_some() || self.pressed.is_some() {
-                self.hide_at = None;
-            } else {
-                let now = Instant::now();
-                if now >= *self.hide_at.get_or_insert(now + GRACE) {
-                    self.animate(Transition::Tuck)?;
-                }
-            }
+        }
+        Ok(())
+    }
+
+    fn hold_open(&mut self) -> Result<()> {
+        self.hide_at = None;
+        if self.tucked || matches!(self.animation, Some((Transition::Tuck, _))) {
+            self.tucked = false;
+            self.animate(Transition::Show)?;
         }
         Ok(())
     }
@@ -356,7 +390,7 @@ impl Bar {
         if preview {
             // Reuse the corner timer. Rapid skips extend the preview without
             // replaying the entrance while the bar is already visible.
-            self.hide_at = Some(Instant::now() + TRACK_PREVIEW);
+            self.hide_at = Some(Instant::now() + HIDE_DELAY);
             if self.tucked || matches!(self.animation, Some((Transition::Tuck, _))) {
                 self.tucked = false;
                 return self.animate(Transition::Show);
@@ -411,7 +445,18 @@ impl Bar {
 
     fn animate(&mut self, kind: Transition) -> Result<()> {
         if animations_enabled() && unsafe { SetTimer(Some(self.host), TIMER, 15, None) } != 0 {
-            self.animation = Some((kind, Instant::now()));
+            let mut start = Instant::now();
+            if let Some((previous, since)) = self.animation
+                && matches!(
+                    (previous, kind),
+                    (Transition::Tuck | Transition::Hide, Transition::Show)
+                        | (Transition::Show, Transition::Hide | Transition::Tuck)
+                )
+            {
+                let elapsed = (1.0 - previous.progress(since)) * kind.seconds();
+                start -= Duration::from_secs_f32(elapsed);
+            }
+            self.animation = Some((kind, start));
             self.draw()
         } else {
             self.finish(kind)
@@ -448,12 +493,7 @@ impl Bar {
 
     pub(crate) fn tick(&mut self) -> Result<()> {
         if let Some((kind, start)) = self.animation {
-            let duration = if matches!(kind, Transition::Resize(_)) {
-                0.38
-            } else {
-                0.265
-            };
-            if start.elapsed().as_secs_f32() >= duration {
+            if kind.progress(start) >= 1.0 {
                 self.finish(kind)?;
             } else {
                 self.draw()?;
@@ -465,17 +505,15 @@ impl Bar {
     }
 
     pub(crate) fn input(&mut self, msg: u32, lp: LPARAM) -> Result<Option<(Action, Arc<Track>)>> {
+        if self.tucked || matches!(self.animation, Some((Transition::Hide, _))) {
+            return Ok(None);
+        }
+        if self.corner_mode && matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN) {
+            self.hold_open()?;
+        }
         let Some(view) = &self.view else {
             return Ok(None);
         };
-        if self.tucked
-            || matches!(
-                self.animation,
-                Some((Transition::Hide | Transition::Tuck, _))
-            )
-        {
-            return Ok(None);
-        }
         let point = POINT {
             x: i32::from(lp.0 as i16),
             y: i32::from((lp.0 >> 16) as i16),
@@ -560,7 +598,7 @@ impl Bar {
     fn draw(&mut self) -> Result<()> {
         if let Some((Transition::Resize(from), start)) = self.animation {
             let target = if self.expanded { 1.0 } else { 0.0 };
-            self.zoom = (from + (target - from) * spring(start.elapsed().as_secs_f32() / 0.38))
+            self.zoom = (from + (target - from) * spring(Transition::Resize(from).progress(start)))
                 .clamp(0.0, 1.08);
             self.clamp_origin();
         }
@@ -572,25 +610,26 @@ impl Bar {
         let mut origin = self.origin;
         let (mut radius, mut opacity, mut pop, mut pulse) = (0, 1.0, 0.0, 0.0);
         if let Some((kind, start)) = self.animation {
-            let elapsed = start.elapsed().as_secs_f32().min(0.265);
-            let remaining = 1.0 - elapsed / 0.265;
+            let progress = kind.progress(start);
+            let remaining = 1.0 - progress;
             match kind {
                 Transition::Resize(_) => {}
                 Transition::Show | Transition::Hide | Transition::Tuck => {
-                    let seconds = if matches!(kind, Transition::Show) {
-                        elapsed
+                    let visible = if matches!(kind, Transition::Show) {
+                        progress
                     } else {
-                        0.265 - elapsed
+                        remaining
                     };
-                    let motion = entrance(seconds, scale);
+                    let (dx, dy, blur, alpha) = slide(visible, scale);
                     origin.x +=
                         if origin.x + self.size.cx / 2 < (self.work.left + self.work.right) / 2 {
-                            motion.offset
+                            dx
                         } else {
-                            -motion.offset
+                            -dx
                         };
-                    radius = motion.radius;
-                    opacity = (seconds / 0.13).min(1.0);
+                    origin.y += dy;
+                    radius = blur;
+                    opacity = alpha;
                 }
                 Transition::Track => pop = remaining * remaining,
                 Transition::Playback => pulse = (std::f32::consts::PI * remaining).sin(),
@@ -797,6 +836,16 @@ mod tests {
     }
 
     #[test]
+    fn slide_fades_in_and_settles_after_a_small_overshoot() {
+        assert_eq!(slide(0.0, 1.0).3, 0.0);
+        assert!(slide(0.6, 1.0).0 > 0);
+        assert_eq!(slide(1.0, 1.0), (0, 0, 0, 1.0));
+        for n in 1..=100 {
+            assert!(slide(n as f32 / 100.0, 1.0).3 >= slide((n - 1) as f32 / 100.0, 1.0).3);
+        }
+    }
+
+    #[test]
     fn corner_stays_tiny_and_expansion_settles() {
         assert!(corner(POINT { x: 0, y: 0 }));
         assert!(corner(POINT { x: 4, y: 4 }));
@@ -937,7 +986,7 @@ mod tests {
         assert!(!bar.tucked && bar.layer.visible);
         assert!(
             bar.hide_at
-                .is_some_and(|deadline| deadline >= start + TRACK_PREVIEW)
+                .is_some_and(|deadline| deadline >= start + HIDE_DELAY)
         );
         bar.pointer_at(outside)?;
         bar.finish(Transition::Show)?;
@@ -957,6 +1006,22 @@ mod tests {
             y: bar.origin.y + 20,
         })?;
         assert!(bar.hide_at.is_none());
+        let inside = POINT {
+            x: bar.origin.x + 20,
+            y: bar.origin.y + 20,
+        };
+        for _ in 0..2 {
+            let left = Instant::now();
+            bar.pointer_at(outside)?;
+            assert!(bar.hide_at.is_some_and(|at| at >= left + HIDE_DELAY));
+            bar.hide_at = Some(Instant::now());
+            bar.pointer_at(inside)?;
+            assert!(bar.hide_at.is_none());
+        }
+        bar.animation = Some((Transition::Tuck, Instant::now() - Duration::from_millis(80)));
+        bar.pointer_at(inside)?;
+        assert!(!bar.tucked && bar.hide_at.is_none());
+        assert!(!matches!(bar.animation, Some((Transition::Tuck, _))));
         bar.pointer_at(POINT::default())?;
         bar.finish(Transition::Show)?;
         bar.update(Some(View {
