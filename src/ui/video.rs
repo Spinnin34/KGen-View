@@ -24,7 +24,7 @@ use windows::{
 use crate::{
     i18n::Language,
     platform::playback::{Chapter, MediaDetails, Phase, PlaybackStatus, Preferences},
-    platform::video_preview::Frame as PreviewFrame,
+    platform::video_preview::{Frame as PreviewFrame, MAX_HEIGHT, MAX_WIDTH},
 };
 
 use super::{layout::PxRect, theme::rgb};
@@ -78,6 +78,22 @@ pub struct PanelLayout {
     seek: PxRect,
 }
 
+/// Scales a thumbnail into the available space without distorting it, or hides it when the
+/// window is too short for a useful image.
+fn thumbnail_size(
+    (width, height): (u32, u32),
+    max_width: f32,
+    max_height: f32,
+    scale: f32,
+) -> Option<(f32, f32)> {
+    if width == 0 || height == 0 || max_width <= 0.0 || max_height <= 16.0 * scale {
+        return None;
+    }
+    let (width, height) = (width as f32, height as f32);
+    let factor = (max_width / width).min(max_height / height);
+    Some((width * factor, height * factor))
+}
+
 impl PanelLayout {
     pub fn new(client: RECT, dpi_scale: f32) -> Option<Self> {
         let width = client.right - client.left;
@@ -89,7 +105,8 @@ impl PanelLayout {
             .min(height as f32 / 76.0)
             .min(width as f32 / 230.0);
         let inset = horizontal_inset(width, scale);
-        let preview_space = (136.0 * scale).min((height as f32 - 48.0 * scale).max(22.0 * scale));
+        let preview_space = ((MAX_HEIGHT as f32 + 34.0) * scale)
+            .min((height as f32 - 48.0 * scale).max(22.0 * scale));
         let size = SIZE {
             cx: width - 2 * inset,
             cy: (preview_space + 34.0 * scale).round() as i32,
@@ -523,16 +540,29 @@ impl Painter {
                     .filter(|name| !name.is_empty());
                 // Keep the last decoded frame and update the timestamp immediately.
                 let frame = model.preview_frame;
-                let image_height = if frame.is_some() {
-                    (seek.top - 29.0 * scale).clamp(0.0, 108.0 * scale)
+                // The card wraps the image, whose proportions depend on each video.
+                let image_size = frame.and_then(|frame| {
+                    thumbnail_size(
+                        (frame.width, frame.height),
+                        (layout.size.cx as f32 - 4.0 * scale).min(MAX_WIDTH as f32 * scale),
+                        (seek.top - 30.0 * scale).min(MAX_HEIGHT as f32 * scale),
+                        scale,
+                    )
+                });
+                let image_height = image_size.map_or(0.0, |(_, height)| height + 4.0 * scale);
+                let caption = chapter
+                    .filter(|_| image_size.is_some())
+                    .map_or(timecode.clone(), |name| format!("{timecode}  {name}"));
+                let caption_width = if caption == timecode {
+                    64.0 * scale
                 } else {
-                    0.0
+                    // Leave room for a chapter name even below a narrow vertical video.
+                    (caption.chars().count() as f32 * 6.4 + 16.0).clamp(64.0, 196.0) * scale
                 };
-                let width = if image_height > 20.0 * scale {
-                    (192.0 * scale).min(layout.size.cx as f32)
-                } else {
-                    (64.0 * scale).min(layout.size.cx as f32)
-                };
+                let width = image_size
+                    .map_or(0.0, |(width, _)| width + 4.0 * scale)
+                    .max(caption_width)
+                    .min(layout.size.cx as f32);
                 let left =
                     (cursor - width * 0.5).clamp(0.0, (layout.size.cx as f32 - width).max(0.0));
                 let bottom = seek.top - 4.0 * scale;
@@ -548,7 +578,7 @@ impl Painter {
                     target.FillRoundedRectangle(&rounded, brush);
                 }
                 if let Some(frame) = frame
-                    && image_height > 20.0 * scale
+                    && let Some((w, h)) = image_size
                 {
                     let key = (frame.position_ms, frame.pixels.as_ptr() as usize);
                     if self
@@ -579,10 +609,6 @@ impl Painter {
                         .map(|bitmap| (key.0, key.1, bitmap));
                     }
                     if let Some((_, _, bitmap)) = &self.thumbnail {
-                        let factor = ((width - 4.0 * scale) / frame.width as f32)
-                            .min((image_height - 4.0 * scale) / frame.height as f32);
-                        let w = frame.width as f32 * factor;
-                        let h = frame.height as f32 * factor;
                         let image = PxRect::new(
                             left + (width - w) * 0.5,
                             badge.top + (image_height - h) * 0.5,
@@ -600,7 +626,7 @@ impl Painter {
                         };
                     }
                 }
-                if image_height > 20.0 * scale {
+                if image_size.is_some() {
                     unsafe {
                         brush.SetColor(&rgb(0x74767b));
                         target.DrawRoundedRectangle(
@@ -611,9 +637,6 @@ impl Painter {
                         );
                     }
                 }
-                let caption = chapter
-                    .filter(|_| image_height > 20.0 * scale)
-                    .map_or(timecode.clone(), |name| format!("{timecode}  {name}"));
                 label(
                     &caption,
                     PxRect {
@@ -757,5 +780,23 @@ pub fn time_label(ms: i64) -> String {
         format!("{minutes}:{:02}", seconds % 60)
     } else {
         format!("{}:{:02}:{:02}", minutes / 60, minutes % 60, seconds % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnails_fit_the_available_space_without_distortion() {
+        for (width, height) in [(192, 108), (81, 144), (192, 144), (144, 144), (192, 81)] {
+            for (max_width, max_height) in [(192.0, 144.0), (120.0, 144.0), (384.0, 60.0)] {
+                let (w, h) = thumbnail_size((width, height), max_width, max_height, 1.0).unwrap();
+                assert!(w <= max_width + 0.01 && h <= max_height + 0.01);
+                assert!((w / h - width as f32 / height as f32).abs() < 0.01);
+            }
+        }
+        assert_eq!(thumbnail_size((192, 108), 192.0, 10.0, 1.0), None);
+        assert_eq!(thumbnail_size((0, 108), 192.0, 144.0, 1.0), None);
     }
 }

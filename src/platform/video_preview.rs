@@ -37,6 +37,17 @@ pub fn quantized_position_ms(position_ms: i64) -> i64 {
     (position_ms.max(0) / 1000) * 1000
 }
 
+/// Largest thumbnail, in pixels at 100 % scale. Each video fits inside it with its own proportions.
+pub const MAX_WIDTH: u32 = 192;
+pub const MAX_HEIGHT: u32 = 144;
+
+/// Fits a video in the thumbnail bounds without changing its aspect ratio.
+fn fitted_size(width: f64, height: f64) -> (u32, u32) {
+    let scale = (f64::from(MAX_WIDTH) / width).min(f64::from(MAX_HEIGHT) / height);
+    let fit = |value: f64, max: u32| ((value * scale).round() as u32).clamp(2, max);
+    (fit(width, MAX_WIDTH), fit(height, MAX_HEIGHT))
+}
+
 struct Completion {
     id: u64,
     position_ms: i64,
@@ -189,6 +200,34 @@ struct Reader {
     width: u32,
     height: u32,
     stride: i32,
+    /// Thumbnail size before applying `rotation`.
+    display: (u32, u32),
+    rotation: u32,
+}
+
+/// Returns the unrotated thumbnail size and the clockwise rotation, in degrees, to show it upright.
+fn display_geometry(native: &IMFMediaType) -> Result<((u32, u32), u32)> {
+    let pair = |value: u64| ((value >> 32) as u32, value as u32);
+    let (width, height) = pair(unsafe { native.GetUINT64(&MF_MT_FRAME_SIZE) }?);
+    if width == 0 || height == 0 {
+        return Err(MF_E_INVALIDMEDIATYPE.into());
+    }
+    let (horizontal, vertical) = unsafe { native.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO) }
+        .map(pair)
+        .ok()
+        .filter(|(horizontal, vertical)| *horizontal > 0 && *vertical > 0)
+        .unwrap_or((1, 1));
+    let width = f64::from(width) * f64::from(horizontal) / f64::from(vertical);
+    let height = f64::from(height);
+    // The source reader reports phone-style rotation but leaves the pixels unrotated.
+    let rotation = unsafe { native.GetUINT32(&MF_MT_VIDEO_ROTATION) }.unwrap_or(0);
+    let size = if matches!(rotation, 90 | 270) {
+        let (height, width) = fitted_size(height, width);
+        (width, height)
+    } else {
+        fitted_size(width, height)
+    };
+    Ok((size, rotation))
 }
 
 impl Reader {
@@ -213,19 +252,18 @@ impl Reader {
             let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             source.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             source.SetStreamSelection(video, true)?;
+            let native = source.GetNativeMediaType(video, 0)?;
+            let (display, rotation) = display_geometry(&native)?;
             let format = MFCreateMediaType()?;
             format.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             format.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
             if resize {
                 // Scale in the decoder pipeline instead of copying a full RGB frame per sample.
-                let native = source.GetNativeMediaType(video, 0)?;
-                let size = native.GetUINT64(&MF_MT_FRAME_SIZE)?;
-                let (w, h) = (size >> 32, size & 0xffff_ffff);
-                if w > 0 && h > 0 {
-                    let scale = (192.0 / w as f64).min(108.0 / h as f64);
-                    let even = |v: u64| ((v as f64 * scale).round() as u64).max(2) & !1;
-                    format.SetUINT64(&MF_MT_FRAME_SIZE, (even(w) << 32) | even(h))?;
-                }
+                format.SetUINT64(
+                    &MF_MT_FRAME_SIZE,
+                    (u64::from(display.0) << 32) | u64::from(display.1),
+                )?;
+                format.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
             }
             source.SetCurrentMediaType(video, None, &format)?;
             let actual = source.GetCurrentMediaType(video)?;
@@ -248,6 +286,8 @@ impl Reader {
                 width,
                 height,
                 stride,
+                display,
+                rotation,
             })
         }
     }
@@ -323,7 +363,13 @@ impl Reader {
                 else {
                     return Ok(None);
                 };
-                let image = image::imageops::thumbnail(&image, 192, 108);
+                let image = image::imageops::thumbnail(&image, self.display.0, self.display.1);
+                let image = match self.rotation {
+                    90 => image::imageops::rotate90(&image),
+                    180 => image::imageops::rotate180(&image),
+                    270 => image::imageops::rotate270(&image),
+                    _ => image,
+                };
                 return Ok(Some(Frame {
                     position_ms: ms,
                     width: image.width(),
@@ -345,6 +391,32 @@ mod tests {
         assert_eq!(quantized_position_ms(16_900), 16_000);
         assert_eq!(quantized_position_ms(999), 0);
         assert_eq!(quantized_position_ms(-1), 0);
+    }
+
+    #[test]
+    fn thumbnails_keep_the_proportions_of_each_video() {
+        assert_eq!(fitted_size(1920.0, 1080.0), (192, 108));
+        assert_eq!(fitted_size(1080.0, 1920.0), (81, 144));
+        assert_eq!(fitted_size(640.0, 480.0), (192, 144));
+        assert_eq!(fitted_size(1000.0, 1000.0), (144, 144));
+        assert_eq!(fitted_size(2560.0, 1080.0), (192, 81));
+        assert_eq!(fitted_size(100_000.0, 1.0), (192, 2));
+    }
+
+    #[test]
+    fn thumbnail_geometry_accounts_for_pixel_shape_and_rotation() -> Result<()> {
+        let geometry = |size: (u64, u64), pixel: (u64, u64), rotation| unsafe {
+            let native = MFCreateMediaType()?;
+            native.SetUINT64(&MF_MT_FRAME_SIZE, (size.0 << 32) | size.1)?;
+            native.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (pixel.0 << 32) | pixel.1)?;
+            native.SetUINT32(&MF_MT_VIDEO_ROTATION, rotation)?;
+            display_geometry(&native)
+        };
+        assert_eq!(geometry((720, 576), (64, 45), 0)?, ((192, 108), 0));
+        assert_eq!(geometry((1920, 1080), (0, 0), 180)?, ((192, 108), 180));
+        assert_eq!(geometry((1920, 1080), (1, 1), 90)?, ((144, 81), 90));
+        assert!(geometry((0, 1080), (1, 1), 0).is_err());
+        Ok(())
     }
 
     #[test]
