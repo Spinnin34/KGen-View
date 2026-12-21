@@ -511,19 +511,13 @@ impl AppState {
         }
         let path = self.document.as_ref()?.path.clone();
         let mut parts = Vec::new();
-        let count = |wanted| {
-            self.library
-                .marks
-                .values()
-                .filter(|&&mark| mark == wanted)
-                .count()
-        };
         if !self.library.marks.is_empty() {
-            parts.push(format!(
-                "✓ {}  ✕ {}",
-                count(Mark::Keep),
-                count(Mark::Discard)
-            ));
+            // The marks of other folders are still kept.
+            let kept = self.marked_files(Mark::Keep).len();
+            let discarded = self.marked_files(Mark::Discard).len();
+            if kept + discarded > 0 {
+                parts.push(format!("✓ {kept}  ✕ {discarded}"));
+            }
         }
         if let Some(tags) = self.library.tags(&path) {
             if tags.stars > 0 {

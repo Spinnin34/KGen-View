@@ -279,8 +279,8 @@ impl AppState {
             cmd::COLOR_FORMAT..=cmd::COLOR_FORMAT_LAST => {
                 self.set_color_format(ColorFormat::ALL[id - cmd::COLOR_FORMAT]);
             }
-            cmd::COMIC_SPREAD => self.toggle_spread(),
-            cmd::COMIC_RIGHT_TO_LEFT => self.toggle_right_to_left(),
+            cmd::COMIC_SPREAD if self.shows_images() => self.toggle_spread(),
+            cmd::COMIC_RIGHT_TO_LEFT if self.shows_images() => self.toggle_right_to_left(),
             cmd::SLIDES_FADE => Settings::set_slideshow_fade(!Settings::slideshow_fade()),
             cmd::SLIDES_RANDOM => {
                 Settings::set_slideshow_random(!Settings::slideshow_random());

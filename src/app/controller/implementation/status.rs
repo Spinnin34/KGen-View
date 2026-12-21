@@ -13,11 +13,10 @@ impl AppState {
         if self.video_notice(temporary) {
             return;
         }
+        let library = self.library_status();
         self.status_model = if let Some(value) = temporary {
             StatusModel::message(value)
-        } else if self.document.is_some() {
-            let library = self.library_status();
-            let document = self.document.as_ref().expect("checked document");
+        } else if let Some(document) = &self.document {
             let frame = document.current_frame();
             let (width, height) = document.view_dimensions();
             let folder = self
