@@ -448,6 +448,23 @@ impl Settings {
         }
     }
 
+    fn saved_theme() -> ThemeMode {
+        match read_dword("Theme") {
+            Some(1) => ThemeMode::Light,
+            Some(2) => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        }
+    }
+
+    /// The theme in use, for windows that have no settings of their own.
+    pub fn saved_dark() -> bool {
+        Self {
+            theme: Self::saved_theme(),
+            ..Self::default()
+        }
+        .is_dark()
+    }
+
     pub fn load() -> Self {
         delete_value("ImgBbApiKey");
         let video_rate_percent = read_dword("VideoRatePercent")
@@ -463,11 +480,7 @@ impl Settings {
             .unwrap_or_default();
         Self {
             language: Self::saved_language(),
-            theme: match read_dword("Theme") {
-                Some(1) => ThemeMode::Light,
-                Some(2) => ThemeMode::Dark,
-                _ => ThemeMode::System,
-            },
+            theme: Self::saved_theme(),
             auto_resize: read_dword("AutoResize").map(|v| v != 0).unwrap_or(true),
             beta_icons: read_dword("BetaIcons").is_some_and(|v| v != 0),
             filmstrip: read_dword("Filmstrip").is_some_and(|v| v != 0),

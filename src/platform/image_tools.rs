@@ -29,6 +29,7 @@ mod recording;
 pub use recording::{edit_recording_settings, show_recording_settings};
 mod histogram;
 mod paint;
+pub mod prompt;
 mod properties;
 mod size;
 pub use properties::{PropertiesData, PropertiesEdit};
@@ -274,6 +275,7 @@ enum Body {
     Histogram(histogram::Panel),
     Adjust(adjust::Panel),
     Properties(Box<properties::Panel>),
+    Prompt(prompt::Panel),
 }
 
 struct Dialog {
@@ -348,6 +350,7 @@ fn create(
         Body::Histogram(_) => histogram::CLIENT,
         Body::Adjust(_) => adjust::CLIENT,
         Body::Properties(panel) => panel.client(),
+        Body::Prompt(_) => prompt::CLIENT,
     };
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let ex_style = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
@@ -439,6 +442,7 @@ fn create(
             Body::Histogram(panel) => panel.create(hwnd, &dialog),
             Body::Adjust(panel) => panel.create(hwnd, &dialog),
             Body::Properties(panel) => panel.create(hwnd, &dialog),
+            Body::Prompt(panel) => panel.create(hwnd, &dialog),
         }
     };
     unsafe {
@@ -552,6 +556,7 @@ unsafe extern "system" fn window_proc(
                         }
                         false
                     }
+                    Body::Prompt(panel) => panel.command(hwnd, id),
                 }
             });
             if close {

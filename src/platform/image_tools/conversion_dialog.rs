@@ -23,6 +23,7 @@ const WIDTH: i32 = 105;
 const HEIGHT: i32 = 106;
 const KEEP_RATIO: i32 = 107;
 const RESULT: i32 = 108;
+const TIMES: i32 = 109;
 const PERCENT: usize = 1;
 const PIXELS: usize = 2;
 pub(super) const TIMER_CONVERSION: usize = 17;
@@ -92,6 +93,10 @@ impl DialogState {
             d.text("Imagen de salida", "Output image"),
             [8, 92, 432, 164],
         );
+        d.label(hwnd, 0, d.text("Formato", "Format"), [20, 121, 76, 21]);
+        let labels: Vec<_> = self.formats.iter().map(ExportFormat::short_label).collect();
+        let items: Vec<_> = labels.iter().map(String::as_str).collect();
+        let formats = d.combo(hwnd, 101, &items, self.initial_format, [96, 116, 330, 240]);
         d.label(hwnd, 0, d.text("Tamaño", "Size"), [20, 155, 76, 21]);
         d.combo(
             hwnd,
@@ -105,7 +110,7 @@ impl DialogState {
             [96, 150, 116, 160],
         );
         d.input(hwnd, WIDTH, "", [222, 150, 58, 23]);
-        d.label(hwnd, 0, "×", [286, 153, 12, 20]);
+        d.label(hwnd, TIMES, "×", [286, 153, 14, 20]);
         d.input(hwnd, HEIGHT, "", [302, 150, 58, 23]);
         d.checkbox(
             hwnd,
@@ -126,14 +131,6 @@ impl DialogState {
             Settings::strip_metadata(),
             [20, 220, 406, 24],
         );
-        d.label(hwnd, 0, d.text("Formato", "Format"), [20, 121, 76, 21]);
-        let labels: Vec<_> = self
-            .formats
-            .iter()
-            .map(ExportFormat::filter_label)
-            .collect();
-        let items: Vec<_> = labels.iter().map(String::as_str).collect();
-        let formats = d.combo(hwnd, 101, &items, self.initial_format, [96, 116, 330, 240]);
         let status = d.label(
             hwnd,
             102,
@@ -184,13 +181,21 @@ impl DialogState {
     fn change_mode(&self, hwnd: HWND) {
         let (width, height) = self.snapshot.view_dimensions();
         let mode = selected(hwnd, SIZE_MODE);
+        // Percentages need one field; the others show both sides.
         let (first, second) = match mode {
             PERCENT => ("100".into(), String::new()),
-            PIXELS => (width.to_string(), height.to_string()),
-            _ => Default::default(),
+            _ => (width.to_string(), height.to_string()),
         };
         set_text(control(hwnd, WIDTH), &first);
         set_text(control(hwnd, HEIGHT), &second);
+        set_text(
+            control(hwnd, TIMES),
+            if mode == PERCENT { "%" } else { "×" },
+        );
+        let shown = if mode == PERCENT { SW_HIDE } else { SW_SHOW };
+        unsafe {
+            let _ = ShowWindow(control(hwnd, HEIGHT), shown);
+        }
         self.enable_size(hwnd, true);
         self.show_size(hwnd);
     }

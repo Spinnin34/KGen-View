@@ -6,7 +6,7 @@ use windows::Win32::UI::Controls::{
     TBM_SETPAGESIZE, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_NOTICKS, TRACKBAR_CLASSW,
 };
 
-pub(super) const CLIENT: (i32, i32) = (420, 178);
+pub(super) const CLIENT: (i32, i32) = (440, 220);
 const SLIDERS: i32 = 400;
 const VALUES: i32 = 410;
 const RESET: i32 = 420;
@@ -25,17 +25,22 @@ impl Panel {
             d.text("Saturación", "Saturation"),
             d.text("Gamma", "Gamma"),
         ];
+        d.group(
+            hwnd,
+            d.text("Corrección de color", "Color correction"),
+            [8, 8, 424, 152],
+        );
         let mut first = HWND::default();
         for (i, caption) in captions.iter().enumerate() {
-            let (id, y) = (i as i32, 14 + i as i32 * 28);
-            d.label(hwnd, 0, caption, [14, y + 2, 78, 18]);
+            let (id, y) = (i as i32, 36 + i as i32 * 29);
+            d.label(hwnd, 0, caption, [20, y + 3, 88, 20]);
             let slider = d.control(
                 hwnd,
                 SLIDERS + id,
                 TRACKBAR_CLASSW,
                 caption,
                 WS_TABSTOP | WINDOW_STYLE(TBS_NOTICKS),
-                [94, y, 264, 22],
+                [110, y, 256, 26],
             );
             if d.dark {
                 paint::install_trackbar(slider);
@@ -45,33 +50,41 @@ impl Panel {
                 SendMessageW(slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(100)));
                 SendMessageW(slider, TBM_SETPAGESIZE, Some(WPARAM(0)), Some(LPARAM(10)));
             }
-            d.label(hwnd, VALUES + id, "", [366, y + 2, 44, 18]);
+            // Right aligned, so the numbers line up.
+            d.control(
+                hwnd,
+                VALUES + id,
+                w!("STATIC"),
+                "",
+                SS_NOPREFIX | WINDOW_STYLE(2),
+                [370, y + 3, 48, 20],
+            );
             if i == 0 {
                 first = slider;
             }
         }
         self.reset(hwnd);
-        d.divider(hwnd, 10, 132, 400);
+        d.divider(hwnd, 8, 172, 424);
         d.button(
             hwnd,
             RESET,
             d.text("Restablecer", "Reset"),
             BS_PUSHBUTTON,
-            [10, 140, 98, 28],
+            [12, 182, 98, 29],
         );
         d.button(
             hwnd,
             ACCEPT,
             d.text("Aplicar", "Apply"),
             BS_DEFPUSHBUTTON,
-            [206, 140, 98, 28],
+            [224, 182, 98, 29],
         );
         d.button(
             hwnd,
             CANCEL,
             d.text("Cancelar", "Cancel"),
             BS_PUSHBUTTON,
-            [312, 140, 98, 28],
+            [330, 182, 98, 29],
         );
         first
     }

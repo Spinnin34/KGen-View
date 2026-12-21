@@ -200,6 +200,17 @@ impl ExportFormat {
         format!("{} ({})", self.name, self.filter_pattern())
     }
 
+    /// A short name for lists: "JPEG (.jpg)" instead of the codec's full name.
+    pub fn short_label(&self) -> String {
+        let name = self.name.trim();
+        let name = ["Encoder", "encoder", "Codec", "codec"]
+            .iter()
+            .find_map(|word| name.strip_suffix(word))
+            .unwrap_or(name)
+            .trim_end();
+        format!("{name} (.{})", self.extension())
+    }
+
     pub fn accepts_extension(&self, extension: &str) -> bool {
         self.extensions
             .iter()
