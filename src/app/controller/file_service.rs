@@ -2,7 +2,10 @@
 use crate::{
     imaging::{DecodeRequest, DocumentId, EditOperation, ExportFormat, Histogram, ImageDocument},
     mailbox::Mailbox,
-    platform::clipboard::PreparedImage,
+    platform::{
+        clipboard::PreparedImage,
+        wallpaper::{self, WallpaperMode},
+    },
 };
 use std::{
     path::PathBuf,
@@ -31,6 +34,10 @@ pub(super) enum FileTask {
         format: ExportFormat,
     },
     Copy(ImageDocument),
+    Wallpaper {
+        document: ImageDocument,
+        mode: WallpaperMode,
+    },
     Histogram {
         document: ImageDocument,
         region: Option<(u32, u32, u32, u32)>,
@@ -59,6 +66,11 @@ pub(super) enum FileResult {
         result: Result<(), String>,
     },
     Copied(Result<PreparedImage, String>),
+    /// Tasks that only report their end, in Spanish and English.
+    Done {
+        result: Result<(), String>,
+        message: (&'static str, &'static str),
+    },
     Histogram {
         id: DocumentId,
         revision: u64,
@@ -217,6 +229,18 @@ impl FileService {
                                     .map_err(|e| e.to_string());
                                 FileResult::Copied(result)
                             }
+                            FileTask::Wallpaper { document, mode } => FileResult::Done {
+                                result: wallpaper::new_path().and_then(|path| {
+                                    document
+                                        .export_copy_as_new(&path, &png_format())
+                                        .map_err(|error| error.to_string())?;
+                                    wallpaper::set(&path, mode)
+                                }),
+                                message: (
+                                    "Fondo de pantalla cambiado",
+                                    "Desktop background changed",
+                                ),
+                            },
                             FileTask::Histogram { document, region } => FileResult::Histogram {
                                 id: document.id,
                                 revision: document.revision,
@@ -362,6 +386,14 @@ impl Drop for FileService {
     }
 }
 
+fn png_format() -> ExportFormat {
+    ExportFormat {
+        backend: crate::imaging::ExportBackend::Builtin(image::ImageFormat::Png),
+        name: "PNG".into(),
+        extensions: vec!["png".into()],
+    }
+}
+
 fn next_output(source: &std::path::Path, model: &str, scale: u32) -> Result<PathBuf, String> {
     let stem = source.file_stem().ok_or("Nombre de archivo no válido")?;
     let name = model
@@ -387,12 +419,7 @@ fn generate(
         return Err("Guarda primero la imagen en una carpeta local.".into());
     }
     let path = next_output(&doc.path, engine.model, engine.scale)?;
-    let format = ExportFormat {
-        backend: crate::imaging::ExportBackend::Builtin(image::ImageFormat::Png),
-        name: "PNG".into(),
-        extensions: vec!["png".into()],
-    };
-    doc.export_copy_as_new(&path, &format)
+    doc.export_copy_as_new(&path, &png_format())
         .map_err(|e| e.to_string())?;
     ImageDocument::decode_request(
         &path,

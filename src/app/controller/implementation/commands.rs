@@ -1,5 +1,5 @@
 use super::*;
-use crate::platform::menu::ViewerMenu;
+use crate::platform::{menu::ViewerMenu, wallpaper::WallpaperMode};
 
 fn remote_command_needs_original(id: usize) -> bool {
     matches!(
@@ -18,6 +18,7 @@ fn remote_command_needs_original(id: usize) -> bool {
             | cmd::FLIP_H
             | cmd::FLIP_V
             | cmd::RELOAD
+            | cmd::WALLPAPER..=cmd::WALLPAPER_CENTER
     )
 }
 
@@ -214,6 +215,10 @@ impl AppState {
             cmd::FIT => self.set_zoom(ZoomMode::Fit),
             cmd::FIT_WIDTH => self.set_zoom(ZoomMode::FitWidth),
             cmd::STRIP_METADATA => Settings::set_strip_metadata(!Settings::strip_metadata()),
+            cmd::WALLPAPER => self.set_wallpaper(Settings::wallpaper_mode()),
+            cmd::WALLPAPER_FILL => self.set_wallpaper(WallpaperMode::Fill),
+            cmd::WALLPAPER_FIT => self.set_wallpaper(WallpaperMode::Fit),
+            cmd::WALLPAPER_CENTER => self.set_wallpaper(WallpaperMode::Center),
             cmd::GALLERY => self.toggle_gallery(),
             cmd::FILMSTRIP => self.toggle_filmstrip(),
             cmd::FULLSCREEN => self.toggle_fullscreen(),

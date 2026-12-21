@@ -22,7 +22,7 @@ use windows::{
 use crate::{
     commands as cmd,
     i18n::{Language, Text, tr},
-    platform::{screenshot, text::wide},
+    platform::{screenshot, text::wide, wallpaper::WallpaperMode},
     settings::{CaptureSettings, Settings},
     ui::layout::OVERFLOW_MENU_INDEX,
 };
@@ -89,7 +89,7 @@ impl ThemedMenu {
     ) -> Result<Self, WinError> {
         let root = Popup::new()?;
         let bounds = MenuBounds::new(hwnd, anchor);
-        let cascades = matches!(index, 3 | 4 | OVERFLOW_MENU_INDEX);
+        let cascades = matches!(index, 2..=4 | OVERFLOW_MENU_INDEX);
         let style = if high_contrast() {
             None
         } else {
@@ -259,6 +259,32 @@ impl ThemedMenu {
         if !pdf_mode {
             self.item(image, cmd::FLIP_H, tr(language, Text::FlipHorizontal))?;
             self.item(image, cmd::FLIP_V, tr(language, Text::FlipVertical))?;
+        }
+        if !pdf_mode {
+            let wallpaper = self.popup(
+                image,
+                language.pick("Usar como fondo de pantalla", "Set as desktop background"),
+            )?;
+            let current = Settings::wallpaper_mode();
+            for (command, mode, spanish, english) in [
+                (cmd::WALLPAPER_FILL, WallpaperMode::Fill, "Rellenar", "Fill"),
+                (cmd::WALLPAPER_FIT, WallpaperMode::Fit, "Ajustar", "Fit"),
+                (
+                    cmd::WALLPAPER_CENTER,
+                    WallpaperMode::Center,
+                    "Centrar",
+                    "Center",
+                ),
+            ] {
+                // The shortcut belongs to the last mode that was used.
+                let shortcut = if mode == current { "\tCtrl+W" } else { "" };
+                self.toggle(
+                    wallpaper,
+                    command,
+                    &format!("{}{shortcut}", language.pick(spanish, english)),
+                    mode == current,
+                )?;
+            }
         }
         self.item(image, cmd::INFO, tr(language, Text::Information))?;
         if pdf_mode {

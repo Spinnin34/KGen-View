@@ -1046,6 +1046,7 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x4F if ctrl => state.open_dialog(),
         0x53 if ctrl && shift => state.handle_command(cmd::SAVE_AS),
         0x43 if ctrl => state.handle_command(cmd::COPY),
+        0x57 if ctrl => state.handle_command(cmd::WALLPAPER),
         0x58 if ctrl && shift => state.handle_command(cmd::CROP),
         0x5A if ctrl => state.handle_command(cmd::UNDO),
         0x59 if ctrl => state.handle_command(cmd::REDO),

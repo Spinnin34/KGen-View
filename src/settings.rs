@@ -11,7 +11,7 @@ use windows::{
     core::PCWSTR,
 };
 
-use crate::i18n::Language;
+use crate::{i18n::Language, platform::wallpaper::WallpaperMode};
 
 const KEY: &str = "Software\\KGenView";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -279,6 +279,16 @@ impl Settings {
 
     pub fn set_strip_metadata(enabled: bool) {
         write_dword("StripMetadata", u32::from(enabled));
+    }
+
+    pub fn wallpaper_mode() -> WallpaperMode {
+        read_dword("WallpaperMode")
+            .and_then(|value| WallpaperMode::ALL.get(value as usize).copied())
+            .unwrap_or_default()
+    }
+
+    pub fn set_wallpaper_mode(mode: WallpaperMode) {
+        write_dword("WallpaperMode", mode as u32);
     }
 
     pub fn music_only() -> bool {

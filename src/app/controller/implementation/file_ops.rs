@@ -62,6 +62,7 @@ impl AppState {
             }
         }
         let mut success = true;
+        let mut notice = None;
         match result {
             FileResult::Models(result) => {
                 match result {
@@ -164,6 +165,13 @@ impl AppState {
                 Err(error) => {
                     success = false;
                     self.pending_properties = None;
+                    self.show_error(&error);
+                }
+            },
+            FileResult::Done { result, message } => match result {
+                Ok(()) => notice = Some(self.lang().pick(message.0, message.1)),
+                Err(error) => {
+                    success = false;
                     self.show_error(&error);
                 }
             },
@@ -297,7 +305,7 @@ impl AppState {
                 }
             },
         }
-        self.update_status(None);
+        self.update_status(notice);
         if success {
             if let Some(action) = self.pending_action.take() {
                 self.request_leave(action);
@@ -309,6 +317,26 @@ impl AppState {
             ) {
                 self.discard_pending_remote_result();
             }
+        }
+    }
+
+    pub(super) fn set_wallpaper(&mut self, mode: crate::platform::wallpaper::WallpaperMode) {
+        if self.file_busy || !self.shows_images() {
+            return;
+        }
+        let Some(document) = self.document.as_ref().map(ImageDocument::export_snapshot) else {
+            return;
+        };
+        Settings::set_wallpaper_mode(mode);
+        self.file_busy = self
+            .file_service
+            .submit(FileTask::Wallpaper { document, mode });
+        if self.file_busy {
+            let message = self.lang().pick(
+                "Cambiando el fondo de pantalla…",
+                "Changing the desktop background…",
+            );
+            self.update_status(Some(message));
         }
     }
 
