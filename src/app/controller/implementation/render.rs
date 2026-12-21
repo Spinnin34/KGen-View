@@ -361,6 +361,7 @@ impl AppState {
             );
             resize_overlay(&target, rect, start.elapsed().as_secs_f32(), opacity);
         }
+        self.draw_open_mark(&target, layout.scale);
         self.draw_gallery(&target, &layout);
         let mut status = self.status_model.clone();
         if let Some(label) = self.pdf_hover_label() {

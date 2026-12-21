@@ -13,6 +13,7 @@ pub mod recording;
 pub mod remote;
 pub mod save_path;
 pub mod screenshot;
+pub mod shell_files;
 pub mod tags;
 pub mod text;
 pub mod text_prompt;

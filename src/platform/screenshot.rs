@@ -944,30 +944,11 @@ impl Folder {
 }
 
 fn choose_folder(owner: HWND, key: &str) -> windows::core::Result<()> {
-    use windows::Win32::{
-        Foundation::{E_FAIL, ERROR_CANCELLED},
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-        UI::Shell::{
-            FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
-            SIGDN_FILESYSPATH,
-        },
+    use windows::{Win32::Foundation::E_FAIL, core::Error};
+    let Some(path) = crate::platform::shell_files::pick_folder(owner, None)? else {
+        return Ok(());
     };
-    use windows::core::Error;
-    let path = unsafe {
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
-        if let Err(error) = dialog.Show(Some(owner)) {
-            if error.code() == ERROR_CANCELLED.to_hresult() {
-                return Ok(());
-            }
-            return Err(error);
-        }
-        let raw = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let value = raw.to_string();
-        CoTaskMemFree(Some(raw.0.cast()));
-        value.map_err(|e| Error::new(E_FAIL, e.to_string()))?
-    };
+    let path = path.to_string_lossy().into_owned();
     crate::settings::write_string(key, &path);
     if crate::settings::read_string(key).as_ref() != Some(&path) {
         return Err(Error::new(E_FAIL, "No se pudo guardar la carpeta elegida."));

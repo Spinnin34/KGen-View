@@ -155,11 +155,12 @@ impl FolderCatalog {
         self.positions.contains_key(&path_key(path))
     }
 
-    pub fn remove(&mut self, path: &Path) {
+    pub fn remove_all(&mut self, gone: &[PathBuf]) {
+        let gone: HashSet<_> = gone.iter().map(|path| path_key(path)).collect();
         let without = |files: &[PathBuf]| -> Vec<PathBuf> {
             files
                 .iter()
-                .filter(|item| !same_path(item, path))
+                .filter(|item| !gone.contains(&path_key(item)))
                 .cloned()
                 .collect()
         };
@@ -419,7 +420,7 @@ mod tests {
         assert_eq!(catalog.index, Some(0));
         assert!(catalog.same_files(&whole));
         assert!(catalog.rename(Path::new("d.png"), Path::new("e.png")));
-        catalog.remove(Path::new("b.png"));
+        catalog.remove_all(&["b.png".into()]);
         catalog.set_filter(None, Some(Path::new("c.png")));
         assert_eq!(
             *catalog.files,
@@ -473,7 +474,7 @@ mod tests {
         second.update_index(current_path);
         assert_eq!(first.index, Some(99999));
         assert_eq!(second.index, Some(50000));
-        first.remove(Path::new("C:/photos/image050000.png"));
+        first.remove_all(&["C:/photos/image050000.png".into()]);
         assert!(!first.contains(Path::new("C:/photos/image050000.png")));
         assert!(second.contains(Path::new("C:/photos/image050000.png")));
         assert_eq!(

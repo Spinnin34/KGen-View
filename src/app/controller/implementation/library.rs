@@ -14,11 +14,14 @@ pub(in crate::app::controller) enum Filter {
     None,
     Stars(u8),
     Keyword(String),
+    /// Without a mark when it is `None`.
+    Marked(Option<Mark>),
 }
 
 #[derive(Default)]
 pub(in crate::app::controller) struct Library {
     pub(super) filter: Filter,
+    pub(super) marks: HashMap<PathBuf, Mark>,
     tags: HashMap<PathBuf, Tags>,
     /// Paths whose data can be out of date since the folder changed.
     stale: HashSet<PathBuf>,
@@ -40,6 +43,9 @@ impl Library {
         if let Some(tags) = self.tags.remove(old) {
             self.tags.insert(new.to_path_buf(), tags);
         }
+        if let Some(mark) = self.marks.remove(old) {
+            self.marks.insert(new.to_path_buf(), mark);
+        }
     }
 
     pub(super) fn shutdown(&mut self) {
@@ -56,6 +62,7 @@ impl Library {
             Filter::None => true,
             Filter::Stars(minimum) => tags.is_some_and(|tags| tags.stars >= *minimum),
             Filter::Keyword(keyword) => tags.is_some_and(|tags| tags.has_keyword(keyword)),
+            Filter::Marked(mark) => self.marks.get(path) == mark.as_ref(),
         }
     }
 }
@@ -73,6 +80,11 @@ impl Filter {
             Self::Stars(5) => Some(format!("{label}: ★5")),
             Self::Stars(minimum) => Some(format!("{label}: ★{minimum}+")),
             Self::Keyword(keyword) => Some(format!("{label}: {keyword}")),
+            Self::Marked(mark) => Some(format!(
+                "{label}: {}",
+                mark.map_or(language.pick("Sin marcar", "Unmarked"), |mark| mark
+                    .label(language))
+            )),
         }
     }
 }
@@ -80,12 +92,12 @@ impl Filter {
 impl AppState {
     /// Files of a folder on this computer: nothing can be written in a ZIP or
     /// in a remote catalog.
-    fn local_images(&self) -> bool {
+    pub(super) fn local_images(&self) -> bool {
         self.shows_images() && self.remote_catalog.is_none() && self.active_archive.is_none()
     }
 
     /// The image that a command changes: the selected one while the grid is open.
-    fn chosen_image(&self) -> Option<PathBuf> {
+    pub(super) fn chosen_image(&self) -> Option<PathBuf> {
         if !self.local_images() || self.load_started.is_some() {
             return None;
         }
@@ -96,7 +108,7 @@ impl AppState {
         }
     }
 
-    fn require_local_images(&mut self) -> bool {
+    pub(super) fn require_local_images(&mut self) -> bool {
         let local = self.local_images();
         if !local && self.shows_images() && self.document.is_some() {
             self.update_status(Some(self.lang().pick(
@@ -344,6 +356,20 @@ impl AppState {
         }
         let path = self.document.as_ref()?.path.clone();
         let mut parts = Vec::new();
+        let count = |wanted| {
+            self.library
+                .marks
+                .values()
+                .filter(|&&mark| mark == wanted)
+                .count()
+        };
+        if !self.library.marks.is_empty() {
+            parts.push(format!(
+                "✓ {}  ✕ {}",
+                count(Mark::Keep),
+                count(Mark::Discard)
+            ));
+        }
         if let Some(tags) = self.library.tags(&path) {
             if tags.stars > 0 {
                 parts.push(tags.stars_text());

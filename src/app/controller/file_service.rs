@@ -4,6 +4,7 @@ use crate::{
     mailbox::Mailbox,
     platform::{
         clipboard::PreparedImage,
+        shell_files,
         tags::{self, Tags},
         wallpaper::{self, WallpaperMode},
     },
@@ -55,6 +56,11 @@ pub(super) enum FileTask {
         path: PathBuf,
         tags: Tags,
     },
+    /// Moves the files to a folder, or to the Recycle Bin without one.
+    Relocate {
+        paths: Vec<PathBuf>,
+        folder: Option<PathBuf>,
+    },
     Delete(PathBuf, crate::imaging::ImageSource),
     Rename {
         id: DocumentId,
@@ -76,6 +82,11 @@ pub(super) enum FileResult {
     },
     Copied(Result<PreparedImage, String>),
     Text(Result<String, String>),
+    Relocated {
+        gone: Vec<PathBuf>,
+        folder: Option<PathBuf>,
+        result: Result<(), String>,
+    },
     Tagged {
         path: PathBuf,
         tags: Tags,
@@ -116,45 +127,48 @@ pub(super) struct FileService {
 }
 
 fn recycle_image(path: &std::path::Path, owner: HWND) -> Result<bool, String> {
-    use windows::Win32::{
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-        UI::Shell::{
-            FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD,
-            FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem,
-            SHCreateItemFromParsingName,
-        },
-    };
     let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
     if !absolute.is_file() {
         return Err("La imagen ya no está disponible.".into());
     }
-    let mut wide = crate::platform::explorer::shell_path_units(&absolute);
-    wide.push(0);
-    // The file worker owns this STA. Keep the shell item alive until completion.
-    let perform = || -> windows::core::Result<bool> {
-        unsafe {
-            let item: IShellItem =
-                SHCreateItemFromParsingName(windows::core::PCWSTR(wide.as_ptr()), None)?;
-            let operation: IFileOperation =
-                CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
-            operation.SetOwnerWindow(owner)?;
-            operation.SetOperationFlags(
-                FOFX_RECYCLEONDELETE
-                    | FOFX_ADDUNDORECORD
-                    | FOF_WANTNUKEWARNING
-                    | FOF_NOCONFIRMATION
-                    | FOF_SILENT,
-            )?;
-            operation.DeleteItem(&item, None)?;
-            operation.PerformOperations()?;
-            Ok(!operation.GetAnyOperationsAborted()?.as_bool())
-        }
-    };
-    let done = perform().map_err(|e| format!("Papelera / Recycle Bin: {e}"))?;
+    let done = shell_files::recycle(std::slice::from_ref(&absolute), owner)
+        .map_err(|e| format!("Papelera / Recycle Bin: {e}"))?;
     if done && absolute.try_exists().map_err(|e| e.to_string())? {
         return Err("La imagen sigue en su ubicación original.".into());
     }
     Ok(done)
+}
+
+/// Returns the images that left their folder, even when others could not.
+fn relocate(
+    paths: Vec<PathBuf>,
+    folder: Option<&std::path::Path>,
+    owner: HWND,
+) -> (Vec<PathBuf>, Result<(), String>) {
+    let mut present: Vec<_> = paths.into_iter().filter(|path| path.is_file()).collect();
+    let images = present.len();
+    for index in 0..images {
+        let companion = tags::sidecar(&present[index]);
+        if companion.is_file() && (folder.is_some() || tags::owns_sidecar(&companion)) {
+            present.push(companion);
+        }
+    }
+    if images == 0 {
+        return (
+            Vec::new(),
+            Err("Las imágenes ya no están disponibles.".into()),
+        );
+    }
+    let result = match folder {
+        Some(folder) => shell_files::move_to(&present, folder, owner),
+        None => shell_files::recycle(&present, owner),
+    };
+    present.truncate(images);
+    present.retain(|path| !path.exists());
+    (
+        present,
+        result.map(|_| ()).map_err(|error| error.to_string()),
+    )
 }
 
 impl FileService {
@@ -256,6 +270,15 @@ impl FileService {
                                     "Desktop background changed",
                                 ),
                             },
+                            FileTask::Relocate { paths, folder } => {
+                                let (gone, result) =
+                                    relocate(paths, folder.as_deref(), HWND(hwnd as *mut _));
+                                FileResult::Relocated {
+                                    gone,
+                                    folder,
+                                    result,
+                                }
+                            }
                             FileTask::Tag { path, tags } => {
                                 let result = tags::write(&path, &tags);
                                 FileResult::Tagged { path, tags, result }

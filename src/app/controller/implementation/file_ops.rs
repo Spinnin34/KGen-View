@@ -182,6 +182,17 @@ impl AppState {
                     self.show_error(&error);
                 }
             },
+            FileResult::Relocated {
+                gone,
+                folder,
+                result,
+            } => {
+                notice = Some(self.accept_relocated(&gone, folder.as_deref()));
+                if let Err(error) = result {
+                    success = false;
+                    self.show_error(&error);
+                }
+            }
             FileResult::Tagged { path, tags, result } => {
                 match self.accept_tagged(path, tags, result) {
                     Ok(message) => notice = Some(message),
@@ -286,38 +297,7 @@ impl AppState {
                         self.update_status(None);
                         return;
                     }
-                    self.catalog.update_index(&path);
-                    let index = self.catalog.index.unwrap_or(0);
-                    self.catalog.remove(&path);
-                    self.document = None;
-                    self.bitmaps.clear();
-                    self.fast_preview = None;
-                    self.fast_preview_bitmap = None;
-                    self.fast_preview_ack_pending = false;
-                    self.fast_preview_started = None;
-                    self.final_preview_started = None;
-                    self.final_preview_generation = None;
-                    self.loading_path = None;
-                    self.active_path = None;
-                    updater::register_restart(None, None);
-                    self.failed_paths.remove(&path);
-                    self.cache.clear();
-                    self.cache_bytes = 0;
-                    self.generation = self.generation.wrapping_add(1);
-                    self.loader.invalidate(self.generation);
-                    self.catalog_loader.invalidate(self.generation);
-                    self.view_pending = false;
-                    self.view_key = None;
-                    self.load_started = None;
-                    self.set_animation_timer();
-                    if self.pending_action.is_none() && !self.catalog.files.is_empty() {
-                        let next =
-                            self.catalog.files[index.min(self.catalog.files.len() - 1)].clone();
-                        self.start_load(next);
-                    } else {
-                        self.update_title();
-                        self.invalidate_image();
-                    }
+                    self.drop_open_files(&[path]);
                 }
                 Ok(false) => {
                     success = false;
@@ -340,6 +320,57 @@ impl AppState {
             ) {
                 self.discard_pending_remote_result();
             }
+        }
+    }
+
+    /// Closes the open image after its file is gone, along with others, and
+    /// continues with the next one of the list.
+    pub(super) fn drop_open_files(&mut self, gone: &[PathBuf]) {
+        if let Some(path) = self.current_path().map(Path::to_path_buf) {
+            self.catalog.update_index(&path);
+        }
+        let position = self.catalog.index.unwrap_or(0);
+        let index = position
+            - self.catalog.files[..position]
+                .iter()
+                .filter(|path| gone.contains(path))
+                .count();
+        self.catalog.remove_all(gone);
+        self.close_canvas();
+        self.document = None;
+        self.bitmaps.clear();
+        self.fast_preview = None;
+        self.fast_preview_bitmap = None;
+        self.fast_preview_ack_pending = false;
+        self.fast_preview_started = None;
+        self.final_preview_started = None;
+        self.final_preview_generation = None;
+        self.loading_path = None;
+        self.active_path = None;
+        updater::register_restart(None, None);
+        for path in gone {
+            self.failed_paths.remove(path);
+        }
+        self.cache.clear();
+        self.cache_bytes = 0;
+        self.generation = self.generation.wrapping_add(1);
+        self.loader.invalidate(self.generation);
+        self.catalog_loader.invalidate(self.generation);
+        self.view_pending = false;
+        self.view_key = None;
+        self.load_started = None;
+        self.set_animation_timer();
+        if self.catalog.files.is_empty() {
+            // The filter only left files that are gone.
+            self.library.filter = Filter::None;
+            self.catalog.set_filter(None, None);
+        }
+        if self.pending_action.is_none() && !self.catalog.files.is_empty() {
+            let next = self.catalog.files[index.min(self.catalog.files.len() - 1)].clone();
+            self.start_load(next);
+        } else {
+            self.update_title();
+            self.invalidate_image();
         }
     }
 

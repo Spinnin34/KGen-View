@@ -1087,9 +1087,12 @@ fn handle_key(state: &mut AppState, key: u32) {
         k if k == VK_F2.0 as u32 => state.handle_command(cmd::RENAME),
         0x43 if ctrl => state.handle_command(cmd::COPY),
         0x43 => state.handle_command(cmd::COMPARE),
+        0x50 if !ctrl => state.handle_command(cmd::MARK_KEEP),
+        0x55 if !ctrl => state.handle_command(cmd::MARK_NONE),
         0x56 if !ctrl => state.handle_command(cmd::COMPARE_CURTAIN),
         0x57 if ctrl => state.handle_command(cmd::WALLPAPER),
         0x58 if ctrl && shift => state.handle_command(cmd::CROP),
+        0x58 if !ctrl => state.handle_command(cmd::MARK_DISCARD),
         0x5A if ctrl => state.handle_command(cmd::UNDO),
         0x59 if ctrl => state.handle_command(cmd::REDO),
         _ => {}

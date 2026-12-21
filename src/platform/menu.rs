@@ -61,6 +61,8 @@ pub struct ViewerMenu {
     pub curtain: bool,
     /// Command of the active filter.
     pub filter: usize,
+    pub kept: usize,
+    pub discarded: usize,
 }
 
 pub struct ThemedMenu {
@@ -333,6 +335,49 @@ impl ThemedMenu {
                 cmd::KEYWORDS,
                 language.pick("Etiquetas...", "Tags..."),
             )?;
+            let culling =
+                self.popup(image, language.pick("Selección rápida", "Quick selection"))?;
+            for (command, spanish, english) in [
+                (cmd::MARK_KEEP, "Mantener\tP", "Keep\tP"),
+                (cmd::MARK_DISCARD, "Descartar\tX", "Discard\tX"),
+                (cmd::MARK_NONE, "Quitar la marca\tU", "Remove the mark\tU"),
+            ] {
+                self.item(culling, command, language.pick(spanish, english))?;
+            }
+            self.separator(culling)?;
+            let (kept, discarded) = (self.viewer.kept, self.viewer.discarded);
+            for (command, spanish, english, count) in [
+                (
+                    cmd::MOVE_KEPT,
+                    "Mover las mantenidas a...",
+                    "Move the kept images to...",
+                    kept,
+                ),
+                (
+                    cmd::MOVE_DISCARDED,
+                    "Mover las descartadas a...",
+                    "Move the discarded images to...",
+                    discarded,
+                ),
+                (
+                    cmd::RECYCLE_DISCARDED,
+                    "Enviar las descartadas a la Papelera",
+                    "Send the discarded images to the Recycle Bin",
+                    discarded,
+                ),
+            ] {
+                self.item(
+                    culling,
+                    command,
+                    &format!("{}\t{count}", language.pick(spanish, english)),
+                )?;
+            }
+            self.separator(culling)?;
+            self.item(
+                culling,
+                cmd::CLEAR_MARKS,
+                language.pick("Quitar todas las marcas", "Remove all marks"),
+            )?;
         }
         self.item(image, cmd::INFO, tr(language, Text::Information))?;
         if pdf_mode {
@@ -441,6 +486,18 @@ impl ThemedMenu {
                 language.pick("Con una etiqueta...", "With a tag..."),
                 active == cmd::FILTER_KEYWORD,
             )?;
+            for (command, spanish, english) in [
+                (cmd::FILTER_KEPT, "Mantenidas", "Kept"),
+                (cmd::FILTER_DISCARDED, "Descartadas", "Discarded"),
+                (cmd::FILTER_UNMARKED, "Sin marcar", "Unmarked"),
+            ] {
+                self.toggle(
+                    filter,
+                    command,
+                    language.pick(spanish, english),
+                    active == command,
+                )?;
+            }
             let compare = self.popup(view, language.pick("Comparar", "Compare"))?;
             self.toggle(
                 compare,

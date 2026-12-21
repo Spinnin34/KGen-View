@@ -1,3 +1,4 @@
+use super::culling::Destination;
 use super::*;
 use crate::platform::{menu::ViewerMenu, wallpaper::WallpaperMode};
 
@@ -55,7 +56,12 @@ impl AppState {
                 Filter::None => cmd::FILTER_NONE,
                 Filter::Stars(stars) => cmd::FILTER_NONE + usize::from(stars),
                 Filter::Keyword(_) => cmd::FILTER_KEYWORD,
+                Filter::Marked(Some(Mark::Keep)) => cmd::FILTER_KEPT,
+                Filter::Marked(Some(Mark::Discard)) => cmd::FILTER_DISCARDED,
+                Filter::Marked(None) => cmd::FILTER_UNMARKED,
             },
+            kept: self.marked_files(Mark::Keep).len(),
+            discarded: self.marked_files(Mark::Discard).len(),
         }
     }
 
@@ -245,6 +251,18 @@ impl AppState {
                 self.set_filter(Filter::Stars((id - cmd::FILTER_NONE) as u8));
             }
             cmd::FILTER_KEYWORD => self.filter_by_keyword(),
+            cmd::FILTER_KEPT => self.set_filter(Filter::Marked(Some(Mark::Keep))),
+            cmd::FILTER_DISCARDED => self.set_filter(Filter::Marked(Some(Mark::Discard))),
+            cmd::FILTER_UNMARKED => self.set_filter(Filter::Marked(None)),
+            cmd::MARK_KEEP => self.mark_image(Some(Mark::Keep)),
+            cmd::MARK_DISCARD => self.mark_image(Some(Mark::Discard)),
+            cmd::MARK_NONE => self.mark_image(None),
+            cmd::MOVE_KEPT => self.finish_culling(Mark::Keep, Destination::Folder),
+            cmd::MOVE_DISCARDED => self.finish_culling(Mark::Discard, Destination::Folder),
+            cmd::RECYCLE_DISCARDED => {
+                self.finish_culling(Mark::Discard, Destination::RecycleBin);
+            }
+            cmd::CLEAR_MARKS => self.clear_marks(),
             cmd::COMPARE if self.shows_images() => self.toggle_compare(),
             cmd::COMPARE_FILE => self.compare_with_file(),
             cmd::COMPARE_CURTAIN if self.shows_images() => self.toggle_curtain(),

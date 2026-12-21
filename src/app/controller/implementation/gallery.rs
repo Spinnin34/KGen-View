@@ -606,6 +606,7 @@ impl AppState {
                 );
             }
         }
+        self.draw_cell_mark(target, scale, &path, cell);
         let text = |value: &str, rect: PxRect| unsafe {
             target.DrawText(
                 &value.encode_utf16().collect::<Vec<_>>(),
