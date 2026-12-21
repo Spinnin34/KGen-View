@@ -59,7 +59,9 @@ impl AppState {
                 Filter::Marked(Some(Mark::Keep)) => cmd::FILTER_KEPT,
                 Filter::Marked(Some(Mark::Discard)) => cmd::FILTER_DISCARDED,
                 Filter::Marked(None) => cmd::FILTER_UNMARKED,
+                Filter::Duplicates => cmd::FIND_DUPLICATES,
             },
+            searching: self.library.finder.is_running(),
             kept: self.marked_files(Mark::Keep).len(),
             discarded: self.marked_files(Mark::Discard).len(),
         }
@@ -263,6 +265,8 @@ impl AppState {
                 self.finish_culling(Mark::Discard, Destination::RecycleBin);
             }
             cmd::CLEAR_MARKS => self.clear_marks(),
+            cmd::FIND_DUPLICATES => self.find_duplicates(),
+            cmd::DISCARD_COPIES => self.discard_copies(),
             cmd::COMPARE if self.shows_images() => self.toggle_compare(),
             cmd::COMPARE_FILE => self.compare_with_file(),
             cmd::COMPARE_CURTAIN if self.shows_images() => self.toggle_curtain(),

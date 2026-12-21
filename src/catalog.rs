@@ -143,6 +143,18 @@ impl FolderCatalog {
         self.all = Some(all);
     }
 
+    /// Shows only these files, in this order, and the current one.
+    pub fn show_only(&mut self, mut files: Vec<PathBuf>, current: Option<&Path>) {
+        let all = self.all.take().unwrap_or_else(|| self.files.clone());
+        if let Some(current) = current
+            && !files.iter().any(|path| same_path(path, current))
+        {
+            files.insert(0, current.to_path_buf());
+        }
+        *self = Self::from_files(files, current, self.kind);
+        self.all = Some(all);
+    }
+
     pub fn matches(&self, path: &Path, kind: MediaKind) -> bool {
         self.kind == kind
             && self

@@ -103,3 +103,5 @@ pub const MOVE_KEPT: usize = 253;
 pub const MOVE_DISCARDED: usize = 254;
 pub const RECYCLE_DISCARDED: usize = 255;
 pub const CLEAR_MARKS: usize = 256;
+pub const FIND_DUPLICATES: usize = 257;
+pub const DISCARD_COPIES: usize = 258;

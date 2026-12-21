@@ -607,6 +607,19 @@ impl AppState {
             }
         }
         self.draw_cell_mark(target, scale, &path, cell);
+        if let Some(group) = self.duplicate_group(&path) {
+            // Neighbouring groups alternate their colors.
+            let bar = PxRect::new(
+                cell.left + 1.0 * scale,
+                cell.bottom - 3.0 * scale,
+                cell.right - 1.0 * scale,
+                cell.bottom,
+            );
+            unsafe {
+                brush.SetColor(&rgb(if group % 2 == 0 { 0x3d8bfd } else { 0xe0a030 }));
+                target.FillRectangle(&bar.as_d2d(), &brush);
+            }
+        }
         let text = |value: &str, rect: PxRect| unsafe {
             target.DrawText(
                 &value.encode_utf16().collect::<Vec<_>>(),

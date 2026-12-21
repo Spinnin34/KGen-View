@@ -99,6 +99,7 @@ use crate::{
 
 mod archive;
 mod aux_render;
+mod duplicates;
 mod file_service;
 mod folder_watch;
 mod loader;
@@ -173,6 +174,7 @@ const TIMER_VIEW: usize = 5;
 const WM_THUMBNAILS: u32 = WM_APP + 21;
 const WM_AUX_RENDER: u32 = WM_APP + 22;
 const WM_TAGS: u32 = WM_APP + 23;
+const WM_DUPLICATES: u32 = WM_APP + 24;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
 const TIMER_SLIDESHOW: usize = 2;

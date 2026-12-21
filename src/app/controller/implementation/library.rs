@@ -4,6 +4,7 @@ use crate::platform::{
     tags::{self, Tags},
     text_prompt,
 };
+use duplicates::{DuplicateFinder, Groups, Progress};
 use std::collections::HashMap;
 use tag_service::TagService;
 
@@ -16,12 +17,16 @@ pub(in crate::app::controller) enum Filter {
     Keyword(String),
     /// Without a mark when it is `None`.
     Marked(Option<Mark>),
+    /// Groups of copies, one after another.
+    Duplicates,
 }
 
 #[derive(Default)]
 pub(in crate::app::controller) struct Library {
     pub(super) filter: Filter,
     pub(super) marks: HashMap<PathBuf, Mark>,
+    pub(super) duplicates: Groups,
+    pub(super) finder: DuplicateFinder,
     tags: HashMap<PathBuf, Tags>,
     /// Paths whose data can be out of date since the folder changed.
     stale: HashSet<PathBuf>,
@@ -43,6 +48,11 @@ impl Library {
         if let Some(tags) = self.tags.remove(old) {
             self.tags.insert(new.to_path_buf(), tags);
         }
+        for path in self.duplicates.iter_mut().flatten() {
+            if path == old {
+                *path = new.to_path_buf();
+            }
+        }
         if let Some(mark) = self.marks.remove(old) {
             self.marks.insert(new.to_path_buf(), mark);
         }
@@ -50,6 +60,23 @@ impl Library {
 
     pub(super) fn shutdown(&mut self) {
         self.service.shutdown();
+        self.finder.shutdown();
+    }
+
+    /// The groups that still have copies among these files.
+    pub(super) fn current_duplicates(&self, files: &[PathBuf]) -> Groups {
+        let files: HashSet<_> = files.iter().collect();
+        self.duplicates
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .filter(|path| files.contains(path))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|group| group.len() > 1)
+            .collect()
     }
 
     fn needs(&self, path: &Path) -> bool {
@@ -60,6 +87,7 @@ impl Library {
         let tags = self.tags.get(path);
         match &self.filter {
             Filter::None => true,
+            Filter::Duplicates => self.duplicates.iter().flatten().any(|copy| copy == path),
             Filter::Stars(minimum) => tags.is_some_and(|tags| tags.stars >= *minimum),
             Filter::Keyword(keyword) => tags.is_some_and(|tags| tags.has_keyword(keyword)),
             Filter::Marked(mark) => self.marks.get(path) == mark.as_ref(),
@@ -77,6 +105,7 @@ impl Filter {
         let label = language.pick("Filtro", "Filter");
         match self {
             Self::None => None,
+            Self::Duplicates => Some(language.pick("Duplicados", "Duplicates").into()),
             Self::Stars(5) => Some(format!("{label}: ★5")),
             Self::Stars(minimum) => Some(format!("{label}: ★{minimum}+")),
             Self::Keyword(keyword) => Some(format!("{label}: {keyword}")),
@@ -280,6 +309,11 @@ impl AppState {
             self.catalog.set_filter(None, current.as_deref());
             return;
         }
+        if self.library.filter == Filter::Duplicates {
+            let groups = self.library.current_duplicates(self.catalog.all_files());
+            self.catalog.show_only(groups.concat(), current.as_deref());
+            return;
+        }
         let library = &self.library;
         self.catalog
             .set_filter(Some(&|path| library.matches(path)), current.as_deref());
@@ -293,6 +327,110 @@ impl AppState {
                 .collect();
             self.request_tags(missing);
         }
+    }
+
+    /// Compares every image of the folder, or stops the search in progress.
+    pub(super) fn find_duplicates(&mut self) {
+        if self.library.finder.cancel() {
+            self.update_status(Some(
+                self.lang()
+                    .pick("Búsqueda de duplicados cancelada.", "Search cancelled."),
+            ));
+            return;
+        }
+        if !self.require_local_images() {
+            return;
+        }
+        let files = self.catalog.all_files().to_vec();
+        match self.library.finder.start(files, self.hwnd) {
+            Ok(()) => self.update_status(Some(
+                self.lang()
+                    .pick("Buscando duplicados…", "Looking for duplicates…"),
+            )),
+            Err(error) => self.show_error(&error.to_string()),
+        }
+    }
+
+    pub(super) fn accept_duplicates(&mut self) {
+        let language = self.lang();
+        match self.library.finder.take() {
+            None => {}
+            Some(Progress::Compared(done, total)) => {
+                let text = language.pick("Buscando duplicados", "Looking for duplicates");
+                self.update_status(Some(&format!("{text}: {done} / {total}")));
+            }
+            Some(Progress::Done(groups)) => {
+                self.library.duplicates = groups;
+                let groups = self.library.current_duplicates(self.catalog.all_files());
+                if groups.is_empty() || !self.local_images() {
+                    if self.library.filter == Filter::Duplicates {
+                        self.set_filter(Filter::None);
+                    }
+                    self.update_status(Some(language.pick(
+                        "No hay imágenes duplicadas en esta carpeta.",
+                        "There are no duplicate images in this folder.",
+                    )));
+                    return;
+                }
+                self.set_filter(Filter::Duplicates);
+                if !self.gallery.open {
+                    self.toggle_gallery();
+                }
+                let copies = groups.iter().map(|group| group.len() - 1).sum::<usize>();
+                self.update_status(Some(&match language {
+                    Language::Spanish => format!(
+                        "{} grupos con {copies} copias. La primera imagen de cada grupo es la de más calidad.",
+                        groups.len()
+                    ),
+                    Language::English => format!(
+                        "{} groups with {copies} copies. The first image of each group has the best quality.",
+                        groups.len()
+                    ),
+                }));
+            }
+        }
+    }
+
+    /// Leaves only the best image of each group without the discard mark.
+    pub(super) fn discard_copies(&mut self) {
+        let groups = self.library.current_duplicates(self.catalog.all_files());
+        let copies: Vec<_> = groups
+            .iter()
+            .flat_map(|group| &group[1..])
+            .cloned()
+            .collect();
+        if copies.is_empty() || !self.local_images() {
+            self.update_status(Some(self.lang().pick(
+                "Primero busca los duplicados de la carpeta.",
+                "Look for the duplicates of the folder first.",
+            )));
+            return;
+        }
+        let count = copies.len();
+        for path in copies {
+            self.library.marks.insert(path, Mark::Discard);
+        }
+        self.refilter();
+        self.invalidate();
+        self.update_status(Some(&format!(
+            "{count} {}",
+            self.lang().pick(
+                "copias descartadas. Revísalas y muévelas o bórralas desde Selección rápida.",
+                "copies discarded. Check them and move or delete them from Quick selection.",
+            )
+        )));
+    }
+
+    /// Position of the group of an image while the duplicates are shown.
+    pub(super) fn duplicate_group(&self, path: &Path) -> Option<usize> {
+        (self.library.filter == Filter::Duplicates)
+            .then(|| {
+                self.library
+                    .duplicates
+                    .iter()
+                    .position(|group| group.iter().any(|copy| copy == path))
+            })
+            .flatten()
     }
 
     /// Asks for the data of these images once, until the folder changes.
@@ -346,7 +484,11 @@ impl AppState {
         {
             self.library.requested.clear();
         }
-        self.update_status(None);
+        self.invalidate();
+        // A notice stays until something else happens.
+        if self.status_model.position.is_some() {
+            self.update_status(None);
+        }
     }
 
     /// Stars, tags and filter for the end of the status bar.

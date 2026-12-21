@@ -63,6 +63,8 @@ pub struct ViewerMenu {
     pub filter: usize,
     pub kept: usize,
     pub discarded: usize,
+    /// A search for duplicates is running.
+    pub searching: bool,
 }
 
 pub struct ThemedMenu {
@@ -377,6 +379,24 @@ impl ThemedMenu {
                 culling,
                 cmd::CLEAR_MARKS,
                 language.pick("Quitar todas las marcas", "Remove all marks"),
+            )?;
+            let duplicates = self.popup(image, language.pick("Duplicados", "Duplicates"))?;
+            self.item(
+                duplicates,
+                cmd::FIND_DUPLICATES,
+                if self.viewer.searching {
+                    language.pick("Cancelar la búsqueda", "Cancel the search")
+                } else {
+                    language.pick("Buscar en la carpeta", "Find in the folder")
+                },
+            )?;
+            self.item(
+                duplicates,
+                cmd::DISCARD_COPIES,
+                language.pick(
+                    "Descartar las copias de menor calidad",
+                    "Discard the copies with lower quality",
+                ),
             )?;
         }
         self.item(image, cmd::INFO, tr(language, Text::Information))?;

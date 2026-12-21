@@ -565,6 +565,10 @@ pub(super) unsafe extern "system" fn window_proc(
             state.accept_aux_renders();
             LRESULT(0)
         }
+        WM_DUPLICATES => {
+            state.accept_duplicates();
+            LRESULT(0)
+        }
         WM_TAGS => {
             state.accept_tags();
             LRESULT(0)

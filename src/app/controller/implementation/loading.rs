@@ -146,6 +146,8 @@ impl AppState {
             if self.catalog.matches(&path, kind) && self.catalog.contains(&path) {
                 self.catalog.update_index(&path);
             } else {
+                self.library.finder.cancel();
+                self.library.duplicates.clear();
                 // The filter belongs to the folder where it was chosen.
                 self.library.filter = Filter::None;
                 self.catalog = FolderCatalog::default();
