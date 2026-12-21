@@ -454,16 +454,34 @@ impl AppState {
         else {
             return;
         };
-        if (end.x - start.x).abs() < 8 || (end.y - start.y).abs() < 8 {
-            unsafe {
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
-            }
+        let region = self.selected_region(start, end);
+        if self.pick_region(region) {
+            self.invalidate();
             return;
         }
-        let Some(destination) = self.calculate_view() else {
+        let Some((l, t, r, b)) = region else {
+            self.invalidate();
             return;
         };
-        let (width, height) = self.document.as_ref().unwrap().view_dimensions();
+        let area = self.image_area();
+        self.zoom = (((area.right - area.left) as f32 / (r - l) as f32)
+            .min((area.bottom - area.top) as f32 / (b - t) as f32))
+        .clamp(0.01, 64.0);
+        self.center = ((l + r) as f32 / 2.0, (t + b) as f32 / 2.0);
+        self.zoom_mode = ZoomMode::Custom;
+        self.crop_selection = Some((l, t, r, b));
+        self.invalidate();
+        self.schedule_view();
+        self.update_status(None);
+    }
+
+    /// The image pixels between two points of the window.
+    fn selected_region(&mut self, start: POINT, end: POINT) -> Option<(u32, u32, u32, u32)> {
+        if (end.x - start.x).abs() < 8 || (end.y - start.y).abs() < 8 {
+            return None;
+        }
+        let destination = self.calculate_view()?;
+        let (width, height) = self.document.as_ref()?.view_dimensions();
         let l = (((start.x.min(end.x) as f32 - destination.left) / self.zoom)
             .floor()
             .max(0.0) as u32)
@@ -480,20 +498,7 @@ impl AppState {
             .ceil()
             .max(0.0) as u32)
             .min(height);
-        if r > l && b > t {
-            let area = self.image_area();
-            self.zoom = (((area.right - area.left) as f32 / (r - l) as f32)
-                .min((area.bottom - area.top) as f32 / (b - t) as f32))
-            .clamp(0.01, 64.0);
-            self.center = ((l + r) as f32 / 2.0, (t + b) as f32 / 2.0);
-            self.zoom_mode = ZoomMode::Custom;
-            self.crop_selection = Some((l, t, r, b));
-        }
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-        }
-        self.schedule_view();
-        self.update_status(None);
+        (r > l && b > t).then_some((l, t, r, b))
     }
 
     pub(super) fn toggle_fullscreen(&mut self) {

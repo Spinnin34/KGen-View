@@ -62,7 +62,7 @@ impl AppState {
             }
         }
         let mut success = true;
-        let mut notice = None;
+        let mut notice: Option<String> = None;
         match result {
             FileResult::Models(result) => {
                 match result {
@@ -175,7 +175,14 @@ impl AppState {
                 }
             },
             FileResult::Done { result, message } => match result {
-                Ok(()) => notice = Some(self.lang().pick(message.0, message.1)),
+                Ok(()) => notice = Some(self.lang().pick(message.0, message.1).into()),
+                Err(error) => {
+                    success = false;
+                    self.show_error(&error);
+                }
+            },
+            FileResult::Text(result) => match self.accept_text(result) {
+                Ok(message) => notice = Some(message),
                 Err(error) => {
                     success = false;
                     self.show_error(&error);
@@ -311,7 +318,7 @@ impl AppState {
                 }
             },
         }
-        self.update_status(notice);
+        self.update_status(notice.as_deref());
         if success {
             if let Some(action) = self.pending_action.take() {
                 self.request_leave(action);

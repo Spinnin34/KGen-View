@@ -42,6 +42,10 @@ pub(super) enum FileTask {
         document: ImageDocument,
         region: Option<(u32, u32, u32, u32)>,
     },
+    ReadText {
+        document: ImageDocument,
+        region: Option<(u32, u32, u32, u32)>,
+    },
     EditImage {
         document: ImageDocument,
         operation: EditOperation,
@@ -66,6 +70,7 @@ pub(super) enum FileResult {
         result: Result<(), String>,
     },
     Copied(Result<PreparedImage, String>),
+    Text(Result<String, String>),
     /// Tasks that only report their end, in Spanish and English.
     Done {
         result: Result<(), String>,
@@ -241,6 +246,11 @@ impl FileService {
                                     "Desktop background changed",
                                 ),
                             },
+                            FileTask::ReadText { document, region } => FileResult::Text(
+                                crate::platform::ocr::read(document, region, || {
+                                    stopping.load(Ordering::Acquire)
+                                }),
+                            ),
                             FileTask::Histogram { document, region } => FileResult::Histogram {
                                 id: document.id,
                                 revision: document.revision,

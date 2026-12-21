@@ -60,6 +60,7 @@ impl AppState {
             self.pending_remote_command = None;
         }
         self.close_canvas();
+        self.leave_picker();
         let started = Instant::now();
         self.cancel_wheel_navigation();
         // Keep a completed look-ahead result if its wakeup is still queued

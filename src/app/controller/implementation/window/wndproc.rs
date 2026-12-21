@@ -14,8 +14,8 @@ use windows::Win32::UI::{
         VK_TAB, VK_UP,
     },
     WindowsAndMessaging::{
-        ENDSESSION_CLOSEAPP, GetCursorPos, HMENU, SC_KEYMENU, SW_RESTORE, SetCursor, ShowWindow,
-        WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_ENDSESSION,
+        ENDSESSION_CLOSEAPP, GetCursorPos, HMENU, HTCLIENT, SC_KEYMENU, SW_RESTORE, SetCursor,
+        ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_ENDSESSION,
         WM_INITMENUPOPUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOVE, WM_QUERYENDSESSION,
         WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
     },
@@ -183,6 +183,13 @@ pub(super) unsafe extern "system" fn window_proc(
             unsafe { SetCursor(None) };
             LRESULT(1)
         }
+        WM_SETCURSOR
+            if loword(lparam.0 as usize) == HTCLIENT as u16
+                && wparam.0 == hwnd.0 as usize
+                && state.picker_cursor() =>
+        {
+            LRESULT(1)
+        }
         WM_SETTINGCHANGE => {
             if state.settings.theme == ThemeMode::System {
                 unsafe {
@@ -261,6 +268,9 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             if wparam.0 as u32 == u32::from(VK_ESCAPE.0) && state.cancel_canvas_pick() {
+                return LRESULT(0);
+            }
+            if state.picker_key(wparam.0 as u32) {
                 return LRESULT(0);
             }
             handle_key(state, wparam.0 as u32);
@@ -1045,6 +1055,7 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x54 if !ctrl => state.handle_command(cmd::FILMSTRIP),
         0x49 if !ctrl => state.info(),
         0x4F if ctrl => state.open_dialog(),
+        0x4F => state.handle_command(cmd::READ_TEXT),
         0x53 if ctrl && shift => state.handle_command(cmd::SAVE_AS),
         k if k == VK_F2.0 as u32 => state.handle_command(cmd::RENAME),
         0x43 if ctrl => state.handle_command(cmd::COPY),

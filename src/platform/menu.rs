@@ -244,6 +244,16 @@ impl ThemedMenu {
                 },
             )?;
         }
+        if !pdf_mode {
+            self.item(
+                edit,
+                cmd::READ_TEXT,
+                language.pick(
+                    "Copiar texto de la imagen\tO",
+                    "Copy text from the image\tO",
+                ),
+            )?;
+        }
         self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
         self.separator(edit)?;
         if !pdf_mode {

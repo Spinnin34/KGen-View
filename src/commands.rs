@@ -80,3 +80,4 @@ pub const WALLPAPER_FIT: usize = 215;
 pub const WALLPAPER_CENTER: usize = 216;
 pub const RENAME: usize = 217;
 pub const ADJUST: usize = 218;
+pub const READ_TEXT: usize = 219;

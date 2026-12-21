@@ -13,6 +13,7 @@ fn remote_command_needs_original(id: usize) -> bool {
             | cmd::CANVAS_SIZE
             | cmd::RESIZE
             | cmd::ADJUST
+            | cmd::READ_TEXT
             | cmd::DELETE
             | cmd::ROTATE_LEFT
             | cmd::ROTATE_RIGHT
@@ -199,6 +200,7 @@ impl AppState {
             cmd::COPY_URL => self.open_remote_link(),
             cmd::CROP => self.crop(),
             cmd::ADJUST => self.open_adjust(),
+            cmd::READ_TEXT => self.start_picker(Picker::Text),
             cmd::HISTOGRAM => self.open_histogram(),
             cmd::CANVAS_SIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Canvas),
             cmd::RESIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Resize),
