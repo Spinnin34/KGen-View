@@ -126,6 +126,7 @@ impl AppState {
         for result in self.aux.take() {
             match result.kind {
                 AuxKind::Compare => self.accept_compare(result),
+                AuxKind::Loupe => self.accept_loupe(result),
             }
         }
     }

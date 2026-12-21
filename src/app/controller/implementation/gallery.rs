@@ -248,6 +248,7 @@ impl AppState {
             self.close_gallery();
         } else if self.shows_images() && self.nav_len() > 0 {
             self.close_compare();
+            self.close_loupe();
             self.gallery.open = true;
             self.gallery.selected = self.nav_index().unwrap_or(0);
             self.gallery.hovered = None;

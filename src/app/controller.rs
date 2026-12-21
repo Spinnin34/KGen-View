@@ -316,6 +316,9 @@ struct AppState {
     canvas_last_revision: Option<u64>,
     canvas_picking: bool,
     picker: Option<implementation::Picker>,
+    loupe: Option<implementation::Loupe>,
+    loupe_factor: f32,
+    loupe_request: u64,
     adjust_window: HWND,
     /// Color changes drawn over the decoded pixels, not stored as an edit yet.
     adjust_preview: Option<crate::imaging::ColorAdjust>,

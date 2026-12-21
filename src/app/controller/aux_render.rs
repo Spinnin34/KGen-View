@@ -24,6 +24,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AuxKind {
     Compare,
+    Loupe,
 }
 
 pub(super) enum AuxSource {

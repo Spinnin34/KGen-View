@@ -476,6 +476,11 @@ impl ThemedMenu {
                 language.pick("Tira de miniaturas\tT", "Filmstrip\tT"),
                 self.viewer.filmstrip,
             )?;
+            self.item(
+                view,
+                cmd::LOUPE,
+                language.pick("Lupa\tMantener L", "Magnifier\tHold L"),
+            )?;
             let memory = self.popup(
                 view,
                 language.pick("Recordar zoom y posición", "Remember zoom and position"),

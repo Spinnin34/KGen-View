@@ -62,6 +62,7 @@ impl AppState {
         self.close_canvas();
         self.leave_picker();
         self.close_compare();
+        self.close_loupe();
         self.remember_view();
         let started = Instant::now();
         self.cancel_wheel_navigation();

@@ -48,6 +48,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Selección rápida de fotos: `P` mantiene, `X` descarta y pasa a la siguiente, `U` quita la marca. Al terminar, **Imagen → Selección rápida** mueve las mantenidas o las descartadas a otra carpeta, o envía las descartadas a la Papelera. Las marcas duran hasta cerrar la ventana y no cambian los archivos.
 - Búsqueda de imágenes duplicadas en la carpeta con **Imagen → Duplicados**. Compara el contenido, así que encuentra copias con otro tamaño, formato o compresión. Muestra los grupos en la cuadrícula, con la de más calidad primero, y puede marcar el resto como descartadas para moverlas o borrarlas.
 - Memoria opcional del zoom y la posición en **Ver → Recordar zoom y posición**: la de cada imagen, también en la siguiente sesión, o la misma al pasar de una a otra. Se guarda solo en este equipo, y **No recordar** la borra.
+- Lupa que sigue al ratón mientras mantienes pulsada `L`, o fija desde **Ver → Lupa**. Muestra los píxeles reales de la imagen sin cambiar el zoom, y la rueda ajusta el aumento.
 - GIF animado y navegación por fotogramas o páginas en documentos multipágina compatibles.
 - Rotación de 90°, volteo horizontal y vertical, recorte de selección y deshacer/rehacer.
 - Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar, con cambio de tamaño en píxeles o porcentaje.
@@ -219,6 +220,7 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Mantener, descartar o quitar la marca | `P` / `X` / `U` |
 | Comparar con la siguiente imagen | `C` |
 | Cambiar entre comparación en paralelo y cortina | `V` |
+| Lupa | Mantener `L` |
 | Cuadrícula de miniaturas | `G` |
 | Mostrar u ocultar la tira de miniaturas | `T` |
 

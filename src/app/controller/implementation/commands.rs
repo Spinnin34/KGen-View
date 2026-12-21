@@ -268,6 +268,11 @@ impl AppState {
             cmd::CLEAR_MARKS => self.clear_marks(),
             cmd::FIND_DUPLICATES => self.find_duplicates(),
             cmd::DISCARD_COPIES => self.discard_copies(),
+            cmd::LOUPE => {
+                if !self.close_loupe() {
+                    self.open_loupe(false);
+                }
+            }
             cmd::FORGET_VIEW..=cmd::REMEMBER_SESSION_VIEW => {
                 self.set_view_memory(ViewMemory::ALL[id - cmd::FORGET_VIEW]);
             }

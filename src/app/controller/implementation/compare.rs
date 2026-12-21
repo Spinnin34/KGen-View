@@ -125,6 +125,7 @@ impl AppState {
         }
         self.close_gallery();
         self.leave_picker();
+        self.close_loupe();
         let split = self.compare.as_ref().map_or(0.5, |compare| compare.split);
         self.compare_request += 1;
         self.compare = Some(Compare {

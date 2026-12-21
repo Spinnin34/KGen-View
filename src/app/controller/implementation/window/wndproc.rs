@@ -16,8 +16,8 @@ use windows::Win32::UI::{
     WindowsAndMessaging::{
         ENDSESSION_CLOSEAPP, GetCursorPos, HMENU, HTCLIENT, SC_KEYMENU, SW_RESTORE, SetCursor,
         ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_ENDSESSION,
-        WM_INITMENUPOPUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOVE, WM_QUERYENDSESSION,
-        WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+        WM_INITMENUPOPUP, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOVE,
+        WM_QUERYENDSESSION, WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
     },
 };
 
@@ -270,11 +270,22 @@ pub(super) unsafe extern "system" fn window_proc(
             if wparam.0 as u32 == u32::from(VK_ESCAPE.0) && state.cancel_canvas_pick() {
                 return LRESULT(0);
             }
+            if wparam.0 as u32 == u32::from(VK_ESCAPE.0) && state.close_loupe() {
+                return LRESULT(0);
+            }
             if state.picker_key(wparam.0 as u32) {
                 return LRESULT(0);
             }
             handle_key(state, wparam.0 as u32);
             LRESULT(0)
+        }
+        WM_KEYUP if wparam.0 == 0x4C => {
+            state.release_loupe();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            state.release_loupe();
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         WM_MOUSEWHEEL => {
             let delta = hiword(wparam.0) as i16;
@@ -288,7 +299,7 @@ pub(super) unsafe extern "system" fn window_proc(
             unsafe {
                 let _ = ScreenToClient(hwnd, &mut client);
             }
-            if state.compare_wheel(delta, client) {
+            if state.loupe_wheel(delta) || state.compare_wheel(delta, client) {
                 return LRESULT(0);
             }
             if state.pdf_is_active() {
@@ -373,6 +384,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             state.gallery_hover(point);
+            state.move_loupe(point);
             let pdf_changed = state.pdf_is_active() && state.pdf_toolbar_hover(point);
             if state.pdf_selection_move(point) {
                 unsafe {
@@ -1091,6 +1103,7 @@ fn handle_key(state: &mut AppState, key: u32) {
         k if k == VK_F2.0 as u32 => state.handle_command(cmd::RENAME),
         0x43 if ctrl => state.handle_command(cmd::COPY),
         0x43 => state.handle_command(cmd::COMPARE),
+        0x4C if !ctrl => state.open_loupe(true),
         0x50 if !ctrl => state.handle_command(cmd::MARK_KEEP),
         0x55 if !ctrl => state.handle_command(cmd::MARK_NONE),
         0x56 if !ctrl => state.handle_command(cmd::COMPARE_CURTAIN),

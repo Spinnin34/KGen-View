@@ -345,6 +345,7 @@ impl AppState {
                     unsafe { target.PopAxisAlignedClip() };
                     self.draw_compare(&target, destination, layout.scale);
                 }
+                self.draw_loupe(&target, destination, layout.scale);
                 document_drawn = !self.bitmaps.is_empty();
                 image_bounds = document_drawn.then_some(destination);
             }
