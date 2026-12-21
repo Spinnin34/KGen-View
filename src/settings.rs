@@ -26,6 +26,21 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// What happens with the zoom and position when another image opens.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ViewMemory {
+    #[default]
+    None,
+    /// Each image opens as it was left, also in the next session.
+    Image,
+    /// The next image keeps the zoom and position of the previous one.
+    Session,
+}
+
+impl ViewMemory {
+    pub const ALL: [Self; 3] = [Self::None, Self::Image, Self::Session];
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub language: Language,
@@ -299,6 +314,16 @@ impl Settings {
 
     pub fn set_strip_metadata(enabled: bool) {
         write_dword("StripMetadata", u32::from(enabled));
+    }
+
+    pub fn view_memory() -> ViewMemory {
+        read_dword("ViewMemory")
+            .and_then(|value| ViewMemory::ALL.get(value as usize).copied())
+            .unwrap_or_default()
+    }
+
+    pub fn set_view_memory(memory: ViewMemory) {
+        write_dword("ViewMemory", memory as u32);
     }
 
     pub fn wallpaper_mode() -> WallpaperMode {

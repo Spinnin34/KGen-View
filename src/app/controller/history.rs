@@ -1,0 +1,281 @@
+//! What KGen View remembers between sessions, in a small JSON file. Several
+//! windows can be open, so each one only adds its own changes to the file.
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+
+const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_VIEWS: usize = 1000;
+
+/// An image on this computer, also inside a ZIP or CBZ file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Item {
+    pub path: String,
+    pub member: Option<String>,
+}
+
+impl Item {
+    /// Paths that are not valid Unicode are not remembered.
+    pub fn new(path: &Path, member: Option<&str>) -> Option<Self> {
+        path.to_str().is_some().then(|| Self {
+            path: super::implementation::display_path(path),
+            member: member.map(str::to_owned),
+        })
+    }
+
+    fn read(value: &Value) -> Option<Self> {
+        Some(Self {
+            path: value["path"].as_str()?.to_owned(),
+            member: value["member"].as_str().map(str::to_owned),
+        })
+    }
+
+    fn write(&self) -> Value {
+        json!({ "path": self.path, "member": self.member })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ViewKind {
+    Fit,
+    Width,
+    Actual,
+    Custom,
+}
+
+/// Zoom and center of an image. The center goes from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SavedView {
+    pub kind: ViewKind,
+    pub zoom: f32,
+    pub center: (f32, f32),
+}
+
+impl SavedView {
+    fn read(value: &Value) -> Option<Self> {
+        let number = |name: &str, low: f64, high: f64| {
+            let value = value[name].as_f64()?;
+            Some(value.clamp(low, high) as f32)
+        };
+        Some(Self {
+            kind: match value["kind"].as_str()? {
+                "width" => ViewKind::Width,
+                "actual" => ViewKind::Actual,
+                "custom" => ViewKind::Custom,
+                _ => return None,
+            },
+            zoom: number("zoom", 0.01, 64.0)?,
+            center: (number("x", -1.0, 2.0)?, number("y", -1.0, 2.0)?),
+        })
+    }
+
+    fn write(&self, item: &Item) -> Value {
+        let mut value = item.write();
+        value["kind"] = match self.kind {
+            ViewKind::Fit => "fit",
+            ViewKind::Width => "width",
+            ViewKind::Actual => "actual",
+            ViewKind::Custom => "custom",
+        }
+        .into();
+        value["zoom"] = self.zoom.into();
+        value["x"] = self.center.0.into();
+        value["y"] = self.center.1.into();
+        value
+    }
+}
+
+/// Newest entries go first.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Records {
+    views: Vec<(Item, SavedView)>,
+}
+
+fn put<T>(list: &mut Vec<(Item, T)>, item: Item, value: T, limit: usize) {
+    list.retain(|(known, _)| *known != item);
+    list.insert(0, (item, value));
+    list.truncate(limit);
+}
+
+impl Records {
+    fn parse(text: &str) -> Self {
+        let value: Value = serde_json::from_str(text).unwrap_or_default();
+        let list = |name: &str| value[name].as_array().cloned().unwrap_or_default();
+        Self {
+            views: list("views")
+                .iter()
+                .filter_map(|value| Some((Item::read(value)?, SavedView::read(value)?)))
+                .take(MAX_VIEWS)
+                .collect(),
+        }
+    }
+
+    fn text(&self) -> String {
+        let views: Vec<_> = self
+            .views
+            .iter()
+            .map(|(item, view)| view.write(item))
+            .collect();
+        json!({ "version": 1, "views": views }).to_string()
+    }
+
+    fn merge(&mut self, newer: Self) {
+        for (item, view) in newer.views.into_iter().rev() {
+            put(&mut self.views, item, view, MAX_VIEWS);
+        }
+        // Images that fit the window are the normal case.
+        self.views.retain(|(_, view)| view.kind != ViewKind::Fit);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    file: Option<PathBuf>,
+    /// Read from the file when it is needed for the first time.
+    known: Option<Records>,
+    changes: Records,
+}
+
+impl History {
+    pub fn new() -> Self {
+        Self {
+            file: std::env::var_os("LOCALAPPDATA")
+                .map(|root| PathBuf::from(root).join("KGenView").join("history.json")),
+            ..Default::default()
+        }
+    }
+
+    fn stored(&self) -> Records {
+        let read = |path: &PathBuf| {
+            (fs::metadata(path).ok()?.len() <= MAX_FILE_BYTES)
+                .then(|| fs::read_to_string(path).ok())
+                .flatten()
+        };
+        self.file
+            .as_ref()
+            .and_then(read)
+            .map(|text| Records::parse(&text))
+            .unwrap_or_default()
+    }
+
+    fn known(&mut self) -> &Records {
+        if self.known.is_none() {
+            self.known = Some(self.stored());
+        }
+        self.known.get_or_insert_default()
+    }
+
+    pub fn view(&mut self, item: &Item) -> Option<SavedView> {
+        let find = |list: &[(Item, SavedView)]| {
+            list.iter()
+                .find(|(known, _)| known == item)
+                .map(|(_, view)| *view)
+        };
+        find(&self.changes.views).or_else(|| find(&self.known().views))
+    }
+
+    pub fn set_view(&mut self, item: Item, view: SavedView) {
+        if self
+            .view(&item)
+            .map_or(view.kind != ViewKind::Fit, |known| known != view)
+        {
+            put(&mut self.changes.views, item, view, MAX_VIEWS);
+        }
+    }
+
+    pub fn forget_views(&mut self) {
+        self.update(|records| records.views.clear());
+    }
+
+    /// Adds the changes of this window to the file.
+    pub fn save(&mut self) {
+        if self.changes != Records::default() {
+            self.update(|_| {});
+        }
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut Records)) {
+        let mut records = self.stored();
+        records.merge(std::mem::take(&mut self.changes));
+        change(&mut records);
+        if let Err(error) = self.write(&records) {
+            eprintln!("KGen View could not save its history: {error}");
+        }
+        self.known = Some(records);
+    }
+
+    fn write(&self, records: &Records) -> io::Result<()> {
+        let Some(path) = &self.file else {
+            return Ok(());
+        };
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&temporary, records.text())?;
+        fs::rename(&temporary, path).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history(name: &str) -> (History, PathBuf) {
+        let path = std::env::temp_dir().join(format!("kgen-{name}-{}.json", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let history = History {
+            file: Some(path.clone()),
+            ..Default::default()
+        };
+        (history, path)
+    }
+
+    fn item(name: &str) -> Item {
+        Item::new(Path::new(name), None).unwrap()
+    }
+
+    const CLOSE: SavedView = SavedView {
+        kind: ViewKind::Custom,
+        zoom: 2.5,
+        center: (0.25, 0.75),
+    };
+
+    #[test]
+    fn views_of_two_windows_end_in_the_same_file() {
+        let (mut first, path) = history("views");
+        let mut second = History {
+            file: Some(path.clone()),
+            ..Default::default()
+        };
+        assert_eq!(second.view(&item("a.png")), None);
+        let page = Item::new(Path::new("b.cbz"), Some("1.jpg")).unwrap();
+        first.set_view(item("a.png"), CLOSE);
+        first.save();
+        second.set_view(page.clone(), CLOSE);
+        second.save();
+        let mut third = History {
+            file: Some(path.clone()),
+            ..Default::default()
+        };
+        assert_eq!(third.view(&item("a.png")), Some(CLOSE));
+        assert_eq!(third.view(&page), Some(CLOSE));
+        let fit = SavedView {
+            kind: ViewKind::Fit,
+            ..CLOSE
+        };
+        third.set_view(page.clone(), fit);
+        third.save();
+        assert_eq!(first.stored().views.len(), 1);
+        third.forget_views();
+        assert_eq!(third.view(&item("a.png")), None);
+        fs::write(&path, "{\"views\": [1, {\"path\": \"a.png\"}], ").unwrap();
+        assert_eq!(first.stored(), Records::default());
+        fs::remove_file(path).unwrap();
+    }
+}

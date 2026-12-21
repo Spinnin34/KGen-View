@@ -23,7 +23,7 @@ use crate::{
     commands as cmd,
     i18n::{Language, Text, tr},
     platform::{screenshot, tags::stars_text, text::wide, wallpaper::WallpaperMode},
-    settings::{CaptureSettings, Settings},
+    settings::{CaptureSettings, Settings, ViewMemory},
     ui::layout::OVERFLOW_MENU_INDEX,
 };
 
@@ -476,6 +476,26 @@ impl ThemedMenu {
                 language.pick("Tira de miniaturas\tT", "Filmstrip\tT"),
                 self.viewer.filmstrip,
             )?;
+            let memory = self.popup(
+                view,
+                language.pick("Recordar zoom y posición", "Remember zoom and position"),
+            )?;
+            for (mode, spanish, english) in [
+                (ViewMemory::None, "No recordar", "Do not remember"),
+                (ViewMemory::Image, "De cada imagen", "Of each image"),
+                (
+                    ViewMemory::Session,
+                    "Mantener al cambiar de imagen",
+                    "Keep for the next image",
+                ),
+            ] {
+                self.toggle(
+                    memory,
+                    cmd::FORGET_VIEW + mode as usize,
+                    language.pick(spanish, english),
+                    Settings::view_memory() == mode,
+                )?;
+            }
             let filter = self.popup(view, language.pick("Filtrar carpeta", "Filter folder"))?;
             let active = self.viewer.filter;
             self.toggle(

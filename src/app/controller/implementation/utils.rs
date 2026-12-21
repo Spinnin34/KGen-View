@@ -88,7 +88,7 @@ pub(super) fn folder_modified(path: &Path) -> Option<SystemTime> {
     })
 }
 
-pub(super) fn display_path(path: &Path) -> String {
+pub(in crate::app::controller) fn display_path(path: &Path) -> String {
     let value = path.to_string_lossy();
     if let Some(rest) = value.strip_prefix("\\\\?\\UNC\\") {
         format!("\\\\{rest}")

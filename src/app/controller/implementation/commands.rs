@@ -1,6 +1,7 @@
 use super::culling::Destination;
 use super::*;
 use crate::platform::{menu::ViewerMenu, wallpaper::WallpaperMode};
+use crate::settings::ViewMemory;
 
 fn remote_command_needs_original(id: usize) -> bool {
     matches!(
@@ -267,6 +268,9 @@ impl AppState {
             cmd::CLEAR_MARKS => self.clear_marks(),
             cmd::FIND_DUPLICATES => self.find_duplicates(),
             cmd::DISCARD_COPIES => self.discard_copies(),
+            cmd::FORGET_VIEW..=cmd::REMEMBER_SESSION_VIEW => {
+                self.set_view_memory(ViewMemory::ALL[id - cmd::FORGET_VIEW]);
+            }
             cmd::COMPARE if self.shows_images() => self.toggle_compare(),
             cmd::COMPARE_FILE => self.compare_with_file(),
             cmd::COMPARE_CURTAIN if self.shows_images() => self.toggle_curtain(),

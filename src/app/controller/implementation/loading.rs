@@ -62,6 +62,7 @@ impl AppState {
         self.close_canvas();
         self.leave_picker();
         self.close_compare();
+        self.remember_view();
         let started = Instant::now();
         self.cancel_wheel_navigation();
         // Keep a completed look-ahead result if its wakeup is still queued
@@ -409,7 +410,7 @@ impl AppState {
                 } else if is_archive_member {
                     self.folder_dirty = false;
                 }
-                self.zoom_mode = ZoomMode::Fit;
+                self.restore_view();
                 self.crop_selection = None;
                 self.bitmaps.clear();
                 self.set_animation_timer();

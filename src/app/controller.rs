@@ -102,6 +102,7 @@ mod aux_render;
 mod duplicates;
 mod file_service;
 mod folder_watch;
+mod history;
 mod loader;
 mod tag_service;
 mod thumbnails;
@@ -373,6 +374,8 @@ struct AppState {
     active_menu: Option<ThemedMenu>,
     conversion_window: HWND,
     zoom_mode: ZoomMode,
+    history: history::History,
+    session_view: Option<history::SavedView>,
     zoom: f32,
     center: (f32, f32),
     selection_start: Option<POINT>,

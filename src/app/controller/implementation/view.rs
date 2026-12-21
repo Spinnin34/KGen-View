@@ -1,5 +1,7 @@
 use super::*;
+use crate::settings::ViewMemory;
 use aux_render::AuxKind;
+use history::{Item, SavedView, ViewKind};
 
 /// The pixels of an image that a part of the window shows, and their size on
 /// screen.
@@ -20,6 +22,97 @@ pub(super) fn visible_region(
 }
 
 impl AppState {
+    /// How the history names an image. Remote images only have temporary files.
+    fn history_item(&self, path: &Path) -> Option<Item> {
+        if self.remote_catalog.is_some() {
+            return None;
+        }
+        match self.active_archive_member(path) {
+            Some((archive, member)) => Item::new(archive.source_path(), Some(member)),
+            None => Item::new(path, None),
+        }
+    }
+
+    /// Notes the zoom and position before the open image goes away.
+    pub(super) fn remember_view(&mut self) {
+        let memory = Settings::view_memory();
+        if memory == ViewMemory::None || self.load_started.is_some() || !self.shows_images() {
+            return;
+        }
+        let Some(document) = &self.document else {
+            return;
+        };
+        let (width, height) = document.view_dimensions();
+        let view = SavedView {
+            kind: match self.zoom_mode {
+                ZoomMode::Fit => ViewKind::Fit,
+                ZoomMode::FitWidth => ViewKind::Width,
+                ZoomMode::Actual => ViewKind::Actual,
+                ZoomMode::Custom => ViewKind::Custom,
+            },
+            zoom: self.zoom,
+            center: (
+                self.center.0 / width.max(1) as f32,
+                self.center.1 / height.max(1) as f32,
+            ),
+        };
+        self.session_view = Some(view);
+        if memory == ViewMemory::Image
+            && let Some(item) = self.history_item(&document.path)
+        {
+            self.history.set_view(item, view);
+        }
+    }
+
+    /// Chooses the zoom and position of the image that has just opened.
+    pub(super) fn restore_view(&mut self) {
+        self.zoom_mode = ZoomMode::Fit;
+        let Some(document) = &self.document else {
+            return;
+        };
+        let (width, height) = document.view_dimensions();
+        let view = match Settings::view_memory() {
+            ViewMemory::None => None,
+            ViewMemory::Session => self.session_view,
+            ViewMemory::Image => self
+                .history_item(&document.path)
+                .and_then(|item| self.history.view(&item)),
+        };
+        if let Some(view) = view {
+            self.zoom_mode = match view.kind {
+                ViewKind::Fit => ZoomMode::Fit,
+                ViewKind::Width => ZoomMode::FitWidth,
+                ViewKind::Actual => ZoomMode::Actual,
+                ViewKind::Custom => ZoomMode::Custom,
+            };
+            self.zoom = view.zoom;
+            self.center = (view.center.0 * width as f32, view.center.1 * height as f32);
+        }
+    }
+
+    pub(super) fn set_view_memory(&mut self, memory: ViewMemory) {
+        Settings::set_view_memory(memory);
+        self.session_view = None;
+        if memory != ViewMemory::Image {
+            self.history.forget_views();
+        }
+        let language = self.lang();
+        self.update_status(Some(match memory {
+            ViewMemory::None => language.pick(
+                "Cada imagen se abre ajustada a la ventana.",
+                "Every image opens fitted to the window.",
+            ),
+            ViewMemory::Image => language.pick(
+                "Cada imagen se abre con el último zoom y posición que tenía.",
+                "Every image opens with its last zoom and position.",
+            ),
+            ViewMemory::Session => language.pick(
+                "El zoom y la posición se mantienen al cambiar de imagen.",
+                "Zoom and position stay the same in the next image.",
+            ),
+        }));
+    }
+
     pub(super) fn schedule_view(&self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_VIEW);

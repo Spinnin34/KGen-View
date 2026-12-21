@@ -29,5 +29,6 @@ pub(super) use gallery::Gallery;
 pub(super) use library::{Filter, Library};
 pub(super) use pdf::PdfView;
 pub(super) use picker::Picker;
+pub(super) use utils::display_path;
 pub(super) use video::VideoView;
 pub use window::{fatal_error, run};

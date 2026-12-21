@@ -102,6 +102,8 @@ impl AppState {
             active_menu: None,
             conversion_window: HWND::default(),
             zoom_mode: ZoomMode::Fit,
+            history: history::History::new(),
+            session_view: None,
             zoom: 1.0,
             center: (0.0, 0.0),
             selection_start: None,

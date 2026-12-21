@@ -105,3 +105,6 @@ pub const RECYCLE_DISCARDED: usize = 255;
 pub const CLEAR_MARKS: usize = 256;
 pub const FIND_DUPLICATES: usize = 257;
 pub const DISCARD_COPIES: usize = 258;
+/// In the order of `ViewMemory`.
+pub const FORGET_VIEW: usize = 260;
+pub const REMEMBER_SESSION_VIEW: usize = 262;

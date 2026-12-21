@@ -254,6 +254,8 @@ pub fn fatal_error(message: &str) {
 impl Drop for AppState {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        self.remember_view();
+        self.history.save();
         self.cancel_remote_open_request();
         if let Some(catalog) = &self.remote_catalog {
             catalog.cancel();
