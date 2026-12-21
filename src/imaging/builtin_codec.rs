@@ -103,13 +103,23 @@ pub(super) fn decode(
     limits.max_alloc = Some(decoder_bytes as u64);
     image::ImageDecoder::set_limits(&mut decoder, limits)
         .map_err(|error| ImageError(error.to_string()))?;
-    let decoded = image::DynamicImage::from_decoder(decoder)
+    let mut decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(|error| ImageError(error.to_string()))?;
+    if matches!(
+        format,
+        image::ImageFormat::Jpeg | image::ImageFormat::Png | image::ImageFormat::WebP
+    ) && let Some(orientation) = exif::ExifBlock::read(path)
+        .and_then(|block| block.orientation())
+        .and_then(|value| image::metadata::Orientation::from_exif(value as u8))
+    {
+        decoded.apply_orientation(orientation);
+    }
     if should_cancel() {
         return Err(ImageError("Carga cancelada.".into()));
     }
 
-    let (width, height) = decoded.dimensions();
+    let dimensions = decoded.dimensions();
+    let (width, height) = dimensions;
     validate_dimensions(width, height)?;
     let output_bytes = usize::try_from(width)
         .ok()

@@ -213,6 +213,7 @@ impl AppState {
             cmd::ACTUAL => self.set_zoom(ZoomMode::Actual),
             cmd::FIT => self.set_zoom(ZoomMode::Fit),
             cmd::FIT_WIDTH => self.set_zoom(ZoomMode::FitWidth),
+            cmd::STRIP_METADATA => Settings::set_strip_metadata(!Settings::strip_metadata()),
             cmd::GALLERY => self.toggle_gallery(),
             cmd::FILMSTRIP => self.toggle_filmstrip(),
             cmd::FULLSCREEN => self.toggle_fullscreen(),

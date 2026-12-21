@@ -102,6 +102,27 @@ impl ImageDocument {
             let _ = fs::remove_file(&temp_path);
             return Err(error);
         }
+        if self.keep_exif {
+            let value = |name| {
+                self.metadata
+                    .iter()
+                    .find(|(label, _)| label == name)
+                    .map(|(_, value)| value.clone())
+                    // An emptied field must also disappear from the copy.
+                    .or_else(|| self.metadata_dirty.then(String::new))
+            };
+            let copied = exif::copy_metadata(
+                &self.path,
+                &temp_path,
+                self.view_dimensions(),
+                value("Autor"),
+                value("Descripción"),
+            );
+            if let Err(error) = copied {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error.into());
+            }
+        }
         let temp_wide = wide_path(&temp_path);
         let target_wide = wide_path(path);
         let move_flags = if replace_existing {

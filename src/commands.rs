@@ -72,3 +72,4 @@ pub const PDF_PRINT: usize = 199;
 pub const PDF_THUMBNAILS: usize = 200;
 pub const GALLERY: usize = 210;
 pub const FILMSTRIP: usize = 211;
+pub const STRIP_METADATA: usize = 212;

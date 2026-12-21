@@ -61,7 +61,9 @@ mod svg;
 use decoding::color_managed_source;
 use encoding::{convert_encoder_source, valid_resolution};
 use jxl::decode_jxl;
-use metadata::{read_metadata_string, read_metadata_u32, write_editable_metadata};
+use metadata::{
+    read_metadata_string, read_metadata_u32, source_orientation, write_editable_metadata,
+};
 use raster::{
     clear_rect_cancellable, raster_document, render_raster_region, render_raster_view,
     source_region,
@@ -245,6 +247,8 @@ pub struct ImageDocument {
     pub gif_repeat: Option<u16>,
     pub source_lease: Option<Arc<dyn SourceLease>>,
     pub source: Option<ImageSource>,
+    /// Exports copy the camera data and location of the source.
+    pub keep_exif: bool,
     edits: EditHistory,
     raster_cache: Option<raster_edits::RasterCache>,
 }
@@ -346,6 +350,7 @@ impl ImageDocument {
         rendered.metadata_dirty = self.metadata_dirty;
         rendered.dirty = self.dirty;
         rendered.edits = self.edits.clone();
+        rendered.keep_exif = self.keep_exif;
         rendered.source_lease = self.source_lease.clone();
         Ok(rendered)
     }

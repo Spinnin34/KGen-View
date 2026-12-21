@@ -34,15 +34,7 @@ impl ImageDocument {
         };
         let frame = unsafe { decoder.GetFrame(self.frame_index as u32)? };
         let reader = unsafe { frame.GetMetadataQueryReader().ok() };
-        let orientation = reader
-            .as_ref()
-            .and_then(|r| read_metadata_u32(r, w!("/app1/ifd/{ushort=274}")))
-            .or_else(|| {
-                reader
-                    .as_ref()
-                    .and_then(|r| read_metadata_u32(r, w!("/ifd/{ushort=274}")))
-            })
-            .unwrap_or(1);
+        let orientation = source_orientation(reader.as_ref(), &self.path);
         let mut request = DecodeRequest::original(self.frame_index);
         request.operations = self.edits.operations.clone();
         let source = prepare_wic_view(

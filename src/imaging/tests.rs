@@ -526,6 +526,7 @@ fn wic_round_trip_png() {
         gif_repeat: None,
         source_lease: None,
         source: None,
+        keep_exif: false,
         edits: EditHistory::default(),
         raster_cache: None,
     };

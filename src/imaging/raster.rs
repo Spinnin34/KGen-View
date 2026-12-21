@@ -31,6 +31,7 @@ pub(super) fn raster_document(
         gif_repeat: None,
         source_lease: None,
         source: ImageSource::open(path).ok(),
+        keep_exif: false,
         edits: EditHistory::from_operations(request.operations.clone()),
         raster_cache: None,
     }

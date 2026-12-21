@@ -272,6 +272,15 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Exports leave out camera data and location unless the user keeps them.
+    pub fn strip_metadata() -> bool {
+        read_dword("StripMetadata") != Some(0)
+    }
+
+    pub fn set_strip_metadata(enabled: bool) {
+        write_dword("StripMetadata", u32::from(enabled));
+    }
+
     pub fn music_only() -> bool {
         read_dword("MusicOnly") != Some(0)
     }

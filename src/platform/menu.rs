@@ -411,6 +411,15 @@ impl ThemedMenu {
         if !pdf_mode {
             self.toggle(
                 options,
+                cmd::STRIP_METADATA,
+                language.pick(
+                    "Quitar datos EXIF y GPS al exportar",
+                    "Remove EXIF and GPS data when exporting",
+                ),
+                Settings::strip_metadata(),
+            )?;
+            self.toggle(
+                options,
                 cmd::BETA_ICONS,
                 match language {
                     Language::Spanish => "Paleta de iconos (beta)",

@@ -185,7 +185,8 @@ impl AppState {
             };
             path = complete;
         }
-        let document = self.document.as_ref().unwrap().export_snapshot();
+        let mut document = self.document.as_ref().unwrap().export_snapshot();
+        document.keep_exif = !Settings::strip_metadata();
         self.file_busy = self.file_service.submit(FileTask::Save {
             document,
             path,

@@ -515,15 +515,7 @@ impl ImageDocument {
                     }
                 }
             }
-            let orientation = metadata_reader
-                .as_ref()
-                .and_then(|reader| read_metadata_u32(reader, w!("/app1/ifd/{ushort=274}")))
-                .or_else(|| {
-                    metadata_reader
-                        .as_ref()
-                        .and_then(|reader| read_metadata_u32(reader, w!("/ifd/{ushort=274}")))
-                })
-                .unwrap_or(1);
+            let orientation = source_orientation(metadata_reader.as_ref(), &path);
             original_size = if matches!(orientation, 5..=8) {
                 (height, width)
             } else {
@@ -597,6 +589,7 @@ impl ImageDocument {
             gif_repeat: None,
             source_lease: None,
             source: Some(image_source),
+            keep_exif: false,
             edits: EditHistory::from_operations(request.operations.clone()),
             raster_cache: None,
         })

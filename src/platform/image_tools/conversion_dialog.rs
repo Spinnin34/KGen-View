@@ -1,5 +1,8 @@
 use super::*;
-use crate::imaging::{ExportFormat, ImageDocument};
+use crate::{
+    imaging::{ExportFormat, ImageDocument},
+    settings::Settings,
+};
 use std::{
     cell::Cell,
     path::PathBuf,
@@ -12,7 +15,8 @@ use windows::Win32::{
     UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus},
 };
 
-pub(super) const CLIENT: (i32, i32) = (448, 246);
+pub(super) const CLIENT: (i32, i32) = (448, 276);
+const STRIP: i32 = 103;
 pub(super) const TIMER_CONVERSION: usize = 17;
 pub(super) const WM_CONVERSION_DONE: u32 = WM_APP + 16;
 pub const WM_CONVERSION_CLOSED: u32 = WM_APP + 17;
@@ -77,7 +81,17 @@ impl DialogState {
         d.group(
             hwnd,
             d.text("Imagen de salida", "Output image"),
-            [8, 92, 432, 68],
+            [8, 92, 432, 98],
+        );
+        d.checkbox(
+            hwnd,
+            STRIP,
+            d.text(
+                "Quitar datos EXIF y ubicación GPS",
+                "Remove EXIF data and GPS location",
+            ),
+            Settings::strip_metadata(),
+            [20, 152, 406, 24],
         );
         d.label(hwnd, 0, d.text("Formato", "Format"), [20, 121, 76, 21]);
         let labels: Vec<_> = self
@@ -94,22 +108,22 @@ impl DialogState {
                 "Se guardará una copia de la imagen.",
                 "A copy of the image will be saved.",
             ),
-            [12, 166, 424, 32],
+            [12, 196, 424, 32],
         );
-        d.divider(hwnd, 8, 198, 432);
+        d.divider(hwnd, 8, 228, 432);
         let convert = d.button(
             hwnd,
             ACCEPT,
             d.text("Convertir", "Convert"),
             BS_DEFPUSHBUTTON,
-            [232, 206, 98, 29],
+            [232, 236, 98, 29],
         );
         let close = d.button(
             hwnd,
             CANCEL,
             d.text("Cerrar", "Close"),
             BS_PUSHBUTTON,
-            [338, 206, 98, 29],
+            [338, 236, 98, 29],
         );
         self.controls.set(Controls {
             formats,
@@ -228,7 +242,10 @@ pub(super) fn begin_conversion(hwnd: HWND, state: &DialogState) {
     unsafe {
         let _ = SetTimer(Some(hwnd), TIMER_CONVERSION, 320, None);
     }
-    let snapshot = state.snapshot.clone();
+    let strip = checked(hwnd, STRIP);
+    Settings::set_strip_metadata(strip);
+    let mut snapshot = state.snapshot.export_snapshot();
+    snapshot.keep_exif = !strip;
     let completion = state.completion.clone();
     let hwnd_value = hwnd.0 as usize;
     let language = state.language;

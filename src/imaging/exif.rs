@@ -296,6 +296,249 @@ impl ExifBlock {
     }
 }
 
+/// Tags that change when a picture is exported or rated.
+pub(crate) const TAG_ORIENTATION: u16 = 0x0112;
+pub(crate) const TAG_DESCRIPTION: u16 = 0x010e;
+pub(crate) const TAG_AUTHOR: u16 = 0x013b;
+/// Largest block that fits in a JPEG segment.
+const MAX_JPEG_BLOCK: usize = 65_533 - 6;
+
+pub(crate) enum Value {
+    Short(u16),
+    Text(String),
+}
+
+impl ExifBlock {
+    /// EXIF orientation, 1 to 8.
+    pub fn orientation(&self) -> Option<u32> {
+        self.integer(&self.main_directory(), TAG_ORIENTATION)
+            .filter(|value| (1..=8).contains(value))
+    }
+
+    /// End of the last byte that any directory uses.
+    fn extent(&self) -> usize {
+        let main = self.main_directory();
+        let mut end = 8;
+        let mut visit = |at: usize, entries: &[Entry]| {
+            end = end.max(at + 2 + usize::from(self.u16(at).unwrap_or(0)) * 12 + 4);
+            for entry in entries {
+                let size = entry.count as usize * kind_size(entry.kind).unwrap_or(0);
+                end = end.max(entry.value + size);
+            }
+        };
+        visit(self.u32(4).unwrap_or(0) as usize, &main);
+        let exif = self.child(&main, TAG_EXIF);
+        for (parent, tag) in [(&main, TAG_EXIF), (&main, TAG_GPS), (&exif, 0xa005)] {
+            if let Some(at) = self.integer(parent, tag) {
+                visit(at as usize, &self.child(parent, tag));
+            }
+        }
+        end.min(self.0.len())
+    }
+
+    /// Copy with other values in the main directory. The new directory goes at
+    /// the end, so every offset, including those inside maker notes, stays
+    /// valid. It drops the embedded thumbnail, which would show the old image.
+    pub(crate) fn edited(&self, changes: &[(u16, Value)]) -> Option<Self> {
+        let little = self.little();
+        let short = |value: u16| {
+            if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            }
+        };
+        let long = |value: u32| {
+            if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            }
+        };
+        let mut data = self.0[..self.extent()].to_vec();
+        if data.len() % 2 == 1 {
+            data.push(0);
+        }
+        let mut entries: Vec<(u16, [u8; 12])> = Vec::new();
+        let at = self.u32(4)? as usize;
+        for index in 0..usize::from(self.u16(at)?).min(MAX_ENTRIES) {
+            let start = at + 2 + index * 12;
+            let raw: [u8; 12] = self.0.get(start..start + 12)?.try_into().ok()?;
+            let tag = self.u16(start)?;
+            if !changes.iter().any(|(changed, _)| *changed == tag) {
+                entries.push((tag, raw));
+            }
+        }
+        for (tag, value) in changes {
+            let (kind, count, bytes) = match value {
+                Value::Short(value) => (3, 1, short(*value).to_vec()),
+                Value::Text(text) if text.is_empty() => continue,
+                Value::Text(text) => {
+                    let bytes: Vec<u8> = text.bytes().chain(Some(0)).collect();
+                    (2, u32::try_from(bytes.len()).ok()?, bytes)
+                }
+            };
+            let mut raw = [0; 12];
+            raw[..2].copy_from_slice(&short(*tag));
+            raw[2..4].copy_from_slice(&short(kind));
+            raw[4..8].copy_from_slice(&long(count));
+            if bytes.len() <= 4 {
+                raw[8..8 + bytes.len()].copy_from_slice(&bytes);
+            } else {
+                raw[8..].copy_from_slice(&long(u32::try_from(data.len()).ok()?));
+                data.extend(&bytes);
+                if data.len() % 2 == 1 {
+                    data.push(0);
+                }
+            }
+            entries.push((*tag, raw));
+        }
+        // The specification requires ascending tags.
+        entries.sort_by_key(|(tag, _)| *tag);
+        let directory = u32::try_from(data.len()).ok()?;
+        data.extend(short(u16::try_from(entries.len()).ok()?));
+        for (_, raw) in &entries {
+            data.extend(raw);
+        }
+        data.extend([0; 4]);
+        data[4..8].copy_from_slice(&long(directory));
+        Self::new(data)
+    }
+
+    /// Updates the pixel dimensions that the camera wrote.
+    fn set_dimensions(&mut self, (width, height): (u32, u32)) {
+        let exif = self.child(&self.main_directory(), TAG_EXIF);
+        for (tag, value) in [(0xa002, width), (0xa003, height)] {
+            let Some(entry) = Self::find(&exif, tag).filter(|entry| entry.count == 1) else {
+                continue;
+            };
+            let little = self.little();
+            match (entry.kind, u16::try_from(value)) {
+                (3, Ok(value)) => {
+                    self.0[entry.value..entry.value + 2].copy_from_slice(&if little {
+                        value.to_le_bytes()
+                    } else {
+                        value.to_be_bytes()
+                    })
+                }
+                (4, _) => self.0[entry.value..entry.value + 4].copy_from_slice(&if little {
+                    value.to_le_bytes()
+                } else {
+                    value.to_be_bytes()
+                }),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Copies camera data and location to an exported JPEG or PNG. The pixels are
+/// already upright, so the orientation goes back to normal. Returns false when
+/// the source has nothing to copy or the format cannot store it.
+pub(super) fn copy_metadata(
+    source: &Path,
+    output: &Path,
+    size: (u32, u32),
+    author: Option<String>,
+    description: Option<String>,
+) -> std::io::Result<bool> {
+    let Some(block) = ExifBlock::read(source) else {
+        return Ok(false);
+    };
+    let mut changes = vec![(TAG_ORIENTATION, Value::Short(1))];
+    changes.extend(author.map(|text| (TAG_AUTHOR, Value::Text(text))));
+    changes.extend(description.map(|text| (TAG_DESCRIPTION, Value::Text(text))));
+    let Some(mut block) = block.edited(&changes) else {
+        return Ok(false);
+    };
+    block.set_dimensions(size);
+    let data = std::fs::read(output)?;
+    let result = if data.starts_with(&[0xff, 0xd8]) {
+        jpeg_with_exif(&data, &block)
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        png_with_exif(&data, &block)
+    } else {
+        None
+    };
+    match result {
+        Some(data) => std::fs::write(output, data).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// Replaces the EXIF segment and leaves every other byte untouched.
+pub(crate) fn jpeg_with_exif(data: &[u8], block: &ExifBlock) -> Option<Vec<u8>> {
+    if block.0.len() > MAX_JPEG_BLOCK || !data.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut segment = vec![0xff, 0xe1];
+    segment.extend(((block.0.len() + 8) as u16).to_be_bytes());
+    segment.extend(b"Exif\0\0");
+    segment.extend(&block.0);
+    let mut output = Vec::with_capacity(data.len() + segment.len());
+    output.extend(&data[..2]);
+    let mut at = 2;
+    let mut pending = Some(segment);
+    loop {
+        let head = data.get(at..at + 4)?;
+        if head[0] != 0xff {
+            return None;
+        }
+        if head[1] == 0xff {
+            at += 1;
+            continue;
+        }
+        // JFIF readers expect their segment first.
+        if head[1] != 0xe0
+            && let Some(segment) = pending.take()
+        {
+            output.extend(segment);
+        }
+        if head[1] == 0xda {
+            output.extend(&data[at..]);
+            return Some(output);
+        }
+        let end = at + 2 + usize::from(u16::from_be_bytes([head[2], head[3]]));
+        let segment = data.get(at..end)?;
+        if head[1] != 0xe1 || !segment[4..].starts_with(b"Exif\0\0") {
+            output.extend(segment);
+        }
+        at = end;
+    }
+}
+
+fn png_with_exif(data: &[u8], block: &ExifBlock) -> Option<Vec<u8>> {
+    let mut output = Vec::with_capacity(data.len() + block.0.len() + 12);
+    output.extend(data.get(..8)?);
+    let mut at = 8;
+    let mut written = false;
+    while at < data.len() {
+        let length = u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize;
+        let chunk = data.get(at..at.checked_add(length)?.checked_add(12)?)?;
+        let name = &chunk[4..8];
+        if name == b"IDAT" && !written {
+            written = true;
+            let body: Vec<u8> = b"eXIf".iter().chain(&block.0).copied().collect();
+            output.extend(u32::try_from(block.0.len()).ok()?.to_be_bytes());
+            output.extend(&body);
+            output.extend(crc32(&body).to_be_bytes());
+        }
+        if name != b"eXIf" {
+            output.extend(chunk);
+        }
+        at += chunk.len();
+    }
+    written.then_some(output)
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(u32::MAX, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg())
+        })
+    })
+}
+
 fn kind_size(kind: u16) -> Option<usize> {
     match kind {
         1 | 2 | 6 | 7 => Some(1),
@@ -557,6 +800,87 @@ pub(super) mod tests {
             std::fs::remove_file(&path).unwrap();
             assert_eq!(read, Some(ExifBlock(block.clone())), "{name}");
         }
+    }
+
+    #[test]
+    fn edited_block_keeps_camera_data_and_changes_only_the_requested_tags() {
+        let block = ExifBlock::new(sample()).unwrap();
+        assert_eq!(block.orientation(), Some(6));
+        let edited = block
+            .edited(&[
+                (TAG_ORIENTATION, Value::Short(1)),
+                (TAG_AUTHOR, Value::Text("Ángela".into())),
+            ])
+            .unwrap();
+        assert_eq!(edited.orientation(), Some(1));
+        assert_eq!(edited.summary(), block.summary());
+        assert_eq!(edited.text(&edited.main_directory(), TAG_AUTHOR), "Ángela");
+        // Repeating the edit replaces the values instead of adding more.
+        let again = edited.edited(&[(TAG_AUTHOR, Value::Text(String::new()))]);
+        assert_eq!(again.unwrap().main_directory().len(), 5);
+    }
+
+    #[test]
+    fn exported_copies_receive_upright_metadata_once() {
+        let folder = std::env::temp_dir().join(format!("kgen-exif-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let block = ExifBlock::new(sample()).unwrap();
+        for name in ["out.jpg", "out.png"] {
+            let output = folder.join(name);
+            image::RgbImage::from_pixel(20, 10, image::Rgb([90, 120, 30]))
+                .save(&output)
+                .unwrap();
+            let source = folder.join(format!("source-{name}"));
+            let plain = std::fs::read(&output).unwrap();
+            let tagged = if name.ends_with("jpg") {
+                jpeg_with_exif(&plain, &block)
+            } else {
+                png_with_exif(&plain, &block)
+            };
+            std::fs::write(&source, tagged.unwrap()).unwrap();
+            for _ in 0..2 {
+                assert!(
+                    copy_metadata(&source, &output, (20, 10), Some("Ana".into()), None).unwrap()
+                );
+            }
+            let copied = ExifBlock::read(&output).unwrap();
+            assert_eq!(copied.orientation(), Some(1));
+            assert_eq!(copied.summary(), block.summary());
+            assert_eq!(image::open(&output).unwrap().width(), 20);
+            let size = std::fs::metadata(&output).unwrap().len() as usize;
+            assert!(
+                size < plain.len() + sample().len() + 200,
+                "duplicated block"
+            );
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn pictures_open_upright_in_formats_without_wic_orientation() {
+        let initialized = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            )
+        }
+        .is_ok();
+        let path = std::env::temp_dir().join(format!("kgen-upright-{}.png", std::process::id()));
+        let mut picture = image::RgbImage::new(30, 10);
+        picture.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        picture.save(&path).unwrap();
+        let block = ExifBlock::new(sample()).unwrap();
+        let tagged = png_with_exif(&std::fs::read(&path).unwrap(), &block).unwrap();
+        std::fs::write(&path, tagged).unwrap();
+        let document = crate::imaging::ImageDocument::decode(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        if initialized {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+        assert_eq!(document.original_size, (10, 30));
+        // A quarter turn clockwise moves the first pixel to the top right.
+        let pixels = &document.current_frame().pixels;
+        assert_eq!(pixels[9 * 4..10 * 4], [0, 0, 255, 255]);
     }
 
     #[test]

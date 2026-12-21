@@ -96,6 +96,24 @@ pub(super) fn read_metadata_u32(reader: &IWICMetadataQueryReader, query: PCWSTR)
     result
 }
 
+/// EXIF orientation of a WIC source. The Windows codecs do not expose it for
+/// PNG and WebP, although phones and editors write it there too.
+pub(super) fn source_orientation(reader: Option<&IWICMetadataQueryReader>, path: &Path) -> u32 {
+    let query = |name| reader.and_then(|reader| read_metadata_u32(reader, name));
+    query(w!("/app1/ifd/{ushort=274}"))
+        .or_else(|| query(w!("/ifd/{ushort=274}")))
+        .or_else(|| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| {
+                    value.eq_ignore_ascii_case("png") || value.eq_ignore_ascii_case("webp")
+                })
+                .then(|| exif::ExifBlock::read(path)?.orientation())
+                .flatten()
+        })
+        .unwrap_or(1)
+}
+
 pub(super) fn read_metadata_string(
     reader: &IWICMetadataQueryReader,
     query: PCWSTR,

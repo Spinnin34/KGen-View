@@ -186,6 +186,20 @@ fn clip(
     Ok(clipper.cast()?)
 }
 
+/// A quarter turn reads the source by columns. Codecs only decode rows, so
+/// without this copy they would start over for every block of the result.
+fn cached(factory: &IWICImagingFactory, source: IWICBitmapSource) -> ImageResult<IWICBitmapSource> {
+    let (mut width, mut height) = (0, 0);
+    unsafe { source.GetSize(&mut width, &mut height)? };
+    // Only huge images exceed the budget. They stay slow but still open.
+    let Ok(_memory) = crate::resources::cpu_budget().reserve(width as usize * height as usize * 4)
+    else {
+        return Ok(source);
+    };
+    let bitmap = unsafe { factory.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad)? };
+    Ok(bitmap.cast()?)
+}
+
 fn orient(
     factory: &IWICImagingFactory,
     mut source: IWICBitmapSource,
@@ -199,6 +213,9 @@ fn orient(
         7 | 8 => WICBitmapTransformRotate270,
         _ => WICBitmapTransformRotate0,
     };
+    if matches!(orientation, 5..=8) {
+        source = cached(factory, source)?;
+    }
     if transform != WICBitmapTransformRotate0 {
         source = rotate(factory, source, transform)?;
     }
