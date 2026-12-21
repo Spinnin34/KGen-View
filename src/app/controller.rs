@@ -81,7 +81,7 @@ use crate::{
     catalog::{FolderCatalog, MediaKind},
     commands as cmd,
     i18n::{Language, Text, tr},
-    imaging::{DecodeRequest, DocumentId, FastPreview, ImageDocument, ImageError},
+    imaging::{DecodeRequest, DocumentId, ExifBlock, FastPreview, ImageDocument, ImageError},
     mailbox::Mailbox,
     pdf::PdfService,
     platform::{

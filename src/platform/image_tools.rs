@@ -324,7 +324,7 @@ fn create(
             (w, if panel.missing { h } else { h - 48 })
         }
         Body::Histogram(_) => histogram::CLIENT,
-        Body::Properties(_) => properties::CLIENT,
+        Body::Properties(panel) => panel.client(),
     };
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let ex_style = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;

@@ -1,6 +1,11 @@
 use super::*;
 
+use crate::imaging::ExifSummary;
+use windows::Win32::UI::Shell::ShellExecuteW;
+
 pub(super) const CLIENT: (i32, i32) = (660, 594);
+const EXIF_WIDTH: i32 = 372;
+const OPEN_MAP: i32 = 420;
 const FILE_NAME: i32 = 400;
 const AUTHOR: i32 = 401;
 const DESCRIPTION: i32 = 402;
@@ -28,6 +33,7 @@ pub struct PropertiesData {
     pub description: String,
     pub image_api_url: String,
     pub image_api_key: String,
+    pub exif: ExifSummary,
 }
 
 pub struct PropertiesEdit {
@@ -46,6 +52,93 @@ pub(super) struct Panel {
 impl Panel {
     pub fn new(data: PropertiesData) -> Self {
         Self { data, result: None }
+    }
+
+    /// Pictures with camera data get a second column.
+    pub fn client(&self) -> (i32, i32) {
+        if self.data.exif.is_empty() {
+            CLIENT
+        } else {
+            (CLIENT.0 + EXIF_WIDTH, CLIENT.1)
+        }
+    }
+
+    fn create_exif(&self, hwnd: HWND, d: &Dialog) {
+        let exif = &self.data.exif;
+        let left = CLIENT.0;
+        d.group(
+            hwnd,
+            d.text("Cámara y ubicación (EXIF)", "Camera and location (EXIF)"),
+            [left, 5, EXIF_WIDTH - 8, 386],
+        );
+        let coordinate = |value: f64, positive: char, negative: char| {
+            let side = if value < 0.0 { negative } else { positive };
+            format!("{:.6}° {side}", value.abs())
+        };
+        let (latitude, longitude) = exif
+            .position
+            .map(|(latitude, longitude)| {
+                (
+                    coordinate(latitude, 'N', 'S'),
+                    coordinate(
+                        longitude,
+                        'E',
+                        if d.language == Language::Spanish {
+                            'O'
+                        } else {
+                            'W'
+                        },
+                    ),
+                )
+            })
+            .unwrap_or_default();
+        let flash = match exif.flash {
+            Some(true) => d.text("Disparado", "Fired"),
+            Some(false) => d.text("No disparado", "Did not fire"),
+            None => "",
+        };
+        for (index, (label, value)) in [
+            (d.text("Cámara", "Camera"), exif.camera.as_str()),
+            (d.text("Objetivo", "Lens"), &exif.lens),
+            (d.text("Fecha de captura", "Date taken"), &exif.captured),
+            (d.text("Exposición", "Exposure"), &exif.exposure),
+            (d.text("Apertura", "Aperture"), &exif.aperture),
+            (d.text("Sensibilidad", "Sensitivity"), &exif.iso),
+            (
+                d.text("Distancia focal", "Focal length"),
+                &exif.focal_length,
+            ),
+            (d.text("Compensación", "Exposure bias"), &exif.bias),
+            ("Flash", flash),
+            ("Software", &exif.software),
+            (d.text("Latitud", "Latitude"), &latitude),
+            (d.text("Longitud", "Longitude"), &longitude),
+            (d.text("Altitud", "Altitude"), &exif.altitude),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 25 + index as i32 * 25;
+            d.label(hwnd, 0, label, [left + 12, y + 2, 118, 18]);
+            d.control(
+                hwnd,
+                0,
+                w!("EDIT"),
+                if value.is_empty() { "—" } else { value },
+                WS_TABSTOP | WINDOW_STYLE((ES_READONLY | ES_AUTOHSCROLL) as u32),
+                [left + 132, y, 218, 19],
+            );
+        }
+        let map = d.button(
+            hwnd,
+            OPEN_MAP,
+            d.text("Abrir en el mapa", "Open in map"),
+            BS_PUSHBUTTON,
+            [left + 210, 356, 140, 25],
+        );
+        if exif.position.is_none() {
+            let _ = unsafe { EnableWindow(map, false) };
+        }
     }
 
     pub fn create(&self, hwnd: HWND, d: &Dialog) -> HWND {
@@ -189,6 +282,9 @@ impl Panel {
             false,
             true,
         );
+        if !data.exif.is_empty() {
+            self.create_exif(hwnd, d);
+        }
         d.button(
             hwnd,
             ACCEPT,
@@ -207,6 +303,22 @@ impl Panel {
     }
 
     pub fn command(&mut self, hwnd: HWND, id: i32) -> bool {
+        if id == OPEN_MAP
+            && let Some(position) = self.data.exif.position
+        {
+            let url = wide(&map_url(position));
+            unsafe {
+                ShellExecuteW(
+                    Some(hwnd),
+                    w!("open"),
+                    PCWSTR(url.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                );
+            }
+            return false;
+        }
         if id != ACCEPT || self.result.is_some() {
             return false;
         }
@@ -219,6 +331,20 @@ impl Panel {
         });
         true
     }
+}
+
+fn map_url((latitude, longitude): (f64, f64)) -> String {
+    format!(
+        "https://www.openstreetmap.org/?mlat={latitude:.6}&mlon={longitude:.6}#map=16/{latitude:.6}/{longitude:.6}"
+    )
+}
+
+#[test]
+fn map_link_keeps_sign_and_uses_decimal_points() {
+    assert_eq!(
+        map_url((-33.5, 151.25)),
+        "https://www.openstreetmap.org/?mlat=-33.500000&mlon=151.250000#map=16/-33.500000/151.250000"
+    );
 }
 
 fn field(

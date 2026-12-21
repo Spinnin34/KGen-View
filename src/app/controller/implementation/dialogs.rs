@@ -410,6 +410,9 @@ impl AppState {
             description,
             image_api_url: self.settings.image_api_url.clone(),
             image_api_key: self.settings.image_api_key.clone(),
+            exif: ExifBlock::read(&doc.path)
+                .map(|block| block.summary())
+                .unwrap_or_default(),
         };
         self.open_properties(data);
     }

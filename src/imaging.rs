@@ -52,6 +52,7 @@ pub(crate) fn prefetch_source_supported(path: &Path, size: u64) -> bool {
 mod builtin_codec;
 mod decoding;
 mod encoding;
+mod exif;
 mod jxl;
 mod metadata;
 mod raster;
@@ -75,6 +76,7 @@ pub mod upscale;
 mod view;
 mod wic_view;
 use crate::resources::PixelBuffer;
+pub use exif::{ExifBlock, ExifSummary};
 use gif_source::decode_gif;
 pub use raster_edits::{Histogram, editable_size};
 pub use request::DecodeRequest;
