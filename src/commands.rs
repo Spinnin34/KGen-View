@@ -70,3 +70,5 @@ pub const PDF_ROTATE_RIGHT: usize = 197;
 pub const PDF_BOOKMARKS: usize = 198;
 pub const PDF_PRINT: usize = 199;
 pub const PDF_THUMBNAILS: usize = 200;
+pub const GALLERY: usize = 210;
+pub const FILMSTRIP: usize = 211;

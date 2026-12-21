@@ -52,7 +52,15 @@ impl Drop for Popup {
     }
 }
 
+/// State of the image viewer that the menus show as check marks.
+#[derive(Clone, Default)]
+pub struct ViewerMenu {
+    pub gallery: bool,
+    pub filmstrip: bool,
+}
+
 pub struct ThemedMenu {
+    viewer: ViewerMenu,
     root: Popup,
     labels: Vec<MenuLabel>,
     style: Option<PopupStyle>,
@@ -75,6 +83,7 @@ impl ThemedMenu {
         update_available: bool,
         pdf_mode: bool,
         multi_frame: bool,
+        viewer: ViewerMenu,
         index: usize,
         anchor: RECT,
     ) -> Result<Self, WinError> {
@@ -87,6 +96,7 @@ impl ThemedMenu {
             PopupStyle::new(hwnd, dark, bounds, cascades)
         };
         let mut menu = Self {
+            viewer,
             root,
             labels: Vec::new(),
             style,
@@ -314,6 +324,21 @@ impl ThemedMenu {
             )?;
         }
         self.separator(view)?;
+        if !pdf_mode {
+            self.toggle(
+                view,
+                cmd::GALLERY,
+                language.pick("Cuadrícula de miniaturas\tG", "Thumbnail grid\tG"),
+                self.viewer.gallery,
+            )?;
+            self.toggle(
+                view,
+                cmd::FILMSTRIP,
+                language.pick("Tira de miniaturas\tT", "Filmstrip\tT"),
+                self.viewer.filmstrip,
+            )?;
+            self.separator(view)?;
+        }
         self.item(view, cmd::ACTUAL, tr(language, Text::ActualSize))?;
         self.item(view, cmd::FIT, tr(language, Text::Fit))?;
         self.item(view, cmd::FIT_WIDTH, tr(language, Text::FitWidth))?;

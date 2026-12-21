@@ -101,6 +101,7 @@ mod archive;
 mod file_service;
 mod folder_watch;
 mod loader;
+mod thumbnails;
 use archive::ArchiveSession;
 use file_service::{FileResult, FileService, FileTask};
 use folder_watch::FolderWatcher;
@@ -167,6 +168,7 @@ const WM_OPEN_APPLICATION_MENU: u32 = WM_APP + 17;
 const MENU_AT_CURSOR: usize = usize::MAX - 1;
 const TIMER_RESIZE: usize = 71;
 const TIMER_VIEW: usize = 5;
+const WM_THUMBNAILS: u32 = WM_APP + 21;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
 const TIMER_SLIDESHOW: usize = 2;
@@ -319,6 +321,9 @@ struct AppState {
     target: Option<ID2D1HwndRenderTarget>,
     bitmaps: Vec<BitmapTile>,
     bitmap_size: (u32, u32),
+    /// Changes with every render target, whose bitmaps cannot be reused.
+    target_epoch: u64,
+    gallery: implementation::Gallery,
     startup_window_pending: bool,
     first_visible: Option<Instant>,
     first_visible_recorded: bool,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::menu::ViewerMenu;
 
 fn remote_command_needs_original(id: usize) -> bool {
     matches!(
@@ -35,9 +36,17 @@ impl AppState {
             self.document
                 .as_ref()
                 .is_some_and(|doc| doc.frame_count() > 1),
+            self.viewer_menu(),
             index,
             anchor,
         )
+    }
+
+    fn viewer_menu(&self) -> ViewerMenu {
+        ViewerMenu {
+            gallery: self.gallery.open,
+            filmstrip: self.settings.filmstrip,
+        }
     }
 
     pub(super) fn handle_command(&mut self, id: usize) {
@@ -204,6 +213,8 @@ impl AppState {
             cmd::ACTUAL => self.set_zoom(ZoomMode::Actual),
             cmd::FIT => self.set_zoom(ZoomMode::Fit),
             cmd::FIT_WIDTH => self.set_zoom(ZoomMode::FitWidth),
+            cmd::GALLERY => self.toggle_gallery(),
+            cmd::FILMSTRIP => self.toggle_filmstrip(),
             cmd::FULLSCREEN => self.toggle_fullscreen(),
             cmd::SLIDESHOW => self.toggle_slideshow(),
             cmd::AUTO_ADVANCE => self.toggle_auto_advance(),

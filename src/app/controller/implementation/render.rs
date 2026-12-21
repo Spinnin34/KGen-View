@@ -17,18 +17,26 @@ impl AppState {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
 
+    pub(super) fn invalidate(&self) {
+        let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
+    }
+
     pub(super) fn chrome_layout(&self) -> ChromeLayout {
         let mut rect = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rect);
         }
-        ChromeLayout::calculate(
+        let mut layout = ChromeLayout::calculate(
             self.hwnd,
             rect,
             self.fullscreen || self.video().is_some(),
             self.pdf.is_some(),
             self.update_available.is_some(),
-        )
+        );
+        // The filmstrip takes its room from the bottom of the image.
+        layout.image.bottom =
+            (layout.image.bottom - self.strip_height(layout.scale)).max(layout.image.top);
+        layout
     }
 
     pub(super) fn keeps_window_size(&self) -> bool {
@@ -59,6 +67,7 @@ impl AppState {
                 self.d2d_factory
                     .CreateHwndRenderTarget(&render_properties, &hwnd_properties)?
             });
+            self.target_epoch += 1;
         }
         Ok(())
     }
@@ -327,6 +336,7 @@ impl AppState {
             );
             resize_overlay(&target, rect, start.elapsed().as_secs_f32(), opacity);
         }
+        self.draw_gallery(&target, &layout);
         let mut status = self.status_model.clone();
         if let Some(label) = self.pdf_hover_label() {
             status.primary = label.to_owned();

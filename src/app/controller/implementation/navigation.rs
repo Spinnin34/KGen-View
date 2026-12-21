@@ -64,6 +64,66 @@ impl AppState {
             .map(|index| (index + 1, self.catalog.files.len()))
     }
 
+    /// Number of items that navigation can reach right now.
+    pub(super) fn nav_len(&self) -> usize {
+        if let Some(catalog) = &self.remote_catalog {
+            catalog.entries.len()
+        } else if let Some(index) = self.active_archive {
+            self.archive_sessions
+                .get(index)
+                .map_or(0, ArchiveSession::member_count)
+        } else {
+            self.catalog.files.len()
+        }
+    }
+
+    pub(super) fn nav_index(&self) -> Option<usize> {
+        if let Some(catalog) = &self.remote_catalog {
+            Some(catalog.active_index)
+        } else if self.active_archive.is_some() {
+            self.archive_cursor
+        } else {
+            self.catalog.index
+        }
+    }
+
+    pub(super) fn nav_path(&self, index: usize) -> Option<PathBuf> {
+        if let Some(catalog) = &self.remote_catalog {
+            let entry = catalog.entries.get(index)?;
+            // Prefer the small preview when the original is not on disk yet.
+            return entry
+                .preview_cache_path
+                .clone()
+                .filter(|preview| preview.is_file() && !entry.cache_path.is_file())
+                .or_else(|| Some(entry.cache_path.clone()));
+        }
+        if let Some(archive) = self.active_archive {
+            return self.archive_sessions.get(archive)?.member_path_at(index);
+        }
+        self.catalog.files.get(index).cloned()
+    }
+
+    pub(super) fn nav_name(&self, index: usize) -> String {
+        if let Some(entry) = self
+            .remote_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.entries.get(index))
+        {
+            return entry.name.clone();
+        }
+        let Some(path) = self.nav_path(index) else {
+            return String::new();
+        };
+        self.active_archive_member(&path)
+            .map(|(_, member)| member.rsplit('/').next().unwrap_or(member).to_owned())
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+    }
+
     pub(super) fn adjacent_image_path(&self, offset: isize) -> Option<PathBuf> {
         if let Some(catalog) = &self.remote_catalog {
             let count = catalog.entries.len();
@@ -219,7 +279,7 @@ impl AppState {
             chrome_height: if video {
                 0
             } else {
-                ChromeLayout::chrome_height(dpi)
+                ChromeLayout::chrome_height(dpi) + self.strip_height(dpi as f32 / 96.0) as i32
             },
             dpi,
         })

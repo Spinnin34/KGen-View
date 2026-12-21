@@ -257,6 +257,7 @@ impl Drop for AppState {
         if let Some(catalog) = &self.remote_catalog {
             catalog.cancel();
         }
+        self.gallery.shutdown();
         self.file_service.shutdown();
         self.pdf_service.shutdown();
         self.loader.shutdown();

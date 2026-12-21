@@ -35,6 +35,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Redimensionado automático de la ventana para aprovechar el espacio disponible.
 - Zoom con rueda, zoom libre, tamaño real, ajuste a ventana y ajuste al ancho.
 - Paneo y pantalla completa.
+- Miniaturas de la carpeta o del ZIP: una cuadrícula (`G`) para saltar a cualquier imagen y una tira inferior opcional (`T`). Se generan en segundo plano.
 - GIF animado y navegación por fotogramas o páginas en documentos multipágina compatibles.
 - Rotación de 90°, volteo horizontal y vertical, recorte de selección y deshacer/rehacer.
 - Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar.
@@ -196,6 +197,8 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Salir de pantalla completa | `Esc` |
 | Enviar a la Papelera | `Supr` |
 | Información de la imagen | `I` |
+| Cuadrícula de miniaturas | `G` |
+| Mostrar u ocultar la tira de miniaturas | `T` |
 
 ## Instalación
 

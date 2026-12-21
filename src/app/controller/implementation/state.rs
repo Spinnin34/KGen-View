@@ -59,6 +59,8 @@ impl AppState {
             target: None,
             bitmaps: Vec::new(),
             bitmap_size: (0, 0),
+            target_epoch: 0,
+            gallery: Gallery::new(),
             startup_window_pending: false,
             first_visible: None,
             first_visible_recorded: false,

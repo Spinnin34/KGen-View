@@ -268,6 +268,9 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = hiword(wparam.0) as i16;
+            if state.gallery_wheel(delta) {
+                return LRESULT(0);
+            }
             if state.video_wheel_at(point_from_lparam(lparam), delta) {
                 return LRESULT(0);
             }
@@ -304,6 +307,9 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             if state.sample_canvas_color(point) {
+                return LRESULT(0);
+            }
+            if state.gallery_press(point) {
                 return LRESULT(0);
             }
             let layout = state.chrome_layout();
@@ -345,6 +351,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             let point = point_from_lparam(lparam);
+            state.gallery_hover(point);
             let pdf_changed = state.pdf_is_active() && state.pdf_toolbar_hover(point);
             if state.pdf_selection_move(point) {
                 unsafe {
@@ -447,6 +454,7 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_MOUSELEAVE => {
             let pdf_changed =
                 state.pdf_is_active() && state.pdf_toolbar_hover(POINT { x: -1, y: -1 });
+            state.gallery_hover(POINT { x: -1, y: -1 });
             let menu = state.chrome.menu.hovered.take();
             let toolbar = state.chrome.toolbar.hovered.take();
             if menu.is_some() || toolbar.is_some() || pdf_changed {
@@ -524,6 +532,10 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_THUMBNAILS => {
+            state.accept_thumbnails();
+            LRESULT(0)
+        }
         WM_PREFETCH_DONE => {
             if let Some(payload) = state.loader.take_prefetch() {
                 state.accept_prefetch(payload);
@@ -593,6 +605,7 @@ pub(super) unsafe extern "system" fn window_proc(
                         Instant::now() + Duration::from_millis(FOLDER_REFRESH_INTERVAL_MS as u64),
                     );
                 }
+                state.gallery.mark_stale();
                 state.loader.invalidate_prefetch();
                 state.cache.clear();
                 state.cache_bytes = 0;
@@ -973,6 +986,9 @@ fn handle_key(state: &mut AppState, key: u32) {
             _ => return,
         }
     }
+    if state.gallery_key(key, ctrl) {
+        return;
+    }
     if state.video().is_some()
         && let Some(direction) = arrow_direction(key)
     {
@@ -1024,6 +1040,8 @@ fn handle_key(state: &mut AppState, key: u32) {
         }
         0x31 if !ctrl => state.set_zoom(ZoomMode::Actual),
         0x46 if !ctrl => state.set_zoom(ZoomMode::Fit),
+        0x47 if !ctrl => state.handle_command(cmd::GALLERY),
+        0x54 if !ctrl => state.handle_command(cmd::FILMSTRIP),
         0x49 if !ctrl => state.info(),
         0x4F if ctrl => state.open_dialog(),
         0x53 if ctrl && shift => state.handle_command(cmd::SAVE_AS),

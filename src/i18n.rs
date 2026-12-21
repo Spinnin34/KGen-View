@@ -14,6 +14,14 @@ impl Language {
         }
     }
 
+    /// Text used in a single place, next to the code that shows it.
+    pub fn pick<'a>(self, spanish: &'a str, english: &'a str) -> &'a str {
+        match self {
+            Self::Spanish => spanish,
+            Self::English => english,
+        }
+    }
+
     pub fn toggle(self) -> Self {
         match self {
             Self::Spanish => Self::English,
