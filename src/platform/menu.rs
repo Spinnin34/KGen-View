@@ -242,6 +242,7 @@ impl ThemedMenu {
         let edit = self.popup(self.root.0, tr(language, Text::Edit))?;
         self.item(edit, cmd::UNDO, tr(language, Text::Undo))?;
         self.item(edit, cmd::REDO, tr(language, Text::Redo))?;
+        self.separator(edit)?;
         self.item(edit, cmd::COPY, tr(language, Text::Copy))?;
         if pdf_mode {
             self.item(
@@ -301,8 +302,8 @@ impl ThemedMenu {
                 )?;
             }
         }
-        self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
         self.separator(edit)?;
+        self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
         if !pdf_mode {
             self.item(
                 edit,
@@ -331,32 +332,7 @@ impl ThemedMenu {
             self.item(image, cmd::FLIP_H, tr(language, Text::FlipHorizontal))?;
             self.item(image, cmd::FLIP_V, tr(language, Text::FlipVertical))?;
         }
-        if !pdf_mode {
-            let wallpaper = self.popup(
-                image,
-                language.pick("Usar como fondo de pantalla", "Set as desktop background"),
-            )?;
-            let current = Settings::wallpaper_mode();
-            for (command, mode, spanish, english) in [
-                (cmd::WALLPAPER_FILL, WallpaperMode::Fill, "Rellenar", "Fill"),
-                (cmd::WALLPAPER_FIT, WallpaperMode::Fit, "Ajustar", "Fit"),
-                (
-                    cmd::WALLPAPER_CENTER,
-                    WallpaperMode::Center,
-                    "Centrar",
-                    "Center",
-                ),
-            ] {
-                // The shortcut belongs to the last mode that was used.
-                let shortcut = if mode == current { "\tCtrl+W" } else { "" };
-                self.toggle(
-                    wallpaper,
-                    command,
-                    &format!("{}{shortcut}", language.pick(spanish, english)),
-                    mode == current,
-                )?;
-            }
-        }
+        self.separator(image)?;
         if !pdf_mode {
             let rating = self.popup(image, language.pick("Valoración", "Rating"))?;
             for stars in 1..=5u8 {
@@ -437,6 +413,103 @@ impl ThemedMenu {
                     "Discard the copies with lower quality",
                 ),
             )?;
+            self.separator(image)?;
+            let sort = self.popup(image, language.pick("Ordenar por", "Sort by"))?;
+            let order = self.viewer.order;
+            for (key, spanish, english) in [
+                (
+                    SortKey::Explorer,
+                    "Como en el Explorador",
+                    "Same as Explorer",
+                ),
+                (SortKey::Name, "Nombre", "Name"),
+                (SortKey::Date, "Fecha de modificación", "Date modified"),
+                (SortKey::Size, "Tamaño", "Size"),
+                (SortKey::Random, "Aleatorio", "Random"),
+            ] {
+                self.toggle(
+                    sort,
+                    cmd::SORT_EXPLORER + key as usize,
+                    language.pick(spanish, english),
+                    order.key == key,
+                )?;
+            }
+            self.separator(sort)?;
+            self.toggle(
+                sort,
+                cmd::SORT_DESCENDING,
+                language.pick("Descendente", "Descending"),
+                order.descending,
+            )?;
+            let filter = self.popup(image, language.pick("Filtrar carpeta", "Filter folder"))?;
+            let active = self.viewer.filter;
+            self.toggle(
+                filter,
+                cmd::FILTER_NONE,
+                language.pick("Todas las imágenes", "All images"),
+                active == cmd::FILTER_NONE,
+            )?;
+            self.separator(filter)?;
+            for stars in 1..=5u8 {
+                let command = cmd::FILTER_NONE + usize::from(stars);
+                let suffix = if stars == 5 {
+                    ""
+                } else {
+                    language.pick(" o más", " or more")
+                };
+                self.toggle(
+                    filter,
+                    command,
+                    &format!("{}{suffix}", stars_text(stars)),
+                    active == command,
+                )?;
+            }
+            self.separator(filter)?;
+            self.toggle(
+                filter,
+                cmd::FILTER_KEYWORD,
+                language.pick("Con una etiqueta...", "With a tag..."),
+                active == cmd::FILTER_KEYWORD,
+            )?;
+            for (command, spanish, english) in [
+                (cmd::FILTER_KEPT, "Mantenidas", "Kept"),
+                (cmd::FILTER_DISCARDED, "Descartadas", "Discarded"),
+                (cmd::FILTER_UNMARKED, "Sin marcar", "Unmarked"),
+            ] {
+                self.toggle(
+                    filter,
+                    command,
+                    language.pick(spanish, english),
+                    active == command,
+                )?;
+            }
+            self.separator(image)?;
+        }
+        if !pdf_mode {
+            let wallpaper = self.popup(
+                image,
+                language.pick("Usar como fondo de pantalla", "Set as desktop background"),
+            )?;
+            let current = Settings::wallpaper_mode();
+            for (command, mode, spanish, english) in [
+                (cmd::WALLPAPER_FILL, WallpaperMode::Fill, "Rellenar", "Fill"),
+                (cmd::WALLPAPER_FIT, WallpaperMode::Fit, "Ajustar", "Fit"),
+                (
+                    cmd::WALLPAPER_CENTER,
+                    WallpaperMode::Center,
+                    "Centrar",
+                    "Center",
+                ),
+            ] {
+                // The shortcut belongs to the last mode that was used.
+                let shortcut = if mode == current { "\tCtrl+W" } else { "" };
+                self.toggle(
+                    wallpaper,
+                    command,
+                    &format!("{}{shortcut}", language.pick(spanish, english)),
+                    mode == current,
+                )?;
+            }
         }
         self.item(image, cmd::INFO, tr(language, Text::Information))?;
         if pdf_mode {
@@ -520,111 +593,6 @@ impl ThemedMenu {
                 cmd::LOUPE,
                 language.pick("Lupa\tMantener L", "Magnifier\tHold L"),
             )?;
-            let memory = self.popup(
-                view,
-                language.pick("Recordar zoom y posición", "Remember zoom and position"),
-            )?;
-            for (mode, spanish, english) in [
-                (ViewMemory::None, "No recordar", "Do not remember"),
-                (ViewMemory::Image, "De cada imagen", "Of each image"),
-                (
-                    ViewMemory::Session,
-                    "Mantener al cambiar de imagen",
-                    "Keep for the next image",
-                ),
-            ] {
-                self.toggle(
-                    memory,
-                    cmd::FORGET_VIEW + mode as usize,
-                    language.pick(spanish, english),
-                    Settings::view_memory() == mode,
-                )?;
-            }
-            let comic = self.popup(view, language.pick("Cómics (CBZ)", "Comics (CBZ)"))?;
-            self.toggle(
-                comic,
-                cmd::COMIC_SPREAD,
-                language.pick("Doble página\tD", "Facing pages\tD"),
-                self.viewer.comic_spread,
-            )?;
-            self.toggle(
-                comic,
-                cmd::COMIC_RIGHT_TO_LEFT,
-                language.pick(
-                    "De derecha a izquierda (manga)\tM",
-                    "Right to left (manga)\tM",
-                ),
-                self.viewer.comic_right_to_left,
-            )?;
-            let sort = self.popup(view, language.pick("Ordenar por", "Sort by"))?;
-            let order = self.viewer.order;
-            for (key, spanish, english) in [
-                (
-                    SortKey::Explorer,
-                    "Como en el Explorador",
-                    "Same as Explorer",
-                ),
-                (SortKey::Name, "Nombre", "Name"),
-                (SortKey::Date, "Fecha de modificación", "Date modified"),
-                (SortKey::Size, "Tamaño", "Size"),
-                (SortKey::Random, "Aleatorio", "Random"),
-            ] {
-                self.toggle(
-                    sort,
-                    cmd::SORT_EXPLORER + key as usize,
-                    language.pick(spanish, english),
-                    order.key == key,
-                )?;
-            }
-            self.separator(sort)?;
-            self.toggle(
-                sort,
-                cmd::SORT_DESCENDING,
-                language.pick("Descendente", "Descending"),
-                order.descending,
-            )?;
-            let filter = self.popup(view, language.pick("Filtrar carpeta", "Filter folder"))?;
-            let active = self.viewer.filter;
-            self.toggle(
-                filter,
-                cmd::FILTER_NONE,
-                language.pick("Todas las imágenes", "All images"),
-                active == cmd::FILTER_NONE,
-            )?;
-            self.separator(filter)?;
-            for stars in 1..=5u8 {
-                let command = cmd::FILTER_NONE + usize::from(stars);
-                let suffix = if stars == 5 {
-                    ""
-                } else {
-                    language.pick(" o más", " or more")
-                };
-                self.toggle(
-                    filter,
-                    command,
-                    &format!("{}{suffix}", stars_text(stars)),
-                    active == command,
-                )?;
-            }
-            self.separator(filter)?;
-            self.toggle(
-                filter,
-                cmd::FILTER_KEYWORD,
-                language.pick("Con una etiqueta...", "With a tag..."),
-                active == cmd::FILTER_KEYWORD,
-            )?;
-            for (command, spanish, english) in [
-                (cmd::FILTER_KEPT, "Mantenidas", "Kept"),
-                (cmd::FILTER_DISCARDED, "Descartadas", "Discarded"),
-                (cmd::FILTER_UNMARKED, "Sin marcar", "Unmarked"),
-            ] {
-                self.toggle(
-                    filter,
-                    command,
-                    language.pick(spanish, english),
-                    active == command,
-                )?;
-            }
             let compare = self.popup(view, language.pick("Comparar", "Compare"))?;
             self.toggle(
                 compare,
@@ -648,6 +616,28 @@ impl ThemedMenu {
         self.item(view, cmd::ACTUAL, tr(language, Text::ActualSize))?;
         self.item(view, cmd::FIT, tr(language, Text::Fit))?;
         self.item(view, cmd::FIT_WIDTH, tr(language, Text::FitWidth))?;
+        if !pdf_mode {
+            let memory = self.popup(
+                view,
+                language.pick("Recordar zoom y posición", "Remember zoom and position"),
+            )?;
+            for (mode, spanish, english) in [
+                (ViewMemory::None, "No recordar", "Do not remember"),
+                (ViewMemory::Image, "De cada imagen", "Of each image"),
+                (
+                    ViewMemory::Session,
+                    "Mantener al cambiar de imagen",
+                    "Keep for the next image",
+                ),
+            ] {
+                self.toggle(
+                    memory,
+                    cmd::FORGET_VIEW + mode as usize,
+                    language.pick(spanish, english),
+                    Settings::view_memory() == mode,
+                )?;
+            }
+        }
         self.separator(view)?;
         self.item(view, cmd::FULLSCREEN, tr(language, Text::Fullscreen))?;
         self.item(view, cmd::SLIDESHOW, tr(language, Text::Slideshow))?;
@@ -697,6 +687,24 @@ impl ThemedMenu {
         if pdf_mode || multi_frame {
             self.item(view, cmd::PREVIOUS_FRAME, tr(language, Text::PreviousPage))?;
             self.item(view, cmd::NEXT_FRAME, tr(language, Text::NextPage))?;
+        }
+        if !pdf_mode {
+            let comic = self.popup(view, language.pick("Cómics (CBZ)", "Comics (CBZ)"))?;
+            self.toggle(
+                comic,
+                cmd::COMIC_SPREAD,
+                language.pick("Doble página\tD", "Facing pages\tD"),
+                self.viewer.comic_spread,
+            )?;
+            self.toggle(
+                comic,
+                cmd::COMIC_RIGHT_TO_LEFT,
+                language.pick(
+                    "De derecha a izquierda (manga)\tM",
+                    "Right to left (manga)\tM",
+                ),
+                self.viewer.comic_right_to_left,
+            )?;
         }
         self.separator(view)?;
         if pdf_mode {
