@@ -46,6 +46,8 @@ impl AppState {
             canvas_edit_dialog: HWND::default(),
             canvas_last_revision: None,
             canvas_picking: false,
+            adjust_window: HWND::default(),
+            adjust_preview: None,
             pending_action: None,
             pending_remote_result: None,
             pending_properties: None,

@@ -133,7 +133,23 @@ impl AppState {
         unsafe {
             self.ensure_target()?;
         }
-        let frame = self.document.as_ref().unwrap().current_frame();
+        let mut frame = self.document.as_ref().unwrap().current_frame();
+        let mut adjusted = None;
+        if self.bitmap_dirty
+            && let Some(adjust) = self.adjust_preview
+        {
+            let mut copy = frame.clone();
+            if copy
+                .pixels
+                .try_make_mut()
+                .is_ok_and(|pixels| adjust.apply(pixels, &|| false).is_ok())
+            {
+                adjusted = Some(copy);
+            }
+        }
+        if let Some(adjusted) = &adjusted {
+            frame = adjusted;
+        }
         let target = self.target.as_ref().unwrap();
         let tile_size = unsafe { target.GetMaximumBitmapSize() }.clamp(1, 2048);
         let properties = D2D1_BITMAP_PROPERTIES {

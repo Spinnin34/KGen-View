@@ -101,6 +101,10 @@ impl AppState {
                     .as_ref()
                     .is_some_and(|current| current.original_size != document.original_size);
                 self.document = Some(document);
+                if self.adjust_window.0.is_null() {
+                    // The new pixels already carry the applied change.
+                    self.adjust_preview = None;
+                }
                 if size_changed {
                     self.view_key = None;
                     self.schedule_view();

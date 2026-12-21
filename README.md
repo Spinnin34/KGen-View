@@ -41,6 +41,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Al exportar a JPEG o PNG puedes conservar los datos EXIF. **Opciones → Quitar datos EXIF y GPS al exportar** viene activada, así que las copias no incluyen la cámara ni la ubicación salvo que la desmarques. También aparece en la ventana de conversión. El autor y la descripción editables se guardan siempre.
 - **Imagen → Usar como fondo de pantalla** con los modos Rellenar, Ajustar y Centrar. `Ctrl + W` repite el último modo. Se aplican las ediciones pendientes y se guarda una copia, así que puedes mover o borrar el original.
 - Cambiar el nombre con `F2` sin perder la posición en la lista de la carpeta.
+- **Editar → Ajustes de color** (`A`): brillo, contraste, saturación y gamma con vista previa inmediata. No cambian el archivo abierto; se aplican al guardar o convertir y se pueden deshacer.
 - GIF animado y navegación por fotogramas o páginas en documentos multipágina compatibles.
 - Rotación de 90°, volteo horizontal y vertical, recorte de selección y deshacer/rehacer.
 - Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar.
@@ -204,6 +205,7 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Información de la imagen | `I` |
 | Usar como fondo de pantalla | `Ctrl + W` |
 | Cambiar el nombre | `F2` |
+| Ajustes de color | `A` |
 | Cuadrícula de miniaturas | `G` |
 | Mostrar u ocultar la tira de miniaturas | `T` |
 

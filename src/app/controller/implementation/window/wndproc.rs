@@ -1040,6 +1040,7 @@ fn handle_key(state: &mut AppState, key: u32) {
         }
         0x31 if !ctrl => state.set_zoom(ZoomMode::Actual),
         0x46 if !ctrl => state.set_zoom(ZoomMode::Fit),
+        0x41 if !ctrl => state.handle_command(cmd::ADJUST),
         0x47 if !ctrl => state.handle_command(cmd::GALLERY),
         0x54 if !ctrl => state.handle_command(cmd::FILMSTRIP),
         0x49 if !ctrl => state.info(),

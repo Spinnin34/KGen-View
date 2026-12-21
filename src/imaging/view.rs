@@ -52,11 +52,17 @@ pub enum EditOperation {
         size: (u32, u32),
         options: ResizeOptions,
     },
+    Adjust(super::ColorAdjust),
 }
 
 impl EditOperation {
     pub fn is_raster(&self) -> bool {
         matches!(self, Self::Canvas { .. } | Self::Resize { .. })
+    }
+
+    /// Windows codecs can stream the geometry alone, without decoded pixels.
+    pub fn needs_pixels(&self) -> bool {
+        self.is_raster() || matches!(self, Self::Adjust(_))
     }
 }
 
@@ -160,6 +166,7 @@ impl ViewTransform {
                 // A raster edit starts a new coordinate space.
                 *self = Self::new(size.0, size.1);
             }
+            EditOperation::Adjust(_) => {}
         }
     }
 

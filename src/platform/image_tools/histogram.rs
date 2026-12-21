@@ -11,7 +11,7 @@ pub(super) const CLIENT: (i32, i32) = (472, 366);
 const CHANNELS: [i32; 4] = [300, 301, 302, 303];
 const LOG_SCALE: i32 = 304;
 const SLIDER: i32 = 305;
-const TBM_GETPOS: u32 = WM_USER;
+pub(super) const TBM_GETPOS: u32 = WM_USER;
 const BIN: i32 = 306;
 const COUNTS: i32 = 310;
 const SHARES: i32 = 320;
@@ -86,12 +86,7 @@ impl Panel {
         ] {
             d.label(hwnd, 0, label, [x, 184, 27, 17]);
         }
-        unsafe {
-            let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
-                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-                dwICC: ICC_BAR_CLASSES,
-            });
-        }
+        prepare_sliders();
         let slider = d.control(
             hwnd,
             SLIDER,
@@ -106,7 +101,7 @@ impl Panel {
         unsafe {
             SendMessageW(slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(255)));
         }
-        set_slider(slider, self.bin);
+        set_slider(slider, self.bin as i32);
         d.label(hwnd, BIN, "", [10, 226, 95, 18]);
         d.label(hwnd, TOTAL, "", [110, 226, 218, 18]);
         d.divider(hwnd, 10, 248, 452);
@@ -223,7 +218,7 @@ impl Panel {
             }
             let width = (rect.right - rect.left - 1).max(1);
             let position = ((x - rect.left) * 255 + width / 2) / width;
-            set_slider(slider, position as usize);
+            set_slider(slider, position);
             position as usize
         } else {
             return;
@@ -427,7 +422,16 @@ fn decimal(d: &Dialog, value: f64) -> String {
     }
 }
 
-fn set_slider(slider: HWND, position: usize) {
+pub(super) fn prepare_sliders() {
+    unsafe {
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_BAR_CLASSES,
+        });
+    }
+}
+
+pub(super) fn set_slider(slider: HWND, position: i32) {
     unsafe {
         SendMessageW(
             slider,

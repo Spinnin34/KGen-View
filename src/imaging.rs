@@ -49,6 +49,7 @@ pub(crate) fn prefetch_source_supported(path: &Path, size: u64) -> bool {
         && (extension != "jxl" || size <= MAX_JXL_PREFETCH_FILE_BYTES)
         && (extension != "svg" || size <= MAX_PREFETCH_SVG_BYTES)
 }
+mod adjust;
 mod builtin_codec;
 mod decoding;
 mod encoding;
@@ -78,6 +79,7 @@ pub mod upscale;
 mod view;
 mod wic_view;
 use crate::resources::PixelBuffer;
+pub use adjust::ColorAdjust;
 pub use exif::{ExifBlock, ExifSummary};
 use gif_source::decode_gif;
 pub use raster_edits::{Histogram, editable_size};
@@ -342,7 +344,11 @@ impl ImageDocument {
         let mut rendered = if request.operations.iter().any(EditOperation::is_raster) {
             self.render_raster_edits(&request, cancel, factory)?
         } else {
-            Self::decode_request(&self.path, cancel, factory, &request)?
+            let mut rendered = Self::decode_request(&self.path, cancel, factory, &request)?;
+            for frame in &mut rendered.frames {
+                adjust::apply_all(frame, &request.operations, cancel)?;
+            }
+            rendered
         };
         rendered.id = self.id;
         rendered.revision = self.revision;

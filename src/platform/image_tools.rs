@@ -17,10 +17,11 @@ use windows::{
 
 use crate::{
     i18n::{Language, Text, tr},
-    imaging::{EditOperation, Histogram},
+    imaging::{ColorAdjust, EditOperation, Histogram},
     platform::{text::wide, theme::apply_window_theme},
 };
 
+mod adjust;
 pub mod conversion_dialog;
 mod shortcut;
 pub use shortcut::choose_hotkey;
@@ -49,6 +50,26 @@ const WM_CANVAS_PALETTE: u32 = WM_APP + 33;
 
 pub const APPLY_RESIZE: isize = 8;
 pub const INSTALL_ALL: isize = 9;
+pub const PREVIEW_ADJUST: isize = 10;
+pub const APPLY_ADJUST: isize = 11;
+
+pub fn show_adjust(owner: HWND, language: Language, dark: bool) -> HWND {
+    show_modeless(
+        owner,
+        language,
+        dark,
+        language.pick("Ajustes de color", "Color adjustments"),
+        Body::Adjust(adjust::Panel::default()),
+    )
+}
+
+pub fn adjust_value(hwnd: HWND) -> Option<ColorAdjust> {
+    with_body(hwnd, |_, body| match body {
+        Body::Adjust(panel) => Some(panel.value()),
+        _ => None,
+    })?
+}
+
 pub fn take_resize(hwnd: HWND) -> Option<EditOperation> {
     let result = with_body(hwnd, |_, body| match body {
         Body::Resize(panel) => panel.result.take(),
@@ -251,6 +272,7 @@ enum Body {
     Canvas(size::CanvasPanel),
     Resize(size::ResizePanel),
     Histogram(histogram::Panel),
+    Adjust(adjust::Panel),
     Properties(Box<properties::Panel>),
 }
 
@@ -324,6 +346,7 @@ fn create(
             (w, if panel.missing { h } else { h - 48 })
         }
         Body::Histogram(_) => histogram::CLIENT,
+        Body::Adjust(_) => adjust::CLIENT,
         Body::Properties(panel) => panel.client(),
     };
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
@@ -414,6 +437,7 @@ fn create(
             Body::Canvas(panel) => panel.create(hwnd, &dialog),
             Body::Resize(panel) => panel.create(hwnd, &dialog),
             Body::Histogram(panel) => panel.create(hwnd, &dialog),
+            Body::Adjust(panel) => panel.create(hwnd, &dialog),
             Body::Properties(panel) => panel.create(hwnd, &dialog),
         }
     };
@@ -513,6 +537,12 @@ unsafe extern "system" fn window_proc(
                         false
                     }
                     Body::Histogram(panel) => panel.command(hwnd, dialog, id),
+                    Body::Adjust(panel) => {
+                        if let Some(message) = panel.command(hwnd, id) {
+                            dialog.notify(hwnd, message);
+                        }
+                        false
+                    }
                     Body::Properties(panel) => {
                         if panel.command(hwnd, id) {
                             dialog.notify(hwnd, APPLY_PROPERTIES);
@@ -527,10 +557,12 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_HSCROLL | WM_MOUSEMOVE => {
-            if let Ok(mut body) = dialog.body.try_borrow_mut()
-                && let Body::Histogram(panel) = &mut *body
-            {
-                panel.interact(hwnd, dialog, message, lparam);
+            if let Ok(mut body) = dialog.body.try_borrow_mut() {
+                match &mut *body {
+                    Body::Histogram(panel) => panel.interact(hwnd, dialog, message, lparam),
+                    Body::Adjust(panel) => panel.interact(hwnd, dialog, message, lparam),
+                    _ => {}
+                }
             }
             LRESULT(0)
         }

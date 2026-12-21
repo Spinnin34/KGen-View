@@ -59,7 +59,11 @@ impl ImageDocument {
                     let factory = factory.as_ref().expect("WIC backend has a factory");
                     if self.source.is_some()
                         && export::is_wic_source(&self.path)
-                        && !self.edits.operations.iter().any(EditOperation::is_raster)
+                        && !self
+                            .edits
+                            .operations
+                            .iter()
+                            .any(EditOperation::needs_pixels)
                     {
                         match self.encode_native_wic(
                             factory,

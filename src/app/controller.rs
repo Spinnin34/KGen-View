@@ -308,6 +308,9 @@ struct AppState {
     canvas_edit_dialog: HWND,
     canvas_last_revision: Option<u64>,
     canvas_picking: bool,
+    adjust_window: HWND,
+    /// Color changes drawn over the decoded pixels, not stored as an edit yet.
+    adjust_preview: Option<crate::imaging::ColorAdjust>,
     pending_action: Option<PendingAction>,
     pending_remote_result: Option<RemotePayload>,
     pending_properties: Option<PropertiesEdit>,

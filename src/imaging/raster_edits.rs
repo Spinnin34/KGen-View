@@ -40,7 +40,8 @@ impl ImageDocument {
             base.operations
                 .extend_from_slice(&operations[..first_raster]);
             let mut rendered = Self::decode_request(&self.path, cancel, factory, &base)?;
-            let frame = rendered.frames.pop().expect("decoded frame");
+            let mut frame = rendered.frames.pop().expect("decoded frame");
+            adjust::apply_all(&mut frame, &base.operations, cancel)?;
             (rendered, frame, first_raster)
         };
 
@@ -57,6 +58,7 @@ impl ImageDocument {
                     .operations
                     .extend_from_slice(&operations[start..index]);
                 frame = render_raster_view(&frame, (frame.width, frame.height), &geometry, cancel)?;
+                adjust::apply_all(&mut frame, &geometry.operations, cancel)?;
             }
             frame = match operation {
                 EditOperation::Canvas {
@@ -80,9 +82,9 @@ impl ImageDocument {
         if bytes > request.max_bytes as u64 {
             return Err(ImageError("Imagen demasiado grande.".into()));
         }
-        rendered
-            .frames
-            .push(render_raster_view(&frame, size, &view, cancel)?);
+        let mut visible = render_raster_view(&frame, size, &view, cancel)?;
+        adjust::apply_all(&mut visible, &view.operations, cancel)?;
+        rendered.frames.push(visible);
         rendered.raster_cache = Some(RasterCache {
             operations: operations[..start].to_vec(),
             page: request.page,

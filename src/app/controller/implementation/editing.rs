@@ -32,6 +32,7 @@ impl AppState {
         if self.file_busy || self.load_started.is_some() {
             return;
         }
+        self.apply_adjust();
         let Some(document) = self.document.as_ref().map(ImageDocument::export_snapshot) else {
             return;
         };
@@ -70,6 +71,45 @@ impl AppState {
                     document.view_resolution(),
                 );
             }
+        }
+    }
+
+    pub(super) fn open_adjust(&mut self) {
+        if !self.adjust_window.0.is_null() {
+            unsafe {
+                let _ = SetForegroundWindow(self.adjust_window);
+            }
+            return;
+        }
+        if self.file_busy || self.load_started.is_some() || self.document.is_none() {
+            return;
+        }
+        self.close_canvas();
+        self.adjust_window =
+            image_tools::show_adjust(self.hwnd, self.lang(), self.settings.is_dark());
+    }
+
+    /// Turns the values on screen into an edit that can be undone.
+    pub(super) fn apply_adjust(&mut self) {
+        let window = std::mem::take(&mut self.adjust_window);
+        if window.0.is_null() {
+            return;
+        }
+        let value = image_tools::adjust_value(window).filter(|value| !value.is_identity());
+        image_tools::close_tool(window);
+        self.adjust_preview = value;
+        self.invalidate_image();
+        if let (Some(value), Some(document)) = (value, &mut self.document) {
+            document.apply_edit(crate::imaging::EditOperation::Adjust(value));
+            self.request_view();
+        }
+    }
+
+    fn cancel_adjust(&mut self) {
+        let window = std::mem::take(&mut self.adjust_window);
+        image_tools::close_tool(window);
+        if self.adjust_preview.take().is_some() {
+            self.invalidate_image();
         }
     }
 
@@ -145,6 +185,19 @@ impl AppState {
                     .map(ImageDocument::export_snapshot)
             {
                 self.submit_image_edit(doc, operation);
+            }
+            return;
+        }
+        if !window.0.is_null() && window == self.adjust_window {
+            match action {
+                image_tools::TOOL_CLOSED => self.cancel_adjust(),
+                image_tools::PREVIEW_ADJUST => {
+                    self.adjust_preview = image_tools::adjust_value(window);
+                    self.bitmap_dirty = true;
+                    self.invalidate();
+                }
+                image_tools::APPLY_ADJUST if !self.file_busy => self.apply_adjust(),
+                _ => {}
             }
             return;
         }
@@ -231,7 +284,9 @@ impl AppState {
         }
     }
 
+    /// Closes the tools that belong to the current image and its edits.
     pub(super) fn close_canvas(&mut self) {
+        self.cancel_adjust();
         let canvas = std::mem::take(&mut self.canvas_window);
         self.canvas_document = None;
         self.canvas_last_revision = None;
@@ -324,6 +379,7 @@ impl AppState {
         if self.file_busy || self.load_started.is_some() {
             return;
         }
+        self.apply_adjust();
         if let Some(document) = &mut self.document {
             let revision = document.revision;
             operation(document);

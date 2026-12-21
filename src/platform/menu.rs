@@ -246,6 +246,13 @@ impl ThemedMenu {
         }
         self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
         self.separator(edit)?;
+        if !pdf_mode {
+            self.item(
+                edit,
+                cmd::ADJUST,
+                language.pick("Ajustes de color...\tA", "Color adjustments...\tA"),
+            )?;
+        }
         self.item(edit, cmd::HISTOGRAM, tr(language, Text::Histogram))?;
         self.item(edit, cmd::CANVAS_SIZE, tr(language, Text::CanvasSize))?;
         self.item(edit, cmd::RESIZE, tr(language, Text::ResizeImage))?;

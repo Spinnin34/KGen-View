@@ -12,6 +12,7 @@ fn remote_command_needs_original(id: usize) -> bool {
             | cmd::CROP
             | cmd::CANVAS_SIZE
             | cmd::RESIZE
+            | cmd::ADJUST
             | cmd::DELETE
             | cmd::ROTATE_LEFT
             | cmd::ROTATE_RIGHT
@@ -69,6 +70,13 @@ impl AppState {
             }
         } else if matches!(id, cmd::NEXT | cmd::PREVIOUS) {
             self.pending_remote_command = None;
+        }
+        if matches!(
+            id,
+            cmd::SAVE_AS | cmd::COPY | cmd::CONVERT_IMAGE | cmd::WALLPAPER..=cmd::WALLPAPER_CENTER
+        ) {
+            // What leaves the viewer is what the screen shows.
+            self.apply_adjust();
         }
         match id {
             cmd::OPEN => self.open_dialog(),
@@ -190,6 +198,7 @@ impl AppState {
             cmd::COPY => self.copy_image(),
             cmd::COPY_URL => self.open_remote_link(),
             cmd::CROP => self.crop(),
+            cmd::ADJUST => self.open_adjust(),
             cmd::HISTOGRAM => self.open_histogram(),
             cmd::CANVAS_SIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Canvas),
             cmd::RESIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Resize),
