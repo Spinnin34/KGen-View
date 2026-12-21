@@ -452,6 +452,10 @@ impl AppState {
                 if self.pending_catalog.is_none() && self.prefetch_enabled && !is_remote_entry {
                     self.start_prefetch();
                 }
+                // The first image is already visible: writing cannot delay it.
+                if self.history.has_new_files() {
+                    self.history.save();
+                }
             }
             Err(error) => {
                 if is_remote_preview

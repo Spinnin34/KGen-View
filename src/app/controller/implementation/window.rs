@@ -121,14 +121,13 @@ pub fn run() -> Result<(), WinError> {
         }
     }
     if let Some(selection) = initial_archive_selection {
-        unsafe {
-            state_mut(hwnd)
-                .start_load_archive_member(selection.archive_path, selection.member_name);
-        }
+        let state = unsafe { state_mut(hwnd) };
+        state.note_opened(&selection.archive_path);
+        state.start_load_archive_member(selection.archive_path, selection.member_name);
     } else if let Some(path) = paths.first() {
-        unsafe {
-            state_mut(hwnd).start_load(path.clone());
-        }
+        let state = unsafe { state_mut(hwnd) };
+        state.note_opened(path);
+        state.start_load(path.clone());
     } else if let Some(url) = remote_url {
         unsafe {
             state_mut(hwnd).begin_remote_open(url);

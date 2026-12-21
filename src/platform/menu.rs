@@ -56,6 +56,8 @@ impl Drop for Popup {
 /// State of the image viewer that the menus show as check marks.
 #[derive(Clone, Default)]
 pub struct ViewerMenu {
+    /// Paths of the files opened last, newest first.
+    pub recent: Vec<String>,
     pub gallery: bool,
     pub filmstrip: bool,
     pub comparing: bool,
@@ -186,6 +188,19 @@ impl ThemedMenu {
     ) -> Result<(), WinError> {
         let file = self.popup(self.root.0, tr(language, Text::File))?;
         self.item(file, cmd::OPEN, tr(language, Text::Open))?;
+        let recent = std::mem::take(&mut self.viewer.recent);
+        if !recent.is_empty() {
+            let menu = self.popup(file, language.pick("Recientes", "Recent files"))?;
+            for (index, path) in recent.iter().enumerate() {
+                self.item(menu, cmd::RECENT_FIRST + index, &recent_label(path))?;
+            }
+            self.separator(menu)?;
+            self.item(
+                menu,
+                cmd::CLEAR_RECENT,
+                language.pick("Vaciar la lista", "Clear the list"),
+            )?;
+        }
         self.item(
             file,
             cmd::COPY_URL,
@@ -897,6 +912,34 @@ impl ThemedMenu {
     fn item_style(&self, data: usize) -> Option<(&PopupStyle, &MenuLabel)> {
         Some((self.style.as_ref()?, self.labels.get(data.checked_sub(1)?)?))
     }
+}
+
+/// The name of the file and the end of its folder.
+fn recent_label(path: &str) -> String {
+    const NAME: usize = 48;
+    const FOLDER: usize = 36;
+    let file = std::path::Path::new(path);
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let folder = file.parent().unwrap_or(file).to_string_lossy();
+    let mut label: String = name.chars().take(NAME).collect();
+    if name.chars().count() > NAME {
+        label.push('…');
+    }
+    label.push_str("  ·  ");
+    let hidden = folder.chars().count().saturating_sub(FOLDER);
+    if hidden > 0 {
+        label.push('…');
+    }
+    label.extend(folder.chars().skip(hidden));
+    label
+}
+
+#[test]
+fn recent_files_show_their_name_and_a_short_folder() {
+    assert_eq!(recent_label("C:\\Fotos\\a.png"), "a.png  ·  C:\\Fotos");
+    let long = format!("C:\\{}\\fin\\{}.png", "x".repeat(60), "y".repeat(60));
+    let label = recent_label(&long);
+    assert!(label.ends_with("\\fin") && label.chars().count() < 95);
 }
 
 fn high_contrast() -> bool {

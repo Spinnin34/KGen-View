@@ -50,6 +50,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Memoria opcional del zoom y la posición en **Ver → Recordar zoom y posición**: la de cada imagen, también en la siguiente sesión, o la misma al pasar de una a otra. Se guarda solo en este equipo, y **No recordar** la borra.
 - Lupa que sigue al ratón mientras mantienes pulsada `L`, o fija desde **Ver → Lupa**. Muestra los píxeles reales de la imagen sin cambiar el zoom, y la rueda ajusta el aumento.
 - Orden de la carpeta en **Ver → Ordenar por**: como en el Explorador, nombre, fecha, tamaño o aleatorio, ascendente o descendente. KGen recuerda la elección.
+- **Archivo → Recientes** con los diez últimos archivos que has abierto, sin contar los que recorres al navegar. La lista se puede vaciar.
 - GIF animado y navegación por fotogramas o páginas en documentos multipágina compatibles.
 - Rotación de 90°, volteo horizontal y vertical, recorte de selección y deshacer/rehacer.
 - Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar, con cambio de tamaño en píxeles o porcentaje.

@@ -49,6 +49,7 @@ impl AppState {
 
     fn viewer_menu(&self) -> ViewerMenu {
         ViewerMenu {
+            recent: self.history.recent(),
             gallery: self.gallery.open,
             filmstrip: self.settings.filmstrip,
             comparing: self.compare.is_some(),
@@ -269,6 +270,8 @@ impl AppState {
             cmd::CLEAR_MARKS => self.clear_marks(),
             cmd::FIND_DUPLICATES => self.find_duplicates(),
             cmd::DISCARD_COPIES => self.discard_copies(),
+            cmd::RECENT_FIRST..=cmd::RECENT_LAST => self.open_recent(id - cmd::RECENT_FIRST),
+            cmd::CLEAR_RECENT => self.history.forget_recent(None),
             cmd::SORT_EXPLORER..=cmd::SORT_RANDOM => {
                 let descending = self.catalog_loader.order().descending;
                 self.sort_folder(SortKey::ALL[id - cmd::SORT_EXPLORER], descending);

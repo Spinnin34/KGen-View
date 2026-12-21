@@ -546,7 +546,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 state
                     .catalog_loader
                     .prefer_explorer_window(unsafe { GetForegroundWindow() });
-                state.request_leave(PendingAction::Load(path));
+                state.open_file(path);
                 unsafe {
                     if IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);

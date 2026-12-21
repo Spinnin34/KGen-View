@@ -113,3 +113,7 @@ pub const LOUPE: usize = 263;
 pub const SORT_EXPLORER: usize = 270;
 pub const SORT_RANDOM: usize = 274;
 pub const SORT_DESCENDING: usize = 275;
+/// One command for each entry of the list of recent files.
+pub const RECENT_FIRST: usize = 280;
+pub const RECENT_LAST: usize = 289;
+pub const CLEAR_RECENT: usize = 290;

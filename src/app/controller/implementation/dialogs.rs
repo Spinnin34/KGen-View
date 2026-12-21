@@ -41,7 +41,7 @@ impl AppState {
 
     pub(super) fn open_dialog(&mut self) {
         if let Some(path) = self.choose_file(false) {
-            self.request_leave(PendingAction::Load(path));
+            self.open_file(path);
         }
     }
 

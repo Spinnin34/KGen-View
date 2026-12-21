@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_VIEWS: usize = 1000;
+pub(super) const MAX_RECENT: usize = 10;
 
 /// An image on this computer, also inside a ZIP or CBZ file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +92,7 @@ impl SavedView {
 /// Newest entries go first.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Records {
+    recent: Vec<(Item, ())>,
     views: Vec<(Item, SavedView)>,
 }
 
@@ -105,6 +107,11 @@ impl Records {
         let value: Value = serde_json::from_str(text).unwrap_or_default();
         let list = |name: &str| value[name].as_array().cloned().unwrap_or_default();
         Self {
+            recent: list("recent")
+                .iter()
+                .filter_map(|value| Some((Item::read(value)?, ())))
+                .take(MAX_RECENT)
+                .collect(),
             views: list("views")
                 .iter()
                 .filter_map(|value| Some((Item::read(value)?, SavedView::read(value)?)))
@@ -114,15 +121,19 @@ impl Records {
     }
 
     fn text(&self) -> String {
+        let recent: Vec<_> = self.recent.iter().map(|(item, ())| item.write()).collect();
         let views: Vec<_> = self
             .views
             .iter()
             .map(|(item, view)| view.write(item))
             .collect();
-        json!({ "version": 1, "views": views }).to_string()
+        json!({ "version": 1, "recent": recent, "views": views }).to_string()
     }
 
     fn merge(&mut self, newer: Self) {
+        for (item, ()) in newer.recent.into_iter().rev() {
+            put(&mut self.recent, item, (), MAX_RECENT);
+        }
         for (item, view) in newer.views.into_iter().rev() {
             put(&mut self.views, item, view, MAX_VIEWS);
         }
@@ -166,6 +177,33 @@ impl History {
             self.known = Some(self.stored());
         }
         self.known.get_or_insert_default()
+    }
+
+    /// Files that the user opened, without the ones reached by navigation.
+    pub fn recent(&self) -> Vec<String> {
+        // Another window can have changed the list.
+        let mut records = self.stored();
+        records.merge(self.changes.clone());
+        let paths = |(item, ()): &(Item, ())| item.path.clone();
+        records.recent.iter().map(paths).collect()
+    }
+
+    pub fn add_recent(&mut self, path: &Path) {
+        if let Some(item) = Item::new(path, None) {
+            put(&mut self.changes.recent, item, (), MAX_RECENT);
+        }
+    }
+
+    pub fn has_new_files(&self) -> bool {
+        !self.changes.recent.is_empty()
+    }
+
+    pub fn forget_recent(&mut self, path: Option<&str>) {
+        self.update(|records| {
+            records
+                .recent
+                .retain(|(item, ())| path.is_some_and(|path| item.path != path));
+        });
     }
 
     pub fn view(&mut self, item: &Item) -> Option<SavedView> {
@@ -245,6 +283,25 @@ mod tests {
         zoom: 2.5,
         center: (0.25, 0.75),
     };
+
+    #[test]
+    fn recent_files_are_unique_and_limited() {
+        let (mut history, path) = history("recent");
+        for index in 0..14 {
+            history.add_recent(Path::new(&format!("{index}.png")));
+        }
+        history.save();
+        history.add_recent(Path::new("8.png"));
+        assert!(history.has_new_files());
+        let recent = history.recent();
+        assert_eq!(recent.len(), MAX_RECENT);
+        assert_eq!(recent[..3], ["8.png", "13.png", "12.png"]);
+        history.forget_recent(Some("13.png"));
+        assert_eq!(history.recent()[..2], ["8.png", "12.png"]);
+        history.forget_recent(None);
+        assert!(history.recent().is_empty() && !history.has_new_files());
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn views_of_two_windows_end_in_the_same_file() {

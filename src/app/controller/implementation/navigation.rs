@@ -201,6 +201,35 @@ impl AppState {
         })
     }
 
+    /// Opens a file that the user chose, unlike the ones reached by navigation.
+    pub(super) fn open_file(&mut self, path: PathBuf) {
+        self.note_opened(&path);
+        self.history.save();
+        self.request_leave(PendingAction::Load(path));
+    }
+
+    pub(super) fn note_opened(&mut self, path: &Path) {
+        // The same file always gets the same name in the list.
+        if let Ok(path) = path.canonicalize() {
+            self.history.add_recent(&path);
+        }
+    }
+
+    pub(super) fn open_recent(&mut self, index: usize) {
+        let Some(path) = self.history.recent().into_iter().nth(index) else {
+            return;
+        };
+        if Path::new(&path).is_file() {
+            self.open_file(path.into());
+            return;
+        }
+        self.history.forget_recent(Some(&path));
+        let message = self
+            .lang()
+            .pick("El archivo ya no está en", "The file is no longer in");
+        self.update_status(Some(&format!("{message} {path}")));
+    }
+
     /// Reads the folder again with the new order. The open file stays.
     pub(super) fn sort_folder(&mut self, key: SortKey, descending: bool) {
         Settings::set_sort_order(key, descending);
