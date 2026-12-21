@@ -6,7 +6,7 @@ use crate::ui::{layout::PxRect, theme::MenuPalette, theme::rgb};
 use aux_render::{AuxKind, AuxRequest, AuxResult, AuxSource};
 use windows::Win32::{
     Graphics::{
-        Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP},
+        Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE},
         DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
     },
     UI::Input::KeyboardAndMouse::GetCapture,
@@ -409,6 +409,9 @@ impl AppState {
             PxRect::new(edge - half, top, edge + half, bottom),
             color,
         );
+        if curtain {
+            self.draw_curtain_handle(target, scale, edge, (top + bottom) / 2.0);
+        }
         if failed {
             second.push_str(
                 self.lang()
@@ -421,6 +424,37 @@ impl AppState {
             .unwrap_or_default();
         self.draw_tag(target, scale, &first, (whole.left as f32, edge), bottom);
         self.draw_tag(target, scale, &second, (edge, whole.right as f32), bottom);
+    }
+
+    /// A round grip in the middle of the curtain shows that it can be dragged.
+    fn draw_curtain_handle(&mut self, target: &ID2D1HwndRenderTarget, scale: f32, x: f32, y: f32) {
+        let radius = 18.0 * scale;
+        let mut grip = D2D1_ELLIPSE {
+            radiusX: radius,
+            radiusY: radius,
+            ..Default::default()
+        };
+        (grip.point.X, grip.point.Y) = (x, y);
+        let accent = Palette::for_dark(self.settings.is_dark()).accent;
+        let (Some(fonts), Ok(brush)) = (self.chrome.fonts(scale), unsafe {
+            target.CreateSolidColorBrush(&accent, None)
+        }) else {
+            return;
+        };
+        let rect = PxRect::new(x - radius, y - radius, x + radius, y + radius);
+        unsafe {
+            target.FillEllipse(&grip, &brush);
+            brush.SetColor(&rgb(0xffffff));
+            target.DrawEllipse(&grip, &brush, 1.5 * scale, None);
+            target.DrawText(
+                &"‹ ›".encode_utf16().collect::<Vec<_>>(),
+                &fonts.label,
+                &rect.as_d2d(),
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
     }
 
     /// A file name at the bottom of its picture.

@@ -22,7 +22,8 @@ use crate::ui::theme::MenuPalette;
 const LABEL_INSET: i32 = 28;
 const END_INSET: i32 = 24;
 const SHORTCUT_GAP: i32 = 18;
-const SUBMENU_END_INSET: i32 = 15;
+/// Leaves room for the arrow, so a value such as "1 s" does not touch it.
+const SUBMENU_END_INSET: i32 = 30;
 
 pub(super) struct MenuLabel {
     name: Vec<u16>,
@@ -115,7 +116,12 @@ impl PopupStyle {
         let size = if name.is_empty() {
             (0, self.px(8) as u32)
         } else {
-            let width = self.px(LABEL_INSET + END_INSET)
+            let end = if submenu && !shortcut.is_empty() {
+                SUBMENU_END_INSET
+            } else {
+                END_INSET
+            };
+            let width = self.px(LABEL_INSET + end)
                 + name_width
                 + if shortcut.is_empty() {
                     0
@@ -215,7 +221,7 @@ impl PopupStyle {
 
             let left = rect.left + self.px(LABEL_INSET);
             let right = rect.right
-                - self.px(if label.submenu {
+                - self.px(if label.submenu && !label.shortcut.is_empty() {
                     SUBMENU_END_INSET
                 } else {
                     END_INSET

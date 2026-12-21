@@ -279,6 +279,14 @@ impl AppState {
             }
             target.PopLayer();
             std::mem::ManuallyDrop::drop(&mut parameters.geometricMask);
+            // A dark halo keeps the rim visible over light pictures.
+            brush.SetColor(&windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.35,
+            });
+            target.DrawEllipse(&lens, &brush, 5.0 * scale, None);
             brush.SetColor(&palette.accent);
             target.DrawEllipse(&lens, &brush, 2.0 * scale, None);
             windows::core::Result::Ok(())

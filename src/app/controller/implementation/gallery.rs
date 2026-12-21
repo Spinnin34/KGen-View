@@ -587,8 +587,15 @@ impl AppState {
             .is_some_and(|thumb| thumb.frame.is_none());
         if let Some((bitmap, width, height)) = self.gallery.bitmap(target, &path) {
             let (w, h) = (picture.right - picture.left, picture.bottom - picture.top);
-            // Small icons keep their size instead of turning into a blur.
-            let fit = (w / width).min(h / height).min(scale.max(1.0));
+            // Small icons keep their size instead of turning into a blur;
+            // photo thumbnails fill the cell even when the file's own
+            // preview is a little smaller than it.
+            let limit = if width.max(height) < 96.0 {
+                scale.max(1.0)
+            } else {
+                f32::MAX
+            };
+            let fit = (w / width).min(h / height).min(limit);
             let (w, h) = (width * fit, height * fit);
             let x = (picture.left + picture.right - w) / 2.0;
             let y = (picture.top + picture.bottom - h) / 2.0;
