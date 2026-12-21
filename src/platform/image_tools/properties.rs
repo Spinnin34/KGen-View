@@ -69,7 +69,8 @@ impl Panel {
         d.group(
             hwnd,
             d.text("Cámara y ubicación (EXIF)", "Camera and location (EXIF)"),
-            [left, 5, EXIF_WIDTH - 8, 386],
+            // As tall as the column beside it.
+            [left, 5, EXIF_WIDTH - 8, 546],
         );
         let coordinate = |value: f64, positive: char, negative: char| {
             let side = if value < 0.0 { negative } else { positive };
@@ -134,7 +135,7 @@ impl Panel {
             OPEN_MAP,
             d.text("Abrir en el mapa", "Open in map"),
             BS_PUSHBUTTON,
-            [left + 210, 356, 140, 25],
+            [left + 210, 516, 140, 25],
         );
         if exif.position.is_none() {
             let _ = unsafe { EnableWindow(map, false) };
@@ -285,19 +286,21 @@ impl Panel {
         if !data.exif.is_empty() {
             self.create_exif(hwnd, d);
         }
+        // The buttons stay at the right edge, with or without the EXIF column.
+        let right = self.client().0 - 8;
         d.button(
             hwnd,
             ACCEPT,
             d.text("Guardar", "Save"),
             BS_DEFPUSHBUTTON,
-            [450, 559, 90, 25],
+            [right - 194, 559, 90, 25],
         );
         d.button(
             hwnd,
             CANCEL,
             d.text("Cancelar", "Cancel"),
             BS_PUSHBUTTON,
-            [552, 559, 90, 25],
+            [right - 92, 559, 90, 25],
         );
         filename
     }

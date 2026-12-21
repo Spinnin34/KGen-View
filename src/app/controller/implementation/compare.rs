@@ -451,8 +451,8 @@ impl AppState {
         }) else {
             return;
         };
+        self.draw_card(target, scale, rect);
         unsafe {
-            target.FillRoundedRectangle(&rect.as_rounded(4.0 * scale), &brush);
             brush.SetColor(&rgb(colors.text));
             target.DrawText(
                 &text.encode_utf16().collect::<Vec<_>>(),

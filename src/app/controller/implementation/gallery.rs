@@ -520,6 +520,27 @@ impl AppState {
         }
     }
 
+    /// The card behind small labels drawn over pictures, shaped like the menus.
+    pub(super) fn draw_card(&self, target: &ID2D1HwndRenderTarget, scale: f32, rect: PxRect) {
+        let colors = MenuPalette::for_dark(self.settings.is_dark());
+        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(colors.surface), None) })
+        else {
+            return;
+        };
+        let shape = rect.as_rounded(4.0 * scale);
+        unsafe {
+            target.FillRoundedRectangle(&shape, &brush);
+            brush.SetColor(&rgb(colors.border));
+            let line = scale.max(1.0);
+            target.DrawRoundedRectangle(
+                &rect.inset(line / 2.0).as_rounded(4.0 * scale),
+                &brush,
+                line,
+                None,
+            );
+        }
+    }
+
     fn draw_cell(
         &mut self,
         target: &ID2D1HwndRenderTarget,
@@ -593,9 +614,8 @@ impl AppState {
                 cell.left + 34.0 * scale,
                 cell.top + 22.0 * scale,
             );
+            self.draw_card(target, scale, badge);
             unsafe {
-                brush.SetColor(&rgb(colors.surface));
-                target.FillRoundedRectangle(&badge.as_rounded(4.0 * scale), &brush);
                 brush.SetColor(&palette.accent);
                 target.DrawText(
                     &format!("★ {stars}").encode_utf16().collect::<Vec<_>>(),

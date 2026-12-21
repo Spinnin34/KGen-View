@@ -207,8 +207,8 @@ impl AppState {
         }) else {
             return;
         };
+        self.draw_card(target, scale, card);
         unsafe {
-            target.FillRoundedRectangle(&card.as_rounded(4.0 * scale), &brush);
             brush.SetColor(&rgb(value));
             target.FillRectangle(&swatch.as_d2d(), &brush);
             brush.SetColor(&rgb(palette.text));
