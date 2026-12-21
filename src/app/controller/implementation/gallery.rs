@@ -643,9 +643,29 @@ impl AppState {
                 cell.right - 1.0 * scale,
                 cell.bottom,
             );
+            let color = rgb(if group % 2 == 0 { 0x3d8bfd } else { 0xe0a030 });
             unsafe {
-                brush.SetColor(&rgb(if group % 2 == 0 { 0x3d8bfd } else { 0xe0a030 }));
+                brush.SetColor(&color);
                 target.FillRectangle(&bar.as_d2d(), &brush);
+            }
+            // The number tells the groups apart without relying on color.
+            let tag = PxRect::new(
+                picture.left,
+                picture.bottom - 20.0 * scale,
+                picture.left + 28.0 * scale,
+                picture.bottom - 2.0 * scale,
+            );
+            self.draw_card(target, scale, tag);
+            unsafe {
+                brush.SetColor(&color);
+                target.DrawText(
+                    &(group + 1).to_string().encode_utf16().collect::<Vec<_>>(),
+                    &fonts.label,
+                    &tag.as_d2d(),
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
         }
         let text = |value: &str, rect: PxRect| unsafe {

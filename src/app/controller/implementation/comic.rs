@@ -353,7 +353,7 @@ impl AppState {
         let other = self.comic.facing.as_ref()?.index;
         let cursor = self.archive_cursor?;
         Some(format!(
-            "{}-{}/{}",
+            "{}–{}/{}",
             cursor.min(other) + 1,
             cursor.max(other) + 1,
             self.nav_len()
