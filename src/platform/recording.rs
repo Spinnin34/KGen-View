@@ -40,6 +40,7 @@ use windows::{
 
 use crate::settings::RecordingSettings;
 
+mod animation;
 mod audio;
 mod desktop;
 mod writer;
@@ -258,7 +259,11 @@ fn run(
     let result = (|| {
         let _runtime = Runtime::start()
             .map_err(|error| format!("No se pudo iniciar Media Foundation para grabar: {error}"))?;
-        record(shared, target, settings, path)
+        if settings.gif {
+            animation::record(shared, target, settings, path)
+        } else {
+            record(shared, target, settings, path)
+        }
     })();
     // Without a single frame there is no video to keep.
     if shared.frames.load(Relaxed) == 0 {

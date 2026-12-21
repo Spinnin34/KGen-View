@@ -56,7 +56,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Copiar la imagen o su ruta al portapapeles.
 - Actualizaciones desde GitHub: la instalación comprueba versiones al iniciar y muestra un botón para descargar e instalar la publicación más reciente.
 - Captura rectangular opcional con atajo global; copia la imagen y la guarda en `Imagenes\KGen` con autor de Windows, fecha UTC, titulo, descripcion y datos de KGen View en el PNG.
-- Grabación de pantalla con `Win + Mayús + R`: usa la GPU para codificar en MP4, mezcla el sonido del PC y el micrófono, y deja elegir calidad, resolución y fotogramas.
+- Grabación de pantalla con `Win + Mayús + R`: usa la GPU para codificar en MP4 (o guarda clips cortos en GIF), mezcla el sonido del PC y el micrófono, y deja elegir calidad, resolución y fotogramas.
 - Envío a la Papelera de reciclaje con confirmación configurable.
 - Presentación con intervalo configurable.
 - Salto automático de archivos dañados o incompatibles durante la navegación.
@@ -144,8 +144,10 @@ Con **Opciones → Captura y grabación de pantalla** activa, pulsa `Win + Mayú
 
 - **Micrófono** y **sonido del PC** se silencian o activan en cualquier momento, también durante la grabación. KGen recuerda la elección. Con el micrófono silenciado, KGen cierra el dispositivo.
 - **Elegir zona** graba solo el rectángulo que selecciones y lo marca con un borde rojo.
-- **Configurar** abre los mismos ajustes que **Opciones → Configurar grabación**: calidad, resolución, 30, 60 o 120 fotogramas, H.264 o HEVC, cursor y carpeta.
+- **Configurar** abre los mismos ajustes que **Opciones → Configurar grabación**: calidad, resolución, 30, 60 o 120 fotogramas, H.264, HEVC o GIF, cursor y carpeta.
 - Arrastra la barra por una zona vacía para moverla. Ni la barra ni el borde aparecen en el vídeo en Windows 10 2004 o posterior.
+
+En **Formato** también puedes elegir **GIF** para clips cortos: sin sonido, a 15 fotogramas por segundo, con el lado largo limitado a 960 píxeles y un minuto como máximo. KGen solo guarda los píxeles que cambian y termina la grabación al llegar al límite.
 
 Los vídeos se guardan como MP4 en **Vídeos\KGen** de forma predeterminada. Un clic en la notificación abre el archivo.
 

@@ -123,6 +123,8 @@ pub struct RecordingSettings {
     pub resolution: usize,
     pub fps: u32,
     pub hevc: bool,
+    /// A short silent GIF instead of a video.
+    pub gif: bool,
     pub cursor: bool,
     pub microphone: bool,
     pub system_audio: bool,
@@ -134,6 +136,10 @@ impl RecordingSettings {
     pub const HEIGHTS: [u32; 4] = [0, 1440, 1080, 720];
     /// H.264 bits per 1000 pixels: compact, balanced, high and maximum.
     const DENSITY: [u64; 4] = [45, 80, 130, 240];
+    /// GIF files grow fast, so clips are small, slow and short.
+    pub const GIF_FPS: u32 = 15;
+    pub const GIF_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+    const GIF_SIDE: u32 = 960;
     const MICROPHONE: &str = "RecordingMicrophone";
     const SYSTEM_AUDIO: &str = "RecordingSystemAudio";
 
@@ -152,6 +158,7 @@ impl RecordingSettings {
                 .filter(|value| Self::FRAME_RATES.contains(value))
                 .unwrap_or(60),
             hevc: enabled("RecordingHevc", false),
+            gif: enabled("RecordingGif", false),
             cursor: enabled("RecordingCursor", true),
             microphone: enabled(Self::MICROPHONE, true),
             system_audio: enabled(Self::SYSTEM_AUDIO, true),
@@ -163,6 +170,7 @@ impl RecordingSettings {
         write_dword("RecordingResolution", self.resolution as u32);
         write_dword("RecordingFps", self.fps);
         write_dword("RecordingHevc", u32::from(self.hevc));
+        write_dword("RecordingGif", u32::from(self.gif));
         write_dword("RecordingCursor", u32::from(self.cursor));
         Self::set_microphone(self.microphone);
         Self::set_system_audio(self.system_audio);
@@ -186,6 +194,18 @@ impl RecordingSettings {
         // Higher indices of `HEIGHTS` are smaller videos.
         self.resolution = self.resolution.max(SOFTWARE_HEIGHT);
         self
+    }
+
+    pub fn extension(&self) -> &'static str {
+        if self.gif { "gif" } else { "mp4" }
+    }
+
+    /// Size of a GIF, also within the chosen resolution.
+    pub fn gif_size(&self, area: (u32, u32)) -> (u32, u32) {
+        let (width, height) = self.output_size(area);
+        let scale = (f64::from(Self::GIF_SIDE) / f64::from(width.max(height))).min(1.0);
+        let side = |value: u32| ((f64::from(value) * scale / 2.0).round() as u32 * 2).max(2);
+        (side(width), side(height))
     }
 
     /// Size of the video. Never enlarges and respects the limits of the encoders.
@@ -617,6 +637,7 @@ mod tests {
             resolution: 0,
             fps: 60,
             hevc: false,
+            gif: false,
             cursor: true,
             microphone: true,
             system_audio: true,
@@ -628,6 +649,8 @@ mod tests {
         assert_eq!(settings.output_size((1920, 1080)), (1280, 720));
         assert_eq!(settings.output_size((1080, 1920)), (720, 1280));
         assert_eq!(settings.output_size((640, 360)), (640, 360));
+        assert_eq!(settings.gif_size((640, 360)), (640, 360));
+        assert_eq!(settings.gif_size((1080, 1920)), (540, 960));
         settings.hevc = true;
         settings.resolution = 0;
         assert_eq!(settings.output_size((5120, 1440)), (5120, 1440));
@@ -652,6 +675,7 @@ mod tests {
             resolution: 0,
             fps: 120,
             hevc: false,
+            gif: false,
             cursor: true,
             microphone: true,
             system_audio: true,

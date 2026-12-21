@@ -12,6 +12,8 @@ const CURSOR: i32 = 1107;
 const FOLDER: i32 = 1108;
 const CHOOSE: i32 = 1109;
 const ESTIMATE: i32 = 1110;
+/// Position of the GIF format in its list.
+const GIF: usize = 2;
 const SS_PATHELLIPSIS: WINDOW_STYLE = WINDOW_STYLE(0x8000);
 
 pub(super) struct Panel {
@@ -77,8 +79,13 @@ impl Panel {
             &[
                 d.text("H.264 (más compatible)", "H.264 (most compatible)"),
                 d.text("HEVC (ocupa menos)", "HEVC (smaller files)"),
+                d.text("GIF (clips cortos sin sonido)", "GIF (short silent clips)"),
             ],
-            usize::from(settings.hevc),
+            if settings.gif {
+                GIF
+            } else {
+                usize::from(settings.hevc)
+            },
         );
         d.group(
             hwnd,
@@ -153,6 +160,7 @@ impl Panel {
             resolution: selected(hwnd, RESOLUTION),
             fps: RecordingSettings::FRAME_RATES[rate],
             hevc: selected(hwnd, CODEC) == 1,
+            gif: selected(hwnd, CODEC) == GIF,
             cursor: checked(hwnd, CURSOR),
             microphone: checked(hwnd, MICROPHONE),
             system_audio: checked(hwnd, SYSTEM),
@@ -161,6 +169,19 @@ impl Panel {
 
     fn estimate(&self, hwnd: HWND, d: &Dialog) {
         let settings = self.read(hwnd);
+        // GIF files have their own rate and quality.
+        for id in [QUALITY, RATE, MICROPHONE, SYSTEM] {
+            let _ = unsafe { EnableWindow(control(hwnd, id), !settings.gif) };
+        }
+        if settings.gif {
+            let (width, height) = settings.gif_size(self.screen);
+            let limit = d.text("un minuto como máximo", "one minute at most");
+            let text = format!(
+                "{width} × {height}   ·   {} fps   ·   {limit}",
+                RecordingSettings::GIF_FPS
+            );
+            return set_text(control(hwnd, ESTIMATE), &text);
+        }
         let (width, height) = settings.output_size(self.screen);
         let megabytes = u64::from(settings.bitrate(width, height)) * 60 / 8 / 1_000_000;
         let size = d.text("unos", "about");

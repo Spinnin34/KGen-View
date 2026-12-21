@@ -8,13 +8,14 @@ use windows::{
         Graphics::{
             Direct2D::{
                 Common::{
-                    D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
                     D2D1_COMPOSITE_MODE, D2D1_COMPOSITE_MODE_MASK_INVERT,
                     D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT,
                 },
                 D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-                D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                D2D1CreateDevice, ID2D1Bitmap1, ID2D1DeviceContext,
+                D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1CreateDevice, ID2D1Bitmap1,
+                ID2D1DeviceContext,
             },
             Direct3D::{
                 D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
@@ -260,6 +261,13 @@ struct Canvas {
     processor: ID3D11VideoProcessor,
 }
 
+struct Reader {
+    size: (u32, u32),
+    scaled: ID3D11Texture2D,
+    target: ID2D1Bitmap1,
+    staging: ID3D11Texture2D,
+}
+
 pub(super) struct Desktop {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -271,6 +279,8 @@ pub(super) struct Desktop {
     show_pointer: bool,
     duplication: Option<IDXGIOutputDuplication>,
     canvas: Option<Canvas>,
+    /// Small copy that the processor can read, only for GIF.
+    reader: Option<Reader>,
     pointer: Pointer,
     shape_buffer: Vec<u8>,
     primed: bool,
@@ -325,6 +335,7 @@ impl Desktop {
                 show_pointer,
                 duplication: None,
                 canvas: None,
+                reader: None,
                 pointer: Pointer::default(),
                 shape_buffer: Vec::new(),
                 primed: false,
@@ -670,21 +681,27 @@ impl Desktop {
         )
     }
 
-    fn paint(
-        &self,
-        target: &ID2D1Bitmap1,
-        layers: &[(&ID2D1Bitmap1, D2D1_COMPOSITE_MODE)],
-        [a, b, c, d, x, y]: [f32; 6],
-    ) -> Result<()> {
+    fn transform(&self, [a, b, c, d, x, y]: [f32; 6]) {
+        let mut transform = Default::default();
         unsafe {
-            self.draw.SetTarget(target);
-            self.draw.BeginDraw();
-            let mut transform = Default::default();
             self.draw.GetTransform(&mut transform);
             (transform.M11, transform.M12) = (a, b);
             (transform.M21, transform.M22) = (c, d);
             (transform.M31, transform.M32) = (x, y);
             self.draw.SetTransform(&transform);
+        }
+    }
+
+    fn paint(
+        &self,
+        target: &ID2D1Bitmap1,
+        layers: &[(&ID2D1Bitmap1, D2D1_COMPOSITE_MODE)],
+        transform: [f32; 6],
+    ) -> Result<()> {
+        unsafe {
+            self.draw.SetTarget(target);
+            self.draw.BeginDraw();
+            self.transform(transform);
             for (bitmap, mode) in layers {
                 self.draw.DrawImage(
                     *bitmap,
@@ -751,6 +768,96 @@ impl Desktop {
             canvas.drawn = place;
         }
         Ok(())
+    }
+
+    fn reader(&self, output: (u32, u32)) -> Result<Reader> {
+        let (scaled, target) = self.texture(output)?;
+        let mut description = D3D11_TEXTURE2D_DESC::default();
+        let mut staging = None;
+        unsafe {
+            scaled.GetDesc(&mut description);
+            description.Usage = D3D11_USAGE_STAGING;
+            description.BindFlags = 0;
+            description.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            self.device
+                .CreateTexture2D(&description, None, Some(&mut staging))?;
+        }
+        Ok(Reader {
+            size: output,
+            scaled,
+            target,
+            staging: staging.ok_or_else(Error::empty)?,
+        })
+    }
+
+    /// Returns the current image as opaque RGBA pixels of that size.
+    pub(super) fn read(&mut self, output: (u32, u32)) -> Result<Vec<u8>> {
+        if self.desktop_changed || self.pointer_changed {
+            self.compose()?;
+        }
+        if self
+            .reader
+            .as_ref()
+            .is_none_or(|reader| reader.size != output)
+        {
+            self.reader = Some(self.reader(output)?);
+        }
+        let canvas = self.canvas.as_ref().ok_or_else(Error::empty)?;
+        let reader = self.reader.as_ref().ok_or_else(Error::empty)?;
+        let source = if canvas.drawn.is_some() {
+            &canvas.composed_target
+        } else {
+            &canvas.clean_target
+        };
+        let place = letterbox(size(canvas.area), output);
+        let place = D2D_RECT_F {
+            left: place.left as f32,
+            top: place.top as f32,
+            right: place.right as f32,
+            bottom: place.bottom as f32,
+        };
+        unsafe {
+            self.draw.SetTarget(&reader.target);
+            self.draw.BeginDraw();
+            self.transform([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            self.draw.Clear(None);
+            self.draw.DrawBitmap(
+                source,
+                Some(&place),
+                1.0,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                None,
+                None,
+            );
+            let drawn = self.draw.EndDraw(None, None);
+            self.draw.SetTarget(None);
+            drawn?;
+            self.context.CopyResource(&reader.staging, &reader.scaled);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(&reader.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let row = output.0 as usize * 4;
+            let mut pixels = Vec::with_capacity(row * output.1 as usize);
+            for y in 0..output.1 as usize {
+                // The mapped texture has `RowPitch` bytes, at least `row`, per line.
+                let line = std::slice::from_raw_parts(
+                    mapped
+                        .pData
+                        .cast::<u8>()
+                        .cast_const()
+                        .add(y * mapped.RowPitch as usize),
+                    row,
+                );
+                pixels.extend(
+                    line.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|[b, g, r, _]| [*r, *g, *b, 255]),
+                );
+            }
+            self.context.Unmap(&reader.staging, 0);
+            Ok(pixels)
+        }
     }
 
     /// Writes the current image into an encoder texture.

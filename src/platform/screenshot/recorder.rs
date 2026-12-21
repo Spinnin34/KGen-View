@@ -137,12 +137,12 @@ impl Recorder {
         let settings = RecordingSettings::load();
         Status {
             recording_since: self.active.as_ref().map(|active| active.since),
-            microphone: settings.microphone,
+            microphone: settings.microphone && !settings.gif,
             microphone_available: self
                 .active
                 .as_ref()
                 .is_none_or(|active| active.recording.microphone_available()),
-            system_audio: settings.system_audio,
+            system_audio: settings.system_audio && !settings.gif,
         }
     }
 
@@ -226,14 +226,15 @@ impl Recorder {
         fs::create_dir_all(&directory)
             .map_err(|error| format!("No se pudo crear {}: {error}", directory.display()))?;
         let now = unsafe { GetSystemTime() };
-        let path = unique_path(&directory, "Grabación", "mp4", now);
+        let settings = RecordingSettings::load();
+        let path = unique_path(&directory, "Grabación", settings.extension(), now);
         self.last_id = self.last_id.wrapping_add(1);
         let id = self.last_id;
         let target = Target {
             monitor: monitor.handle,
             region,
         };
-        let recording = Recording::start(target, RecordingSettings::load(), path, self.host, id)?;
+        let recording = Recording::start(target, settings, path, self.host, id)?;
         let frame = region.and_then(|_| {
             let area = recording::recorded_area(monitor.bounds, region);
             RegionFrame::new(self.host, area, resources).ok()
@@ -287,6 +288,8 @@ impl Recorder {
         let settings = RecordingSettings::load();
         match action {
             Action::Toggle => self.toggle(resources),
+            // GIF files have no sound to change.
+            Action::Microphone | Action::SystemAudio if settings.gif => {}
             Action::Microphone => {
                 RecordingSettings::set_microphone(!settings.microphone);
                 if let Some(active) = &self.active {
