@@ -140,6 +140,7 @@ impl AppState {
                     if let Some(document) = &mut self.document
                         && document.id == id
                     {
+                        let old = document.path.clone();
                         document.relocate_source(path.clone());
                         self.active_path = Some(path.clone());
                         self.generation = self.generation.wrapping_add(1);
@@ -147,14 +148,19 @@ impl AppState {
                         self.catalog_loader.invalidate(self.generation);
                         self.view_key = None;
                         self.view_pending = false;
-                        self.cache.clear();
-                        self.cache_bytes = 0;
-                        self.catalog = FolderCatalog::default();
-                        self.catalog_stamp = None;
                         self.active_archive = None;
                         self.archive_cursor = None;
-                        self.catalog_loader
-                            .submit(self.generation, path.clone(), self.hwnd);
+                        self.gallery.rename(&old, &path);
+                        self.keep_catalog_order = self.catalog.rename(&old, &path);
+                        if self.keep_catalog_order {
+                            self.catalog_stamp = folder_modified(&path);
+                        } else {
+                            self.catalog = FolderCatalog::default();
+                            self.catalog_stamp = None;
+                            self.catalog_loader
+                                .submit(self.generation, path.clone(), self.hwnd);
+                        }
+                        self.refresh_restart_registration();
                         if let Some(edit) = self.pending_properties.take() {
                             self.finish_properties(edit);
                         }

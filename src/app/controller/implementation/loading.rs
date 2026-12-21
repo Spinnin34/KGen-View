@@ -145,6 +145,7 @@ impl AppState {
             } else {
                 self.catalog = FolderCatalog::default();
                 self.catalog_stamp = None;
+                self.keep_catalog_order = false;
                 self.pending_catalog = Some((generation, path.clone()));
                 self.catalog_loader
                     .submit(generation, path.clone(), self.hwnd);

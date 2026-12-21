@@ -136,6 +136,26 @@ impl FolderCatalog {
         *self = Self::from_files(files, None, self.kind);
     }
 
+    /// Changes one path without moving it. Returns false when it is not here.
+    pub fn rename(&mut self, old: &Path, new: &Path) -> bool {
+        let Some(position) = self.positions.get(&path_key(old)).copied() else {
+            return false;
+        };
+        let mut files = self.files.to_vec();
+        files[position] = new.to_path_buf();
+        *self = Self::from_files(files, Some(new), self.kind);
+        true
+    }
+
+    pub fn same_files(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.positions.len() == other.positions.len()
+            && other
+                .positions
+                .keys()
+                .all(|path| self.positions.contains_key(path))
+    }
+
     pub fn update_index(&mut self, current: &Path) {
         self.index = self.positions.get(&path_key(current)).copied();
     }
@@ -319,6 +339,24 @@ mod tests {
         assert_eq!(catalog.index, Some(1));
         assert_eq!(catalog.files.len(), 3);
         assert!(files_in_view_order(&files, &files[3], names.to_vec()).is_none());
+    }
+
+    #[test]
+    fn renaming_keeps_the_position_and_recognizes_the_same_files() {
+        let list = |names: &[&str], current: &str| {
+            FolderCatalog::from_files(
+                names.iter().map(PathBuf::from).collect(),
+                Some(Path::new(current)),
+                MediaKind::Image,
+            )
+        };
+        let mut catalog = list(&["a.png", "b.png", "c.png"], "b.png");
+        assert!(catalog.rename(Path::new("B.png"), Path::new("z.png")));
+        assert!(!catalog.rename(Path::new("b.png"), Path::new("y.png")));
+        assert_eq!(catalog.index, Some(1));
+        assert_eq!(catalog.adjacent_wrapped(1), Some("c.png".into()));
+        assert!(catalog.same_files(&list(&["a.png", "c.png", "z.png"], "z.png")));
+        assert!(!catalog.same_files(&list(&["a.png", "c.png", "d.png"], "a.png")));
     }
 
     #[test]

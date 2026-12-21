@@ -52,6 +52,7 @@ impl AppState {
             catalog_loader: CatalogService::new(alive),
             folder_watcher: FolderWatcher::new()?,
             folder_dirty: false,
+            keep_catalog_order: false,
             folder_watch_supported: true,
             folder_watch_retry_delay_ms: FOLDER_REFRESH_INTERVAL_MS,
             folder_watch_retry_at: None,

@@ -218,7 +218,12 @@ impl AppState {
         if is_pending_request {
             self.pending_catalog = None;
         }
-        self.catalog = payload.catalog;
+        if self.keep_catalog_order && self.catalog.same_files(&payload.catalog) {
+            self.catalog.update_index(&payload.path);
+        } else {
+            self.keep_catalog_order = false;
+            self.catalog = payload.catalog;
+        }
         self.catalog_stamp = folder_modified(&payload.path);
         if is_pending_request && let Some(error) = self.deferred_load_error.take() {
             self.accept_load(LoadPayload {

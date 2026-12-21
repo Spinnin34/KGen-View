@@ -1,5 +1,29 @@
 use super::*;
 
+/// Adds the original extension unless the user typed it too.
+fn with_extension(name: &str, extension: Option<&str>) -> String {
+    match extension {
+        Some(extension)
+            if !name.is_empty()
+                && !Path::new(name)
+                    .extension()
+                    .is_some_and(|typed| typed.eq_ignore_ascii_case(extension)) =>
+        {
+            format!("{name}.{extension}")
+        }
+        _ => name.to_owned(),
+    }
+}
+
+#[test]
+fn rename_keeps_the_extension_and_dots_in_the_name() {
+    assert_eq!(with_extension("playa", Some("jpg")), "playa.jpg");
+    assert_eq!(with_extension("playa.JPG", Some("jpg")), "playa.JPG");
+    assert_eq!(with_extension("v1.2 final", Some("png")), "v1.2 final.png");
+    assert_eq!(with_extension("", Some("png")), "");
+    assert_eq!(with_extension("sin", None), "sin");
+}
+
 impl AppState {
     pub(super) fn ensure_export_formats(&mut self) -> bool {
         if self.export_formats.is_none() {
@@ -453,7 +477,6 @@ impl AppState {
     }
 
     pub(super) fn apply_properties(&mut self, edit: PropertiesEdit) {
-        let spanish = self.lang() == Language::Spanish;
         let Some(old_path) = self.document.as_ref().map(|document| document.path.clone()) else {
             self.finish_properties(edit);
             return;
@@ -470,60 +493,99 @@ impl AppState {
             });
         let new_name = edit.file_name.trim();
         if !new_name.is_empty() && new_name != old_name.as_str() {
-            if self.active_archive_member(&old_path).is_some() {
-                self.show_error(if spanish {
-                    "No se puede renombrar una imagen dentro de un ZIP. Usa Guardar como para crear una copia."
-                } else {
-                    "An image inside a ZIP archive cannot be renamed. Use Save As to create a copy."
-                });
-                return;
-            }
-            if new_name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
-                || new_name.chars().any(char::is_control)
-                || new_name.ends_with(['.', ' '])
-            {
-                self.show_error(if spanish {
-                    "El nombre contiene caracteres no válidos."
-                } else {
-                    "The file name contains invalid characters."
-                });
-                return;
-            }
-            let old_extension = old_path.extension().map(|value| value.to_string_lossy());
-            let new_extension = Path::new(new_name)
-                .extension()
-                .map(|value| value.to_string_lossy());
-            let same_extension = match (old_extension, new_extension) {
-                (Some(old), Some(new)) => old.eq_ignore_ascii_case(&new),
-                (None, None) => true,
-                _ => false,
-            };
-            if !same_extension {
-                self.show_error(if spanish {
-                    "El renombrado no cambia el formato. Usa Guardar como para convertir la imagen."
-                } else {
-                    "Renaming does not convert the image. Use Save As to change its format."
-                });
-                return;
-            }
-            let target = old_path.with_file_name(new_name);
-            let id = self.document.as_ref().unwrap().id;
-            self.file_busy = self.file_service.submit(FileTask::Rename {
-                id,
-                from: old_path,
-                to: target,
-            });
-            if self.file_busy {
+            if self.submit_rename(new_name) {
                 self.pending_properties = Some(edit);
-                self.update_status(Some(if spanish {
-                    "Renombrando…"
-                } else {
-                    "Renaming…"
-                }));
             }
             return;
         }
         self.finish_properties(edit);
+    }
+
+    /// Asks for the name without its extension, which stays the same.
+    pub(super) fn rename_dialog(&mut self) {
+        if self.file_busy || self.load_started.is_some() || !self.shows_images() {
+            return;
+        }
+        let Some(path) = self.document.as_ref().map(|document| document.path.clone()) else {
+            return;
+        };
+        if self.remote_catalog.is_some() {
+            return;
+        }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let title = self.lang().pick("Cambiar nombre", "Rename");
+        let Some(name) = crate::platform::text_prompt::prompt(self.hwnd, title, &stem) else {
+            return;
+        };
+        let name = with_extension(name.trim(), path.extension().and_then(|v| v.to_str()));
+        let current = path.file_name().unwrap_or_default();
+        // The prompt runs a message loop: the image may be another one now.
+        if name.is_empty() || current == name.as_str() || self.current_path() != Some(&path) {
+            return;
+        }
+        self.submit_rename(&name);
+    }
+
+    /// Shows why a name is not possible. Returns true when the change started.
+    fn submit_rename(&mut self, new_name: &str) -> bool {
+        let spanish = self.lang() == Language::Spanish;
+        let Some((id, old_path)) = self
+            .document
+            .as_ref()
+            .map(|document| (document.id, document.path.clone()))
+        else {
+            return false;
+        };
+        if self.active_archive_member(&old_path).is_some() {
+            self.show_error(if spanish {
+                    "No se puede renombrar una imagen dentro de un ZIP. Usa Guardar como para crear una copia."
+                } else {
+                    "An image inside a ZIP archive cannot be renamed. Use Save As to create a copy."
+                });
+            return false;
+        }
+        if new_name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+            || new_name.chars().any(char::is_control)
+            || new_name.ends_with(['.', ' '])
+        {
+            self.show_error(if spanish {
+                "El nombre contiene caracteres no válidos."
+            } else {
+                "The file name contains invalid characters."
+            });
+            return false;
+        }
+        let old_extension = old_path.extension().map(|value| value.to_string_lossy());
+        let new_extension = Path::new(new_name)
+            .extension()
+            .map(|value| value.to_string_lossy());
+        let same_extension = match (old_extension, new_extension) {
+            (Some(old), Some(new)) => old.eq_ignore_ascii_case(&new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_extension {
+            self.show_error(if spanish {
+                "El renombrado no cambia el formato. Usa Guardar como para convertir la imagen."
+            } else {
+                "Renaming does not convert the image. Use Save As to change its format."
+            });
+            return false;
+        }
+        let target = old_path.with_file_name(new_name);
+        self.file_busy = self.file_service.submit(FileTask::Rename {
+            id,
+            from: old_path,
+            to: target,
+        });
+        if self.file_busy {
+            self.update_status(Some(if spanish {
+                "Renombrando…"
+            } else {
+                "Renaming…"
+            }));
+        }
+        self.file_busy
     }
 
     pub(super) fn finish_properties(&mut self, edit: PropertiesEdit) {

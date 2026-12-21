@@ -200,6 +200,13 @@ impl ThemedMenu {
         self.separator(file)?;
         self.item(file, cmd::OPEN_FOLDER, tr(language, Text::OpenFolder))?;
         self.item(file, cmd::COPY_PATH, tr(language, Text::CopyPath))?;
+        if !pdf_mode {
+            self.item(
+                file,
+                cmd::RENAME,
+                language.pick("Cambiar nombre...\tF2", "Rename...\tF2"),
+            )?;
+        }
         self.item(file, cmd::DELETE, tr(language, Text::Delete))?;
         self.separator(file)?;
         self.item(file, cmd::EXIT, tr(language, Text::Exit))?;

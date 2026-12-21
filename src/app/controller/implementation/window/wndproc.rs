@@ -10,7 +10,7 @@ use crate::ui::video::{
 use windows::Win32::UI::{
     Controls::WM_MOUSELEAVE,
     Input::KeyboardAndMouse::{
-        GetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_F10, VK_RETURN,
+        GetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_F2, VK_F10, VK_RETURN,
         VK_TAB, VK_UP,
     },
     WindowsAndMessaging::{
@@ -1045,6 +1045,7 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x49 if !ctrl => state.info(),
         0x4F if ctrl => state.open_dialog(),
         0x53 if ctrl && shift => state.handle_command(cmd::SAVE_AS),
+        k if k == VK_F2.0 as u32 => state.handle_command(cmd::RENAME),
         0x43 if ctrl => state.handle_command(cmd::COPY),
         0x57 if ctrl => state.handle_command(cmd::WALLPAPER),
         0x58 if ctrl && shift => state.handle_command(cmd::CROP),

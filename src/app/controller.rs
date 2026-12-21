@@ -314,6 +314,8 @@ struct AppState {
     catalog_loader: CatalogService,
     folder_watcher: FolderWatcher,
     folder_dirty: bool,
+    /// A renamed image keeps its place until the list of files changes.
+    keep_catalog_order: bool,
     folder_watch_supported: bool,
     folder_watch_retry_delay_ms: u32,
     folder_watch_retry_at: Option<Instant>,

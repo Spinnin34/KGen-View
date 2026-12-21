@@ -62,6 +62,12 @@ impl Gallery {
         }
     }
 
+    pub(super) fn rename(&mut self, old: &Path, new: &Path) {
+        if let Some(thumb) = self.thumbs.remove(old) {
+            self.thumbs.insert(new.to_path_buf(), thumb);
+        }
+    }
+
     pub(super) fn shutdown(&mut self) {
         self.service.shutdown();
     }
