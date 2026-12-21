@@ -65,6 +65,7 @@ impl AppState {
             bitmap_size: (0, 0),
             target_epoch: 0,
             gallery: Gallery::new(),
+            library: Library::default(),
             aux: Default::default(),
             compare: None,
             compare_curtain: false,

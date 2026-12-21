@@ -56,6 +56,10 @@ impl Gallery {
         }
     }
 
+    pub(super) fn selected(&self) -> usize {
+        self.selected
+    }
+
     pub(super) fn mark_stale(&mut self) {
         for thumb in self.thumbs.values_mut() {
             thumb.stale = true;
@@ -279,7 +283,7 @@ impl AppState {
         }
     }
 
-    fn select_gallery_item(&mut self, index: usize) {
+    pub(super) fn select_gallery_item(&mut self, index: usize) {
         self.gallery.selected = index.min(self.nav_len().saturating_sub(1));
         self.gallery.scroll = self
             .grid()
@@ -470,6 +474,7 @@ impl AppState {
             unsafe { target.PopAxisAlignedClip() };
             let ahead = visible.end..(visible.end + grid.columns * 2).min(count);
             let behind = visible.start.saturating_sub(grid.columns)..visible.start;
+            self.request_visible_tags(visible.clone().chain(ahead.clone()));
             self.request_thumbnails(visible.chain(ahead).chain(behind));
         } else if let Some((area, cell, origin)) = self.strip() {
             unsafe { target.PushAxisAlignedClip(&area.as_d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
@@ -497,6 +502,7 @@ impl AppState {
             let middle = current.unwrap_or(first);
             let mut order: Vec<_> = (first..last).collect();
             order.sort_by_key(|index| index.abs_diff(middle));
+            self.request_visible_tags(order.iter().copied());
             self.request_thumbnails(order.into_iter());
         }
         self.gallery.evict();
@@ -578,6 +584,28 @@ impl AppState {
         let Some(fonts) = self.chrome.fonts(scale) else {
             return;
         };
+        let stars = self.library.tags(&path).map_or(0, |tags| tags.stars);
+        if stars > 0 {
+            let badge = PxRect::new(
+                cell.left + 4.0 * scale,
+                cell.top + 4.0 * scale,
+                cell.left + 34.0 * scale,
+                cell.top + 22.0 * scale,
+            );
+            unsafe {
+                brush.SetColor(&rgb(colors.surface));
+                target.FillRoundedRectangle(&badge.as_rounded(4.0 * scale), &brush);
+                brush.SetColor(&palette.accent);
+                target.DrawText(
+                    &format!("★ {stars}").encode_utf16().collect::<Vec<_>>(),
+                    &fonts.value,
+                    &badge.as_d2d(),
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        }
         let text = |value: &str, rect: PxRect| unsafe {
             target.DrawText(
                 &value.encode_utf16().collect::<Vec<_>>(),

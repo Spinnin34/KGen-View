@@ -4,6 +4,7 @@ use crate::{
     mailbox::Mailbox,
     platform::{
         clipboard::PreparedImage,
+        tags::{self, Tags},
         wallpaper::{self, WallpaperMode},
     },
 };
@@ -50,6 +51,10 @@ pub(super) enum FileTask {
         document: ImageDocument,
         operation: EditOperation,
     },
+    Tag {
+        path: PathBuf,
+        tags: Tags,
+    },
     Delete(PathBuf, crate::imaging::ImageSource),
     Rename {
         id: DocumentId,
@@ -71,6 +76,11 @@ pub(super) enum FileResult {
     },
     Copied(Result<PreparedImage, String>),
     Text(Result<String, String>),
+    Tagged {
+        path: PathBuf,
+        tags: Tags,
+        result: Result<(), String>,
+    },
     /// Tasks that only report their end, in Spanish and English.
     Done {
         result: Result<(), String>,
@@ -246,6 +256,10 @@ impl FileService {
                                     "Desktop background changed",
                                 ),
                             },
+                            FileTask::Tag { path, tags } => {
+                                let result = tags::write(&path, &tags);
+                                FileResult::Tagged { path, tags, result }
+                            }
                             FileTask::ReadText { document, region } => FileResult::Text(
                                 crate::platform::ocr::read(document, region, || {
                                     stopping.load(Ordering::Acquire)
@@ -304,7 +318,8 @@ impl FileService {
                                 }
                             }
                             FileTask::Rename { id, from, to } => {
-                                let from = crate::imaging::wide_path(&from);
+                                let source = from;
+                                let from = crate::imaging::wide_path(&source);
                                 let wide_to = crate::imaging::wide_path(&to);
                                 let result = unsafe {
                                     windows::Win32::Storage::FileSystem::MoveFileExW(
@@ -313,6 +328,7 @@ impl FileService {
                                         windows::Win32::Storage::FileSystem::MOVE_FILE_FLAGS(0),
                                     )
                                 }
+                                .map(|()| tags::follow_rename(&source, &to))
                                 .map_err(|e| e.to_string());
                                 FileResult::Renamed {
                                     id,
@@ -326,6 +342,16 @@ impl FileService {
                                         .verify()
                                         .map_err(|e| e.to_string())
                                         .and_then(|()| recycle_image(&path, HWND(hwnd as *mut _)))
+                                        .inspect(|&recycled| {
+                                            let companion = tags::sidecar(&path);
+                                            if recycled
+                                                && tags::owns_sidecar(&companion)
+                                                && let Err(error) =
+                                                    recycle_image(&companion, HWND(hwnd as *mut _))
+                                            {
+                                                eprintln!("KGen View: {error}");
+                                            }
+                                        })
                                 } else {
                                     Err("No se pudo iniciar la Papelera.".into())
                                 };

@@ -44,6 +44,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - **Editar → Ajustes de color** (`A`): brillo, contraste, saturación y gamma con vista previa inmediata. No cambian el archivo abierto; se aplican al guardar o convertir y se pueden deshacer.
 - Copiar texto de una imagen (`O`): arrastra sobre la zona o pulsa `Intro` para leerla entera. Usa el reconocimiento de texto de Windows, sin enviar nada fuera del equipo.
 - Comparación de dos imágenes (`C`) en paralelo, con zoom y desplazamiento sincronizados, o con una cortina deslizante de antes y después (`V`). Las flechas cambian la segunda imagen y **Ver → Comparar → Elegir otra imagen** permite usar una de otra carpeta.
+- Valoraciones de 1 a 5 estrellas (`Ctrl + 1` a `Ctrl + 5`, `Ctrl + 0` las quita) y etiquetas en **Imagen → Etiquetas**. Se guardan en el propio archivo con los campos que muestra el Explorador o, si el formato no los admite, en un archivo `.xmp` a su lado. **Ver → Filtrar carpeta** limita la navegación a las imágenes con cierto número de estrellas o con una etiqueta.
 - GIF animado y navegación por fotogramas o páginas en documentos multipágina compatibles.
 - Rotación de 90°, volteo horizontal y vertical, recorte de selección y deshacer/rehacer.
 - Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar, con cambio de tamaño en píxeles o porcentaje.
@@ -209,6 +210,7 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Cambiar el nombre | `F2` |
 | Ajustes de color | `A` |
 | Copiar texto de la imagen | `O` |
+| Valorar con 1–5 estrellas o quitar la valoración | `Ctrl + 1`–`5` / `Ctrl + 0` |
 | Comparar con la siguiente imagen | `C` |
 | Cambiar entre comparación en paralelo y cortina | `V` |
 | Cuadrícula de miniaturas | `G` |

@@ -565,6 +565,10 @@ pub(super) unsafe extern "system" fn window_proc(
             state.accept_aux_renders();
             LRESULT(0)
         }
+        WM_TAGS => {
+            state.accept_tags();
+            LRESULT(0)
+        }
         WM_PREFETCH_DONE => {
             if let Some(payload) = state.loader.take_prefetch() {
                 state.accept_prefetch(payload);
@@ -635,6 +639,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     );
                 }
                 state.gallery.mark_stale();
+                state.library.mark_stale();
                 state.loader.invalidate_prefetch();
                 state.cache.clear();
                 state.cache_bytes = 0;
@@ -1045,6 +1050,9 @@ fn handle_key(state: &mut AppState, key: u32) {
         }
     }
     match key {
+        0x30..=0x35 if ctrl && !shift => {
+            state.handle_command(cmd::RATE_NONE + (key - 0x30) as usize);
+        }
         k if k == VK_LEFT.0 as u32 => state.navigate(-1),
         k if k == VK_RIGHT.0 as u32 => state.navigate(1),
         k if k == VK_HOME.0 as u32 => state.navigate_edge(true),

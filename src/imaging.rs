@@ -463,6 +463,14 @@ impl ImageDocument {
         self.write_container(path, format.backend, &extension, false, false)
     }
 
+    /// Accepts the current file after a change that keeps its pixels.
+    pub fn refresh_source(&mut self) {
+        if let Ok(source) = ImageSource::open(&self.path) {
+            self.file_size = source.bytes;
+            self.source = Some(source);
+        }
+    }
+
     pub fn relocate_source(&mut self, path: PathBuf) {
         if let Some(source) = &mut self.source {
             source.path = path.clone();

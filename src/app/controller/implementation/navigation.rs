@@ -223,6 +223,7 @@ impl AppState {
         } else {
             self.keep_catalog_order = false;
             self.catalog = payload.catalog;
+            self.refilter();
         }
         self.catalog_stamp = folder_modified(&payload.path);
         if is_pending_request && let Some(error) = self.deferred_load_error.take() {

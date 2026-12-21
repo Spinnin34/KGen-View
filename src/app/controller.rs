@@ -102,6 +102,7 @@ mod aux_render;
 mod file_service;
 mod folder_watch;
 mod loader;
+mod tag_service;
 mod thumbnails;
 use archive::ArchiveSession;
 use file_service::{FileResult, FileService, FileTask};
@@ -171,6 +172,7 @@ const TIMER_RESIZE: usize = 71;
 const TIMER_VIEW: usize = 5;
 const WM_THUMBNAILS: u32 = WM_APP + 21;
 const WM_AUX_RENDER: u32 = WM_APP + 22;
+const WM_TAGS: u32 = WM_APP + 23;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
 const TIMER_SLIDESHOW: usize = 2;
@@ -332,6 +334,7 @@ struct AppState {
     /// Changes with every render target, whose bitmaps cannot be reused.
     target_epoch: u64,
     gallery: implementation::Gallery,
+    library: implementation::Library,
     aux: aux_render::AuxRenderer,
     compare: Option<implementation::Compare>,
     compare_curtain: bool,

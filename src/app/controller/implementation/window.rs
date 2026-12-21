@@ -260,6 +260,7 @@ impl Drop for AppState {
         }
         self.gallery.shutdown();
         self.aux.shutdown();
+        self.library.shutdown();
         self.file_service.shutdown();
         self.pdf_service.shutdown();
         self.loader.shutdown();

@@ -110,6 +110,7 @@ impl AppState {
         self.requested_page = 0;
 
         if opening_archive {
+            self.library.filter = Filter::None;
             if self.archive_fallback.is_none() {
                 self.archive_fallback = Some(ArchiveFallback {
                     catalog: self.catalog.clone(),
@@ -145,6 +146,8 @@ impl AppState {
             if self.catalog.matches(&path, kind) && self.catalog.contains(&path) {
                 self.catalog.update_index(&path);
             } else {
+                // The filter belongs to the folder where it was chosen.
+                self.library.filter = Filter::None;
                 self.catalog = FolderCatalog::default();
                 self.catalog_stamp = None;
                 self.keep_catalog_order = false;

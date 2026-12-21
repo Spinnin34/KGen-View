@@ -1,0 +1,368 @@
+//! Stars, tags and the filters that shorten the list of the folder.
+use super::*;
+use crate::platform::{
+    tags::{self, Tags},
+    text_prompt,
+};
+use std::collections::HashMap;
+use tag_service::TagService;
+
+/// What the images of the list have in common. The open one always stays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::app::controller) enum Filter {
+    #[default]
+    None,
+    Stars(u8),
+    Keyword(String),
+}
+
+#[derive(Default)]
+pub(in crate::app::controller) struct Library {
+    pub(super) filter: Filter,
+    tags: HashMap<PathBuf, Tags>,
+    /// Paths whose data can be out of date since the folder changed.
+    stale: HashSet<PathBuf>,
+    requested: Vec<PathBuf>,
+    service: TagService,
+}
+
+impl Library {
+    pub(super) fn tags(&self, path: &Path) -> Option<&Tags> {
+        self.tags.get(path).filter(|tags| !tags.is_empty())
+    }
+
+    pub(super) fn mark_stale(&mut self) {
+        self.stale.extend(self.tags.keys().cloned());
+        self.requested.clear();
+    }
+
+    pub(super) fn rename(&mut self, old: &Path, new: &Path) {
+        if let Some(tags) = self.tags.remove(old) {
+            self.tags.insert(new.to_path_buf(), tags);
+        }
+    }
+
+    pub(super) fn shutdown(&mut self) {
+        self.service.shutdown();
+    }
+
+    fn needs(&self, path: &Path) -> bool {
+        !self.tags.contains_key(path) || self.stale.contains(path)
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        let tags = self.tags.get(path);
+        match &self.filter {
+            Filter::None => true,
+            Filter::Stars(minimum) => tags.is_some_and(|tags| tags.stars >= *minimum),
+            Filter::Keyword(keyword) => tags.is_some_and(|tags| tags.has_keyword(keyword)),
+        }
+    }
+}
+
+impl Filter {
+    /// Filters that read every file of the folder.
+    fn uses_tags(&self) -> bool {
+        matches!(self, Self::Stars(_) | Self::Keyword(_))
+    }
+
+    fn label(&self, language: Language) -> Option<String> {
+        let label = language.pick("Filtro", "Filter");
+        match self {
+            Self::None => None,
+            Self::Stars(5) => Some(format!("{label}: ★5")),
+            Self::Stars(minimum) => Some(format!("{label}: ★{minimum}+")),
+            Self::Keyword(keyword) => Some(format!("{label}: {keyword}")),
+        }
+    }
+}
+
+impl AppState {
+    /// Files of a folder on this computer: nothing can be written in a ZIP or
+    /// in a remote catalog.
+    fn local_images(&self) -> bool {
+        self.shows_images() && self.remote_catalog.is_none() && self.active_archive.is_none()
+    }
+
+    /// The image that a command changes: the selected one while the grid is open.
+    fn chosen_image(&self) -> Option<PathBuf> {
+        if !self.local_images() || self.load_started.is_some() {
+            return None;
+        }
+        if self.gallery.open {
+            self.nav_path(self.gallery.selected())
+        } else {
+            self.document.as_ref().map(|document| document.path.clone())
+        }
+    }
+
+    fn require_local_images(&mut self) -> bool {
+        let local = self.local_images();
+        if !local && self.shows_images() && self.document.is_some() {
+            self.update_status(Some(self.lang().pick(
+                "Las valoraciones, etiquetas y filtros solo funcionan en carpetas locales.",
+                "Ratings, tags and filters only work in local folders.",
+            )));
+        }
+        local
+    }
+
+    pub(super) fn rate(&mut self, stars: u8) {
+        if !self.require_local_images() {
+            return;
+        }
+        self.change_tags(|tags| tags.stars = stars);
+    }
+
+    pub(super) fn edit_keywords(&mut self) {
+        if !self.require_local_images() {
+            return;
+        }
+        let Some(path) = self.chosen_image() else {
+            return;
+        };
+        let known = self.known_tags(&path);
+        let title = self.lang().pick(
+            "Etiquetas, separadas por comas",
+            "Tags, separated by commas",
+        );
+        let text = text_prompt::prompt(self.hwnd, title, &known.keywords.join(", "));
+        // The prompt runs a message loop: another image can be open now.
+        if let Some(text) = text
+            && self.chosen_image().as_ref() == Some(&path)
+        {
+            let keywords = tags::parse_keywords(&text);
+            self.change_tags(|tags| tags.keywords = keywords);
+        }
+    }
+
+    fn known_tags(&mut self, path: &Path) -> Tags {
+        if self.library.needs(path) {
+            let tags = tags::read(path);
+            self.library.tags.insert(path.to_path_buf(), tags);
+            self.library.stale.remove(path);
+        }
+        self.library.tags.get(path).cloned().unwrap_or_default()
+    }
+
+    fn change_tags(&mut self, change: impl FnOnce(&mut Tags)) {
+        if self.file_busy {
+            return;
+        }
+        let Some(path) = self.chosen_image() else {
+            return;
+        };
+        let previous = self.known_tags(&path);
+        let mut tags = previous.clone();
+        change(&mut tags);
+        if tags == previous {
+            return;
+        }
+        self.file_busy = self.file_service.submit(FileTask::Tag { path, tags });
+    }
+
+    pub(super) fn accept_tagged(
+        &mut self,
+        path: PathBuf,
+        tags: Tags,
+        result: Result<(), String>,
+    ) -> Result<String, String> {
+        result?;
+        if let Some(document) = self
+            .document
+            .as_mut()
+            .filter(|document| document.path == path)
+        {
+            // Only the metadata of the file is different. The pixels on screen
+            // and the pending edits are still valid.
+            document.refresh_source();
+            self.view_request = self.view_request.wrapping_add(1);
+            self.view_pending = false;
+            self.view_key = None;
+            self.schedule_view();
+        }
+        self.cache.retain(|(cached, _)| *cached != path);
+        self.cache_bytes = self
+            .cache
+            .iter()
+            .map(|(_, document)| document_bytes(document))
+            .sum();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut message = format!("{}  {name}", tags.stars_text());
+        if !tags.keywords.is_empty() {
+            message.push_str(&format!("  ·  {}", tags.keywords.join(", ")));
+        }
+        self.library.stale.remove(&path);
+        self.library.tags.insert(path, tags);
+        self.refilter();
+        self.invalidate();
+        Ok(message)
+    }
+
+    pub(super) fn set_filter(&mut self, filter: Filter) {
+        if filter != Filter::None && !self.require_local_images() {
+            return;
+        }
+        self.library.filter = filter;
+        self.library.requested.clear();
+        self.refilter();
+        self.schedule_prefetch();
+        self.update_status(None);
+        if self.library.filter != Filter::None
+            && self.library.requested.is_empty()
+            && self.catalog.files.len() <= 1
+        {
+            self.update_status(Some(self.lang().pick(
+                "Ninguna otra imagen de la carpeta cumple el filtro.",
+                "No other image in the folder matches the filter.",
+            )));
+        }
+    }
+
+    pub(super) fn filter_by_keyword(&mut self) {
+        if !self.require_local_images() {
+            return;
+        }
+        let initial = match &self.library.filter {
+            Filter::Keyword(keyword) => keyword.clone(),
+            _ => String::new(),
+        };
+        let title = self
+            .lang()
+            .pick("Mostrar solo la etiqueta", "Show only the tag");
+        if let Some(keyword) = text_prompt::prompt(self.hwnd, title, &initial) {
+            let keyword = keyword.trim().to_owned();
+            self.set_filter(if keyword.is_empty() {
+                Filter::None
+            } else {
+                Filter::Keyword(keyword)
+            });
+        }
+    }
+
+    fn schedule_prefetch(&mut self) {
+        if self.prefetch_enabled && self.document.is_some() && self.load_started.is_none() {
+            self.loader.invalidate_prefetch();
+            self.start_prefetch();
+        }
+    }
+
+    /// Rebuilds the visible list from every image of the folder.
+    pub(super) fn refilter(&mut self) {
+        if !self.local_images() {
+            return;
+        }
+        let selected = self.nav_path(self.gallery.selected());
+        self.apply_filter();
+        if self.gallery.open {
+            let index = selected
+                .and_then(|path| self.catalog.files.iter().position(|file| *file == path))
+                .or(self.catalog.index);
+            self.select_gallery_item(index.unwrap_or(0));
+        }
+    }
+
+    fn apply_filter(&mut self) {
+        let current = self.current_path().map(Path::to_path_buf);
+        if self.library.filter == Filter::None {
+            self.catalog.set_filter(None, current.as_deref());
+            return;
+        }
+        let library = &self.library;
+        self.catalog
+            .set_filter(Some(&|path| library.matches(path)), current.as_deref());
+        if self.library.filter.uses_tags() {
+            let missing: Vec<_> = self
+                .catalog
+                .all_files()
+                .iter()
+                .filter(|path| self.library.needs(path))
+                .cloned()
+                .collect();
+            self.request_tags(missing);
+        }
+    }
+
+    /// Asks for the data of these images once, until the folder changes.
+    pub(super) fn request_tags(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() || paths == self.library.requested {
+            return;
+        }
+        self.library.requested = paths.clone();
+        self.library.service.request(paths, self.hwnd);
+    }
+
+    /// The images in view, unless a filter is already reading all of them.
+    pub(super) fn request_visible_tags(&mut self, indices: impl Iterator<Item = usize>) {
+        if !self.local_images()
+            || (self.library.filter.uses_tags() && !self.library.requested.is_empty())
+        {
+            return;
+        }
+        let paths = indices
+            .filter_map(|index| self.nav_path(index))
+            .filter(|path| self.library.needs(path))
+            .collect();
+        self.request_tags(paths);
+    }
+
+    pub(super) fn accept_tags(&mut self) {
+        let found = self.library.service.take();
+        if found.is_empty() {
+            return;
+        }
+        for (path, tags) in found {
+            self.library.stale.remove(&path);
+            self.library.tags.insert(path, tags);
+        }
+        if self.library.filter.uses_tags() {
+            let finished = !self
+                .catalog
+                .all_files()
+                .iter()
+                .any(|path| self.library.needs(path));
+            if finished {
+                self.library.requested.clear();
+                self.refilter();
+                self.schedule_prefetch();
+            }
+        } else if !self
+            .library
+            .requested
+            .iter()
+            .any(|path| self.library.needs(path))
+        {
+            self.library.requested.clear();
+        }
+        self.update_status(None);
+    }
+
+    /// Stars, tags and filter for the end of the status bar.
+    pub(super) fn library_status(&mut self) -> Option<String> {
+        if !self.local_images() {
+            return None;
+        }
+        let path = self.document.as_ref()?.path.clone();
+        let mut parts = Vec::new();
+        if let Some(tags) = self.library.tags(&path) {
+            if tags.stars > 0 {
+                parts.push(tags.stars_text());
+            }
+            if !tags.keywords.is_empty() {
+                parts.push(tags.keywords.join(", "));
+            }
+        }
+        if let Some(label) = self.library.filter.label(self.lang()) {
+            let reading = self.library.filter.uses_tags() && !self.library.requested.is_empty();
+            parts.push(if reading {
+                format!("{label}…")
+            } else {
+                label
+            });
+        }
+        if self.library.needs(&path) && self.library.requested.is_empty() {
+            self.request_tags(vec![path]);
+        }
+        (!parts.is_empty()).then(|| parts.join("  ·  "))
+    }
+}

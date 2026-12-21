@@ -15,7 +15,9 @@ impl AppState {
         }
         self.status_model = if let Some(value) = temporary {
             StatusModel::message(value)
-        } else if let Some(document) = &self.document {
+        } else if self.document.is_some() {
+            let library = self.library_status();
+            let document = self.document.as_ref().expect("checked document");
             let frame = document.current_frame();
             let (width, height) = document.view_dimensions();
             let folder = self
@@ -31,7 +33,7 @@ impl AppState {
                 zoom: Some(format!("{:.0} %", self.zoom * 100.0)),
                 size: Some(format!("{} / {}", disk_size, ram_size)),
                 date: Some(file_time),
-                message: None,
+                message: library,
             }
         } else {
             StatusModel::message(tr(self.lang(), Text::NoImage))

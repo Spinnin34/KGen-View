@@ -22,7 +22,7 @@ use windows::{
 use crate::{
     commands as cmd,
     i18n::{Language, Text, tr},
-    platform::{screenshot, text::wide, wallpaper::WallpaperMode},
+    platform::{screenshot, tags::stars_text, text::wide, wallpaper::WallpaperMode},
     settings::{CaptureSettings, Settings},
     ui::layout::OVERFLOW_MENU_INDEX,
 };
@@ -59,6 +59,8 @@ pub struct ViewerMenu {
     pub filmstrip: bool,
     pub comparing: bool,
     pub curtain: bool,
+    /// Command of the active filter.
+    pub filter: usize,
 }
 
 pub struct ThemedMenu {
@@ -312,6 +314,26 @@ impl ThemedMenu {
                 )?;
             }
         }
+        if !pdf_mode {
+            let rating = self.popup(image, language.pick("Valoración", "Rating"))?;
+            for stars in 1..=5u8 {
+                self.item(
+                    rating,
+                    cmd::RATE_NONE + usize::from(stars),
+                    &format!("{}\tCtrl+{stars}", stars_text(stars)),
+                )?;
+            }
+            self.item(
+                rating,
+                cmd::RATE_NONE,
+                language.pick("Sin valoración\tCtrl+0", "No rating\tCtrl+0"),
+            )?;
+            self.item(
+                image,
+                cmd::KEYWORDS,
+                language.pick("Etiquetas...", "Tags..."),
+            )?;
+        }
         self.item(image, cmd::INFO, tr(language, Text::Information))?;
         if pdf_mode {
             self.item(
@@ -388,6 +410,36 @@ impl ThemedMenu {
                 cmd::FILMSTRIP,
                 language.pick("Tira de miniaturas\tT", "Filmstrip\tT"),
                 self.viewer.filmstrip,
+            )?;
+            let filter = self.popup(view, language.pick("Filtrar carpeta", "Filter folder"))?;
+            let active = self.viewer.filter;
+            self.toggle(
+                filter,
+                cmd::FILTER_NONE,
+                language.pick("Todas las imágenes", "All images"),
+                active == cmd::FILTER_NONE,
+            )?;
+            self.separator(filter)?;
+            for stars in 1..=5u8 {
+                let command = cmd::FILTER_NONE + usize::from(stars);
+                let suffix = if stars == 5 {
+                    ""
+                } else {
+                    language.pick(" o más", " or more")
+                };
+                self.toggle(
+                    filter,
+                    command,
+                    &format!("{}{suffix}", stars_text(stars)),
+                    active == command,
+                )?;
+            }
+            self.separator(filter)?;
+            self.toggle(
+                filter,
+                cmd::FILTER_KEYWORD,
+                language.pick("Con una etiqueta...", "With a tag..."),
+                active == cmd::FILTER_KEYWORD,
             )?;
             let compare = self.popup(view, language.pick("Comparar", "Compare"))?;
             self.toggle(

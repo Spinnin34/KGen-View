@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -13,7 +13,10 @@ pub use crate::formats::VIDEO_EXTENSIONS;
 
 #[derive(Default, Debug, Clone)]
 pub struct FolderCatalog {
+    /// Files that navigation can reach.
     pub files: Arc<Vec<PathBuf>>,
+    /// The whole folder while a filter hides part of it.
+    all: Option<Arc<Vec<PathBuf>>>,
     positions: Arc<HashMap<String, usize>>,
     pub index: Option<usize>,
     kind: MediaKind,
@@ -108,10 +111,36 @@ impl FolderCatalog {
         let index = current.and_then(|path| positions.get(&path_key(path)).copied());
         Self {
             files: Arc::new(files),
+            all: None,
             positions: Arc::new(positions),
             index,
             kind,
         }
+    }
+
+    /// Every file of the folder, also the ones that a filter hides.
+    pub fn all_files(&self) -> &[PathBuf] {
+        self.all.as_ref().unwrap_or(&self.files)
+    }
+
+    /// Hides files without changing the order. The current one always stays, so
+    /// navigation has a place to continue from.
+    pub fn set_filter(&mut self, keep: Option<&dyn Fn(&Path) -> bool>, current: Option<&Path>) {
+        let all = self.all.take();
+        let Some(keep) = keep else {
+            if let Some(all) = all {
+                *self = Self::from_files(Arc::unwrap_or_clone(all), current, self.kind);
+            }
+            return;
+        };
+        let all = all.unwrap_or_else(|| self.files.clone());
+        let files = all
+            .iter()
+            .filter(|path| current.is_some_and(|current| same_path(path, current)) || keep(path))
+            .cloned()
+            .collect();
+        *self = Self::from_files(files, current, self.kind);
+        self.all = Some(all);
     }
 
     pub fn matches(&self, path: &Path, kind: MediaKind) -> bool {
@@ -127,13 +156,16 @@ impl FolderCatalog {
     }
 
     pub fn remove(&mut self, path: &Path) {
-        let files = self
-            .files
-            .iter()
-            .filter(|item| !same_path(item, path))
-            .cloned()
-            .collect();
-        *self = Self::from_files(files, None, self.kind);
+        let without = |files: &[PathBuf]| -> Vec<PathBuf> {
+            files
+                .iter()
+                .filter(|item| !same_path(item, path))
+                .cloned()
+                .collect()
+        };
+        let all = self.all.as_ref().map(|all| Arc::new(without(all)));
+        *self = Self::from_files(without(&self.files), None, self.kind);
+        self.all = all;
     }
 
     /// Changes one path without moving it. Returns false when it is not here.
@@ -143,17 +175,29 @@ impl FolderCatalog {
         };
         let mut files = self.files.to_vec();
         files[position] = new.to_path_buf();
+        let all = self.all.as_ref().map(|all| {
+            let renamed = all.iter().map(|path| {
+                if same_path(path, old) {
+                    new.to_path_buf()
+                } else {
+                    path.clone()
+                }
+            });
+            Arc::new(renamed.collect())
+        });
         *self = Self::from_files(files, Some(new), self.kind);
+        self.all = all;
         true
     }
 
     pub fn same_files(&self, other: &Self) -> bool {
+        let mine: HashSet<_> = self.all_files().iter().map(|path| path_key(path)).collect();
         self.kind == other.kind
-            && self.positions.len() == other.positions.len()
+            && mine.len() == other.all_files().len()
             && other
-                .positions
-                .keys()
-                .all(|path| self.positions.contains_key(path))
+                .all_files()
+                .iter()
+                .all(|path| mine.contains(&path_key(path)))
     }
 
     pub fn update_index(&mut self, current: &Path) {
@@ -357,6 +401,31 @@ mod tests {
         assert_eq!(catalog.adjacent_wrapped(1), Some("c.png".into()));
         assert!(catalog.same_files(&list(&["a.png", "c.png", "z.png"], "z.png")));
         assert!(!catalog.same_files(&list(&["a.png", "c.png", "d.png"], "a.png")));
+    }
+
+    #[test]
+    fn filters_keep_the_open_file_and_can_be_removed() {
+        let mut catalog = FolderCatalog::from_files(
+            ["a.png", "b.png", "c.png", "d.png"]
+                .map(PathBuf::from)
+                .into(),
+            Some(Path::new("b.png")),
+            MediaKind::Image,
+        );
+        let whole = catalog.clone();
+        let only_d = |path: &Path| path == Path::new("d.png");
+        catalog.set_filter(Some(&only_d), Some(Path::new("b.png")));
+        assert_eq!(*catalog.files, ["b.png", "d.png"].map(PathBuf::from));
+        assert_eq!(catalog.index, Some(0));
+        assert!(catalog.same_files(&whole));
+        assert!(catalog.rename(Path::new("d.png"), Path::new("e.png")));
+        catalog.remove(Path::new("b.png"));
+        catalog.set_filter(None, Some(Path::new("c.png")));
+        assert_eq!(
+            *catalog.files,
+            ["a.png", "c.png", "e.png"].map(PathBuf::from)
+        );
+        assert_eq!(catalog.index, Some(1));
     }
 
     #[test]

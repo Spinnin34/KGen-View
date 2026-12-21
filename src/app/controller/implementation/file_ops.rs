@@ -151,6 +151,7 @@ impl AppState {
                         self.active_archive = None;
                         self.archive_cursor = None;
                         self.gallery.rename(&old, &path);
+                        self.library.rename(&old, &path);
                         self.keep_catalog_order = self.catalog.rename(&old, &path);
                         if self.keep_catalog_order {
                             self.catalog_stamp = folder_modified(&path);
@@ -181,6 +182,15 @@ impl AppState {
                     self.show_error(&error);
                 }
             },
+            FileResult::Tagged { path, tags, result } => {
+                match self.accept_tagged(path, tags, result) {
+                    Ok(message) => notice = Some(message),
+                    Err(error) => {
+                        success = false;
+                        self.show_error(&error);
+                    }
+                }
+            }
             FileResult::Text(result) => match self.accept_text(result) {
                 Ok(message) => notice = Some(message),
                 Err(error) => {

@@ -84,3 +84,12 @@ pub const READ_TEXT: usize = 219;
 pub const COMPARE: usize = 220;
 pub const COMPARE_FILE: usize = 221;
 pub const COMPARE_CURTAIN: usize = 222;
+/// The next five give one to five stars.
+pub const RATE_NONE: usize = 230;
+pub const RATE_FIVE: usize = 235;
+pub const KEYWORDS: usize = 236;
+/// Commands 241 to 245 show images with at least that number of stars.
+pub const FILTER_NONE: usize = 240;
+pub const FILTER_ONE: usize = 241;
+pub const FILTER_FIVE: usize = 245;
+pub const FILTER_KEYWORD: usize = 246;
