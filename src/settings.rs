@@ -361,6 +361,22 @@ impl Settings {
         write_dword("SlideshowSubfolders", u32::from(enabled));
     }
 
+    pub fn comic_spread() -> bool {
+        read_dword("ComicSpread") == Some(1)
+    }
+
+    pub fn set_comic_spread(enabled: bool) {
+        write_dword("ComicSpread", u32::from(enabled));
+    }
+
+    pub fn comic_right_to_left() -> bool {
+        read_dword("ComicRightToLeft") == Some(1)
+    }
+
+    pub fn set_comic_right_to_left(enabled: bool) {
+        write_dword("ComicRightToLeft", u32::from(enabled));
+    }
+
     pub fn view_memory() -> ViewMemory {
         read_dword("ViewMemory")
             .and_then(|value| ViewMemory::ALL.get(value as usize).copied())

@@ -123,4 +123,6 @@ pub const SLIDES_SUBFOLDERS: usize = 302;
 /// The next ones follow the order of `SLIDES_SECONDS`.
 pub const SLIDES_INTERVAL: usize = 303;
 pub const SLIDES_INTERVAL_LAST: usize = 307;
+pub const COMIC_SPREAD: usize = 310;
+pub const COMIC_RIGHT_TO_LEFT: usize = 311;
 pub const SLIDES_SECONDS: [u32; 5] = [2, 3, 5, 10, 30];

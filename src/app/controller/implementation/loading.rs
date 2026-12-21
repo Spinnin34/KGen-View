@@ -17,6 +17,7 @@ impl AppState {
         if self.video.as_ref().is_some_and(|view| view.closing) {
             return;
         }
+        let initial_archive_member = initial_archive_member.or_else(|| self.last_page(&path));
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_REMOTE_ORIGINAL);
         }
@@ -266,7 +267,7 @@ impl AppState {
         {
             return;
         }
-        if self.fades() {
+        if self.fades() || self.holds_page() {
             // The previous image stays until it can fade into the new one.
             self.loader
                 .ack_fast_preview(payload.generation, &payload.path);
@@ -394,6 +395,8 @@ impl AppState {
                 self.document = Some(document);
                 self.retain_active_archive_session();
                 self.refresh_restart_registration();
+                self.remember_page();
+                self.refresh_spread();
                 let watched_folder = if self.active_archive.is_some() || is_remote_entry {
                     None
                 } else {
@@ -423,7 +426,8 @@ impl AppState {
                 self.bitmaps.clear();
                 self.set_animation_timer();
                 self.update_title();
-                self.fit_open_media((width, height), false);
+                let (_, span) = self.view_span((width, height));
+                self.fit_open_media((span.round() as u32, height), false);
                 self.invalidate_image();
                 self.present_startup_window();
                 self.prepare_opened_image_view((width, height));

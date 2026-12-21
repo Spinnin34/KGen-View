@@ -392,6 +392,7 @@ struct AppState {
     saved_style: WINDOW_STYLE,
     slideshow: bool,
     slides: implementation::Slideshow,
+    comic: implementation::Comic,
     auto_advance: bool,
     animation_playing: bool,
     failed_paths: HashSet<PathBuf>,

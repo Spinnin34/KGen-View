@@ -1075,8 +1075,8 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x30..=0x35 if ctrl && !shift => {
             state.handle_command(cmd::RATE_NONE + (key - 0x30) as usize);
         }
-        k if k == VK_LEFT.0 as u32 => state.navigate(-1),
-        k if k == VK_RIGHT.0 as u32 => state.navigate(1),
+        k if k == VK_LEFT.0 as u32 => state.navigate_arrow(-1),
+        k if k == VK_RIGHT.0 as u32 => state.navigate_arrow(1),
         k if k == VK_HOME.0 as u32 => state.navigate_edge(true),
         k if k == VK_END.0 as u32 => state.navigate_edge(false),
         k if k == VK_DELETE.0 as u32 => state.handle_command(cmd::DELETE),
@@ -1110,6 +1110,8 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x43 if ctrl => state.handle_command(cmd::COPY),
         0x43 => state.handle_command(cmd::COMPARE),
         0x4C if !ctrl => state.open_loupe(true),
+        0x44 if !ctrl => state.handle_command(cmd::COMIC_SPREAD),
+        0x4D if !ctrl => state.handle_command(cmd::COMIC_RIGHT_TO_LEFT),
         0x50 if !ctrl => state.handle_command(cmd::MARK_KEEP),
         0x55 if !ctrl => state.handle_command(cmd::MARK_NONE),
         0x56 if !ctrl => state.handle_command(cmd::COMPARE_CURTAIN),

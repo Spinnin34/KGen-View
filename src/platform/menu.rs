@@ -68,6 +68,8 @@ pub struct ViewerMenu {
     pub discarded: usize,
     pub order: SortOrder,
     pub slideshow_ms: u32,
+    pub comic_spread: bool,
+    pub comic_right_to_left: bool,
     /// A search for duplicates is running.
     pub searching: bool,
 }
@@ -519,6 +521,22 @@ impl ThemedMenu {
                     Settings::view_memory() == mode,
                 )?;
             }
+            let comic = self.popup(view, language.pick("Cómics (CBZ)", "Comics (CBZ)"))?;
+            self.toggle(
+                comic,
+                cmd::COMIC_SPREAD,
+                language.pick("Doble página\tD", "Facing pages\tD"),
+                self.viewer.comic_spread,
+            )?;
+            self.toggle(
+                comic,
+                cmd::COMIC_RIGHT_TO_LEFT,
+                language.pick(
+                    "De derecha a izquierda (manga)\tM",
+                    "Right to left (manga)\tM",
+                ),
+                self.viewer.comic_right_to_left,
+            )?;
             let sort = self.popup(view, language.pick("Ordenar por", "Sort by"))?;
             let order = self.viewer.order;
             for (key, spanish, english) in [

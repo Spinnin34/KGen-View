@@ -71,6 +71,11 @@ struct ArchiveEntry {
     size: u64,
 }
 
+pub(super) fn is_comic(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("cbz"))
+}
+
 pub(super) fn is_archive_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())

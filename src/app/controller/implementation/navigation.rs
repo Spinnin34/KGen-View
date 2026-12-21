@@ -430,6 +430,9 @@ impl AppState {
 
     pub(super) fn navigate(&mut self, offset: isize) {
         self.cancel_wheel_navigation();
+        if self.turn_page(offset) {
+            return;
+        }
         if let Some(path) = self.upcoming_image(offset) {
             self.advance_slides(offset);
             self.prefetch_enabled = true;
@@ -439,6 +442,9 @@ impl AppState {
     }
 
     pub(super) fn navigate_wheel(&mut self, offset: isize) {
+        if self.turn_page(offset) {
+            return;
+        }
         // Coalesce wheel input without moving the cursor used by the arrows,
         // prefetch and the status bar before a load actually starts.
         let pending_target = self.pending_wheel_path.as_deref().and_then(|path| {

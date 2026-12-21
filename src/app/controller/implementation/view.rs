@@ -127,6 +127,7 @@ impl AppState {
             match result.kind {
                 AuxKind::Compare => self.accept_compare(result),
                 AuxKind::Loupe => self.accept_loupe(result),
+                AuxKind::Facing => self.accept_facing(result),
             }
         }
     }
@@ -136,6 +137,7 @@ impl AppState {
             return;
         }
         self.request_compare_view();
+        self.request_facing_view();
         let Some(destination) = self.calculate_view() else {
             return;
         };

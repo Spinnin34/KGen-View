@@ -118,6 +118,7 @@ impl AppState {
             saved_style: WS_OVERLAPPEDWINDOW,
             slideshow: false,
             slides: Slideshow::default(),
+            comic: Comic::new(),
             auto_advance: false,
             animation_playing: true,
             failed_paths: HashSet::new(),

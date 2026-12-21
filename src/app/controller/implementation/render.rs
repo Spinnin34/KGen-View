@@ -257,14 +257,16 @@ impl AppState {
         let ah = (area.bottom - area.top).max(1) as f32;
         let iw = width as f32;
         let ih = height as f32;
+        // Two pages of a comic share the window.
+        let (left, span) = self.view_span((width, height));
         self.zoom = match self.zoom_mode {
-            ZoomMode::Fit => (aw / iw).min(ah / ih),
-            ZoomMode::FitWidth => (aw / iw).max(0.001),
+            ZoomMode::Fit => (aw / span).min(ah / ih),
+            ZoomMode::FitWidth => (aw / span).max(0.001),
             ZoomMode::Actual => 1.0,
             ZoomMode::Custom => self.zoom.clamp(0.01, 64.0),
         };
         if !matches!(self.zoom_mode, ZoomMode::Custom) {
-            self.center = (iw / 2.0, ih / 2.0);
+            self.center = (left + span / 2.0, ih / 2.0);
         }
         let cx = (area.left + area.right) as f32 / 2.0;
         let cy = (area.top + area.bottom) as f32 / 2.0;
@@ -358,6 +360,7 @@ impl AppState {
                 if fading {
                     unsafe { target.PopLayer() };
                 }
+                self.draw_facing(&target, destination);
                 if clip.is_some() {
                     unsafe { target.PopAxisAlignedClip() };
                     self.draw_compare(&target, destination, layout.scale);

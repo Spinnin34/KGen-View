@@ -1,6 +1,7 @@
 //! Window coordination, split into modules with explicit visibility.
 use self::utils::*;
 use super::*;
+mod comic;
 mod commands;
 mod compare;
 mod culling;
@@ -25,6 +26,7 @@ mod utils;
 mod video;
 mod view;
 mod window;
+pub(super) use comic::Comic;
 pub(super) use compare::Compare;
 pub(super) use culling::Mark;
 pub(super) use gallery::Gallery;

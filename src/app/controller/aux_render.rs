@@ -25,6 +25,7 @@ use crate::{
 pub(super) enum AuxKind {
     Compare,
     Loupe,
+    Facing,
 }
 
 pub(super) enum AuxSource {

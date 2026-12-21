@@ -187,7 +187,11 @@ impl AppState {
     /// Keeps what is on screen, right before another image replaces it.
     pub(super) fn begin_fade(&mut self) {
         self.slides.fade = None;
-        if !self.fades() || self.gallery.open || self.fast_preview_bitmap.is_some() {
+        if !self.fades()
+            || self.holds_page()
+            || self.gallery.open
+            || self.fast_preview_bitmap.is_some()
+        {
             return;
         }
         let Some(destination) = self.calculate_view() else {

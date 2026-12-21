@@ -37,7 +37,7 @@ use crate::{
 use super::{
     CatalogPayload, FastPreviewPayload, LoadPayload, PrefetchPayload, ViewPayload, WM_CATALOG_DONE,
     WM_FAST_PREVIEW_DONE, WM_LOAD_DONE, WM_PREFETCH_DONE, WM_VIEW_DONE,
-    archive::{ArchiveMemberRef, ArchiveSession, is_archive_path},
+    archive::{ArchiveMemberRef, ArchiveSession, is_archive_path, is_comic},
 };
 
 enum DecodeWork {
@@ -166,6 +166,10 @@ impl DecodeService {
                                 match ArchiveSession::open(&path, &should_cancel, language) {
                                     Ok(archive) => {
                                         let member = match archive_member_name.as_deref() {
+                                            // A remembered page can be missing in a new version.
+                                            Some(name) if is_comic(&path) => archive
+                                                .member_ref_by_name(name)
+                                                .or_else(|| archive.first_member()),
                                             Some(name) => archive.member_ref_by_name(name),
                                             None => archive.first_member(),
                                         };

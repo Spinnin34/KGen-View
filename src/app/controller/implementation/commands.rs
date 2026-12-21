@@ -65,6 +65,8 @@ impl AppState {
             },
             order: self.catalog_loader.order(),
             slideshow_ms: self.settings.slideshow_ms,
+            comic_spread: self.comic.spread(),
+            comic_right_to_left: self.comic.right_to_left(),
             searching: self.library.finder.is_running(),
             kept: self.marked_files(Mark::Keep).len(),
             discarded: self.marked_files(Mark::Discard).len(),
@@ -273,6 +275,8 @@ impl AppState {
             cmd::DISCARD_COPIES => self.discard_copies(),
             cmd::RECENT_FIRST..=cmd::RECENT_LAST => self.open_recent(id - cmd::RECENT_FIRST),
             cmd::CLEAR_RECENT => self.history.forget_recent(None),
+            cmd::COMIC_SPREAD => self.toggle_spread(),
+            cmd::COMIC_RIGHT_TO_LEFT => self.toggle_right_to_left(),
             cmd::SLIDES_FADE => Settings::set_slideshow_fade(!Settings::slideshow_fade()),
             cmd::SLIDES_RANDOM => {
                 Settings::set_slideshow_random(!Settings::slideshow_random());

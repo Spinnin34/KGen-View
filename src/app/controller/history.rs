@@ -94,6 +94,8 @@ impl SavedView {
 struct Records {
     recent: Vec<(Item, ())>,
     views: Vec<(Item, SavedView)>,
+    /// Last page of each comic.
+    pages: Vec<(Item, String)>,
 }
 
 fn put<T>(list: &mut Vec<(Item, T)>, item: Item, value: T, limit: usize) {
@@ -117,6 +119,11 @@ impl Records {
                 .filter_map(|value| Some((Item::read(value)?, SavedView::read(value)?)))
                 .take(MAX_VIEWS)
                 .collect(),
+            pages: list("pages")
+                .iter()
+                .filter_map(|value| Some((Item::read(value)?, value["page"].as_str()?.to_owned())))
+                .take(MAX_VIEWS)
+                .collect(),
         }
     }
 
@@ -127,7 +134,16 @@ impl Records {
             .iter()
             .map(|(item, view)| view.write(item))
             .collect();
-        json!({ "version": 1, "recent": recent, "views": views }).to_string()
+        let pages: Vec<_> = self
+            .pages
+            .iter()
+            .map(|(item, page)| {
+                let mut value = item.write();
+                value["page"] = page.as_str().into();
+                value
+            })
+            .collect();
+        json!({ "version": 1, "recent": recent, "views": views, "pages": pages }).to_string()
     }
 
     fn merge(&mut self, newer: Self) {
@@ -136,6 +152,9 @@ impl Records {
         }
         for (item, view) in newer.views.into_iter().rev() {
             put(&mut self.views, item, view, MAX_VIEWS);
+        }
+        for (item, page) in newer.pages.into_iter().rev() {
+            put(&mut self.pages, item, page, MAX_VIEWS);
         }
         // Images that fit the window are the normal case.
         self.views.retain(|(_, view)| view.kind != ViewKind::Fit);
@@ -222,6 +241,21 @@ impl History {
         {
             put(&mut self.changes.views, item, view, MAX_VIEWS);
         }
+    }
+
+    pub fn page(&self, item: &Item) -> Option<String> {
+        // Another window can have read further.
+        let mut records = self.stored();
+        records.merge(self.changes.clone());
+        records
+            .pages
+            .into_iter()
+            .find(|(known, _)| known == item)
+            .map(|(_, page)| page)
+    }
+
+    pub fn set_page(&mut self, item: Item, page: String) {
+        put(&mut self.changes.pages, item, page, MAX_VIEWS);
     }
 
     pub fn forget_views(&mut self) {
@@ -329,6 +363,10 @@ mod tests {
         third.set_view(page.clone(), fit);
         third.save();
         assert_eq!(first.stored().views.len(), 1);
+        first.set_page(item("b.cbz"), "2.jpg".into());
+        first.set_page(item("b.cbz"), "3.jpg".into());
+        first.save();
+        assert_eq!(third.page(&item("b.cbz")).as_deref(), Some("3.jpg"));
         third.forget_views();
         assert_eq!(third.view(&item("a.png")), None);
         fs::write(&path, "{\"views\": [1, {\"path\": \"a.png\"}], ").unwrap();
