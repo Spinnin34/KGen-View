@@ -78,6 +78,30 @@ pub fn draw(
     let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(colors.text), None) }) else {
         return;
     };
+    if [&model.position, &model.zoom, &model.size, &model.date]
+        .iter()
+        .all(|segment| segment.is_none())
+    {
+        // Notices have the whole bar.
+        let rect = PxRect::new(
+            area.left + 10.0 * scale,
+            area.top,
+            area.right - 10.0 * scale,
+            area.bottom,
+        );
+        unsafe {
+            brush.SetColor(&rgb(colors.muted));
+            target.DrawText(
+                &model.primary.encode_utf16().collect::<Vec<_>>(),
+                &fonts.outline,
+                &rect.as_d2d(),
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+        return;
+    }
     let mut x = area.left;
     let segments = [
         (!model.primary.is_empty()).then_some((model.primary.as_str(), 165.0)),
