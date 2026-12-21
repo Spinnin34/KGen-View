@@ -430,7 +430,8 @@ impl AppState {
 
     pub(super) fn navigate(&mut self, offset: isize) {
         self.cancel_wheel_navigation();
-        if let Some(path) = self.adjacent_image_path(offset) {
+        if let Some(path) = self.upcoming_image(offset) {
+            self.advance_slides(offset);
             self.prefetch_enabled = true;
             self.navigation_direction = offset.signum();
             self.request_leave(PendingAction::Load(path));

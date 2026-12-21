@@ -64,6 +64,7 @@ impl AppState {
                 Filter::Duplicates => cmd::FIND_DUPLICATES,
             },
             order: self.catalog_loader.order(),
+            slideshow_ms: self.settings.slideshow_ms,
             searching: self.library.finder.is_running(),
             kept: self.marked_files(Mark::Keep).len(),
             discarded: self.marked_files(Mark::Discard).len(),
@@ -272,6 +273,18 @@ impl AppState {
             cmd::DISCARD_COPIES => self.discard_copies(),
             cmd::RECENT_FIRST..=cmd::RECENT_LAST => self.open_recent(id - cmd::RECENT_FIRST),
             cmd::CLEAR_RECENT => self.history.forget_recent(None),
+            cmd::SLIDES_FADE => Settings::set_slideshow_fade(!Settings::slideshow_fade()),
+            cmd::SLIDES_RANDOM => {
+                Settings::set_slideshow_random(!Settings::slideshow_random());
+                self.prepare_slides();
+            }
+            cmd::SLIDES_SUBFOLDERS => {
+                Settings::set_slideshow_subfolders(!Settings::slideshow_subfolders());
+                self.prepare_slides();
+            }
+            cmd::SLIDES_INTERVAL..=cmd::SLIDES_INTERVAL_LAST => {
+                self.set_slideshow_interval(cmd::SLIDES_SECONDS[id - cmd::SLIDES_INTERVAL] * 1000);
+            }
             cmd::SORT_EXPLORER..=cmd::SORT_RANDOM => {
                 let descending = self.catalog_loader.order().descending;
                 self.sort_folder(SortKey::ALL[id - cmd::SORT_EXPLORER], descending);

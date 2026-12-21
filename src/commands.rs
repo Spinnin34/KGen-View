@@ -117,3 +117,10 @@ pub const SORT_DESCENDING: usize = 275;
 pub const RECENT_FIRST: usize = 280;
 pub const RECENT_LAST: usize = 289;
 pub const CLEAR_RECENT: usize = 290;
+pub const SLIDES_FADE: usize = 300;
+pub const SLIDES_RANDOM: usize = 301;
+pub const SLIDES_SUBFOLDERS: usize = 302;
+/// The next ones follow the order of `SLIDES_SECONDS`.
+pub const SLIDES_INTERVAL: usize = 303;
+pub const SLIDES_INTERVAL_LAST: usize = 307;
+pub const SLIDES_SECONDS: [u32; 5] = [2, 3, 5, 10, 30];

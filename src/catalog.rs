@@ -73,7 +73,18 @@ pub struct SortOrder {
 }
 
 impl SortOrder {
-    fn apply(self, files: Vec<PathBuf>) -> Vec<PathBuf> {
+    /// A different order each time.
+    pub fn random() -> Self {
+        use std::hash::{BuildHasher, RandomState};
+        Self {
+            key: SortKey::Random,
+            descending: false,
+            // The standard library gives different keys to every hasher.
+            seed: RandomState::new().hash_one(0),
+        }
+    }
+
+    pub fn apply(self, files: Vec<PathBuf>) -> Vec<PathBuf> {
         let metadata = |path: &Path| fs::metadata(path).ok();
         let rank = |path: &Path| match self.key {
             SortKey::Explorer | SortKey::Name => 0,

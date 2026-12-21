@@ -7,12 +7,6 @@ use crate::{
     platform::explorer,
 };
 
-/// The standard library gives different keys to every hasher.
-fn new_seed() -> u64 {
-    use std::hash::{BuildHasher, RandomState};
-    RandomState::new().hash_one(0)
-}
-
 pub struct CatalogService {
     pending: Arc<(Mutex<Option<CatalogRequest>>, Condvar)>,
     current_generation: Arc<AtomicU64>,
@@ -108,7 +102,7 @@ impl CatalogService {
             worker: Some(worker),
             results,
             order: SortOrder {
-                seed: new_seed(),
+                seed: SortOrder::random().seed,
                 ..crate::settings::Settings::sort_order()
             },
         }
@@ -123,7 +117,7 @@ impl CatalogService {
         self.order = SortOrder {
             key,
             descending,
-            seed: new_seed(),
+            seed: SortOrder::random().seed,
         };
     }
 

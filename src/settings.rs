@@ -337,6 +337,30 @@ impl Settings {
         write_dword("SortOrder", key as u32 | u32::from(descending) << 8);
     }
 
+    pub fn slideshow_fade() -> bool {
+        read_dword("SlideshowFade") != Some(0)
+    }
+
+    pub fn set_slideshow_fade(enabled: bool) {
+        write_dword("SlideshowFade", u32::from(enabled));
+    }
+
+    pub fn slideshow_random() -> bool {
+        read_dword("SlideshowRandom") == Some(1)
+    }
+
+    pub fn set_slideshow_random(enabled: bool) {
+        write_dword("SlideshowRandom", u32::from(enabled));
+    }
+
+    pub fn slideshow_subfolders() -> bool {
+        read_dword("SlideshowSubfolders") == Some(1)
+    }
+
+    pub fn set_slideshow_subfolders(enabled: bool) {
+        write_dword("SlideshowSubfolders", u32::from(enabled));
+    }
+
     pub fn view_memory() -> ViewMemory {
         read_dword("ViewMemory")
             .and_then(|value| ViewMemory::ALL.get(value as usize).copied())

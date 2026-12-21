@@ -63,7 +63,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Captura rectangular opcional con atajo global; copia la imagen y la guarda en `Imagenes\KGen` con autor de Windows, fecha UTC, titulo, descripcion y datos de KGen View en el PNG.
 - Grabación de pantalla con `Win + Mayús + R`: usa la GPU para codificar en MP4 (o guarda clips cortos en GIF), mezcla el sonido del PC y el micrófono, y deja elegir calidad, resolución y fotogramas.
 - Envío a la Papelera de reciclaje con confirmación configurable.
-- Presentación con intervalo configurable.
+- Presentación con intervalo configurable, fundido entre imágenes, orden aleatorio y recorrido de subcarpetas en **Ver → Opciones de la presentación**.
 - Salto automático de archivos dañados o incompatibles durante la navegación.
 - Sin telemetría ni WebView; el proceso residente de captura solo se inicia al activar esa función.
 

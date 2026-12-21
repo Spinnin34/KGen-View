@@ -266,6 +266,12 @@ impl AppState {
         {
             return;
         }
+        if self.fades() {
+            // The previous image stays until it can fade into the new one.
+            self.loader
+                .ack_fast_preview(payload.generation, &payload.path);
+            return;
+        }
         self.fast_preview_bitmap = None;
         self.bitmaps.clear();
         if !self.first_visible_recorded && self.first_visible.is_none() {
@@ -381,6 +387,7 @@ impl AppState {
                 }
                 self.remote_preview_only = is_remote_preview;
                 self.active_path = Some(path.clone());
+                self.begin_fade();
                 let (width, height) = document.view_dimensions();
                 self.center = (width as f32 / 2.0, height as f32 / 2.0);
                 self.requested_page = document.frame_index;
@@ -565,7 +572,7 @@ impl AppState {
         let direction = if self.navigation_direction < 0 { -1 } else { 1 };
         let candidates: Vec<DecodeTarget> = (1..=4)
             .map(|step| direction * step)
-            .filter_map(|offset| self.adjacent_image_path(offset))
+            .filter_map(|offset| self.upcoming_image(offset))
             .filter(|path| self.active_path.as_ref() != Some(path))
             .filter(|path| !self.cache.iter().any(|(cached, _)| cached == path))
             .filter_map(|path| {

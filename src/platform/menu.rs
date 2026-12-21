@@ -67,6 +67,7 @@ pub struct ViewerMenu {
     pub kept: usize,
     pub discarded: usize,
     pub order: SortOrder,
+    pub slideshow_ms: u32,
     /// A search for duplicates is running.
     pub searching: bool,
 }
@@ -613,6 +614,43 @@ impl ThemedMenu {
         self.separator(view)?;
         self.item(view, cmd::FULLSCREEN, tr(language, Text::Fullscreen))?;
         self.item(view, cmd::SLIDESHOW, tr(language, Text::Slideshow))?;
+        if !pdf_mode {
+            let slides = self.popup(
+                view,
+                language.pick("Opciones de la presentación", "Slideshow options"),
+            )?;
+            for (command, spanish, english, checked) in [
+                (
+                    cmd::SLIDES_FADE,
+                    "Fundido entre imágenes",
+                    "Fade between images",
+                    Settings::slideshow_fade(),
+                ),
+                (
+                    cmd::SLIDES_RANDOM,
+                    "Orden aleatorio",
+                    "Random order",
+                    Settings::slideshow_random(),
+                ),
+                (
+                    cmd::SLIDES_SUBFOLDERS,
+                    "Incluir las subcarpetas",
+                    "Include subfolders",
+                    Settings::slideshow_subfolders(),
+                ),
+            ] {
+                self.toggle(slides, command, language.pick(spanish, english), checked)?;
+            }
+            self.separator(slides)?;
+            for (index, seconds) in cmd::SLIDES_SECONDS.into_iter().enumerate() {
+                self.toggle(
+                    slides,
+                    cmd::SLIDES_INTERVAL + index,
+                    &format!("{seconds} {}", language.pick("segundos", "seconds")),
+                    self.viewer.slideshow_ms == seconds * 1000,
+                )?;
+            }
+        }
         self.separator(view)?;
         self.item(
             view,

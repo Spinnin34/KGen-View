@@ -176,6 +176,7 @@ const WM_THUMBNAILS: u32 = WM_APP + 21;
 const WM_AUX_RENDER: u32 = WM_APP + 22;
 const WM_TAGS: u32 = WM_APP + 23;
 const WM_DUPLICATES: u32 = WM_APP + 24;
+const WM_SLIDES: u32 = WM_APP + 25;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
 const TIMER_SLIDESHOW: usize = 2;
@@ -186,6 +187,7 @@ const TIMER_WHEEL_NAVIGATION: usize = 7;
 const TIMER_VIDEO_PREFERENCES: usize = 8;
 const TIMER_UPDATE_CHECK: usize = 9;
 const TIMER_REMOTE_ORIGINAL: usize = 10;
+const TIMER_FADE: usize = 72;
 const REMOTE_ORIGINAL_DELAY_MS: u32 = 420;
 const FOLDER_REFRESH_INTERVAL_MS: u32 = 5_000;
 const STARTUP_WINDOW_DELAY_MS: u32 = 700;
@@ -248,7 +250,7 @@ struct BitmapTile {
     top: u32,
     width: u32,
     height: u32,
-    _memory: crate::resources::Reservation,
+    memory: Arc<crate::resources::Reservation>,
 }
 
 struct FastPreviewBitmap {
@@ -389,6 +391,7 @@ struct AppState {
     saved_rect: RECT,
     saved_style: WINDOW_STYLE,
     slideshow: bool,
+    slides: implementation::Slideshow,
     auto_advance: bool,
     animation_playing: bool,
     failed_paths: HashSet<PathBuf>,

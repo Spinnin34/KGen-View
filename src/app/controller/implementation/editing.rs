@@ -576,6 +576,7 @@ impl AppState {
                 let _ = KillTimer(Some(self.hwnd), TIMER_SLIDESHOW);
             }
         }
+        self.prepare_slides();
     }
 
     pub(super) fn toggle_auto_advance(&mut self) {
@@ -584,6 +585,7 @@ impl AppState {
             if self.auto_advance {
                 if self.slideshow {
                     self.slideshow = false;
+                    self.stop_slides();
                     let _ = KillTimer(Some(self.hwnd), TIMER_SLIDESHOW);
                 }
                 let _ = SetTimer(

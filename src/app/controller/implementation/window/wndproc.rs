@@ -581,6 +581,10 @@ pub(super) unsafe extern "system" fn window_proc(
             state.accept_duplicates();
             LRESULT(0)
         }
+        WM_SLIDES => {
+            state.accept_slides();
+            LRESULT(0)
+        }
         WM_TAGS => {
             state.accept_tags();
             LRESULT(0)
@@ -751,6 +755,8 @@ pub(super) unsafe extern "system" fn window_proc(
                 }
             } else if wparam.0 == TIMER_ANIMATION {
                 state.change_frame(1);
+            } else if wparam.0 == TIMER_FADE {
+                state.fade_tick();
             } else if wparam.0 == TIMER_PDF_SCROLL {
                 state.pdf_scroll_tick();
             } else if wparam.0 == TIMER_VIDEO_PANEL {
@@ -772,7 +778,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     let _ = KillTimer(Some(hwnd), TIMER_VIEW);
                 }
                 state.request_view();
-            } else if (wparam.0 == TIMER_SLIDESHOW
+            } else if ((wparam.0 == TIMER_SLIDESHOW && state.load_started.is_none())
                 || (wparam.0 == TIMER_AUTO_ADVANCE
                     && !unsafe { IsIconic(hwnd).as_bool() }
                     && state.load_started.is_none()

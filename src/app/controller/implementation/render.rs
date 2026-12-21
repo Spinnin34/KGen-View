@@ -192,7 +192,7 @@ impl AppState {
                         top,
                         width,
                         height,
-                        _memory: memory,
+                        memory: Arc::new(memory),
                     });
                 }
             }
@@ -221,6 +221,33 @@ impl AppState {
             right: image.right.round() as i32,
             bottom: image.bottom.round() as i32,
         }
+    }
+
+    /// Where each part of the open image goes on screen.
+    pub(super) fn tile_places(
+        &self,
+        destination: D2D_RECT_F,
+    ) -> impl Iterator<Item = (&BitmapTile, D2D_RECT_F)> {
+        let zoom = self.zoom;
+        self.document.iter().flat_map(move |document| {
+            let frame = document.current_frame();
+            let (l, t, r, b) = document.rendered_region;
+            let sx = (r - l) as f32 / frame.width as f32 * zoom;
+            let sy = (b - t) as f32 / frame.height as f32 * zoom;
+            let (left, top) = (
+                destination.left + l as f32 * zoom,
+                destination.top + t as f32 * zoom,
+            );
+            self.bitmaps.iter().map(move |tile| {
+                let place = D2D_RECT_F {
+                    left: left + tile.left as f32 * sx,
+                    top: top + tile.top as f32 * sy,
+                    right: left + (tile.left + tile.width) as f32 * sx,
+                    bottom: top + (tile.top + tile.height) as f32 * sy,
+                };
+                (tile, place)
+            })
+        })
     }
 
     pub(super) fn calculate_view(&mut self) -> Option<D2D_RECT_F> {
@@ -311,26 +338,13 @@ impl AppState {
             }
         } else {
             let destination = self.calculate_view();
-            if let (Some(document), Some(destination)) = (self.document.as_ref(), destination) {
-                let frame = document.current_frame();
-                let (l, t, r, b) = document.rendered_region;
-                let sx = (r - l) as f32 / frame.width as f32 * self.zoom;
-                let sy = (b - t) as f32 / frame.height as f32 * self.zoom;
+            if let Some(destination) = destination {
                 let clip = self.compare_clip();
                 if let Some(clip) = &clip {
                     unsafe { target.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED) };
                 }
-                for tile in &self.bitmaps {
-                    let region = D2D_RECT_F {
-                        left: destination.left + l as f32 * self.zoom + tile.left as f32 * sx,
-                        top: destination.top + t as f32 * self.zoom + tile.top as f32 * sy,
-                        right: destination.left
-                            + l as f32 * self.zoom
-                            + (tile.left + tile.width) as f32 * sx,
-                        bottom: destination.top
-                            + t as f32 * self.zoom
-                            + (tile.top + tile.height) as f32 * sy,
-                    };
+                let fading = clip.is_none() && self.push_fade(&target);
+                for (tile, region) in self.tile_places(destination) {
                     unsafe {
                         target.DrawBitmap(
                             &tile.bitmap,
@@ -340,6 +354,9 @@ impl AppState {
                             None,
                         );
                     }
+                }
+                if fading {
+                    unsafe { target.PopLayer() };
                 }
                 if clip.is_some() {
                     unsafe { target.PopAxisAlignedClip() };
@@ -425,6 +442,7 @@ impl AppState {
         }
         if unsafe { target.EndDraw(None, None) }.is_err() {
             self.target = None;
+            self.end_fade();
             self.bitmaps.clear();
             self.fast_preview_bitmap = None;
             if let Some(view) = self.pdf.as_mut() {
