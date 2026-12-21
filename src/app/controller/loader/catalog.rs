@@ -2,7 +2,16 @@ use super::*;
 use std::sync::atomic::AtomicUsize;
 use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 
-use crate::{catalog::FolderCatalog, platform::explorer};
+use crate::{
+    catalog::{FolderCatalog, SortKey, SortOrder},
+    platform::explorer,
+};
+
+/// The standard library gives different keys to every hasher.
+fn new_seed() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(0)
+}
 
 pub struct CatalogService {
     pending: Arc<(Mutex<Option<CatalogRequest>>, Condvar)>,
@@ -11,12 +20,14 @@ pub struct CatalogService {
     shutdown: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     results: Arc<Mailbox<CatalogPayload>>,
+    order: SortOrder,
 }
 
 struct CatalogRequest {
     generation: u64,
     path: PathBuf,
     hwnd: usize,
+    order: SortOrder,
     queued_at: Instant,
 }
 
@@ -67,6 +78,7 @@ impl CatalogService {
                         FolderCatalog::scan_cancellable(
                             &request.path,
                             worker_explorer_window.load(Ordering::Acquire),
+                            request.order,
                             &should_cancel,
                         )
                     };
@@ -95,7 +107,24 @@ impl CatalogService {
             shutdown,
             worker: Some(worker),
             results,
+            order: SortOrder {
+                seed: new_seed(),
+                ..crate::settings::Settings::sort_order()
+            },
         }
+    }
+
+    pub fn order(&self) -> SortOrder {
+        self.order
+    }
+
+    /// Only the next requests use it. A random order changes every time.
+    pub fn set_order(&mut self, key: SortKey, descending: bool) {
+        self.order = SortOrder {
+            key,
+            descending,
+            seed: new_seed(),
+        };
     }
 
     pub fn take_result(&self) -> Option<CatalogPayload> {
@@ -117,6 +146,7 @@ impl CatalogService {
             generation,
             path,
             hwnd: hwnd.0 as usize,
+            order: self.order,
             queued_at: Instant::now(),
         });
         wake.notify_one();

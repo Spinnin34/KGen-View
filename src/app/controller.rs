@@ -78,7 +78,7 @@ use windows::{
 };
 
 use crate::{
-    catalog::{FolderCatalog, MediaKind},
+    catalog::{FolderCatalog, MediaKind, SortKey},
     commands as cmd,
     i18n::{Language, Text, tr},
     imaging::{DecodeRequest, DocumentId, ExifBlock, FastPreview, ImageDocument, ImageError},

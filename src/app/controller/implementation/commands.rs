@@ -62,6 +62,7 @@ impl AppState {
                 Filter::Marked(None) => cmd::FILTER_UNMARKED,
                 Filter::Duplicates => cmd::FIND_DUPLICATES,
             },
+            order: self.catalog_loader.order(),
             searching: self.library.finder.is_running(),
             kept: self.marked_files(Mark::Keep).len(),
             discarded: self.marked_files(Mark::Discard).len(),
@@ -268,6 +269,14 @@ impl AppState {
             cmd::CLEAR_MARKS => self.clear_marks(),
             cmd::FIND_DUPLICATES => self.find_duplicates(),
             cmd::DISCARD_COPIES => self.discard_copies(),
+            cmd::SORT_EXPLORER..=cmd::SORT_RANDOM => {
+                let descending = self.catalog_loader.order().descending;
+                self.sort_folder(SortKey::ALL[id - cmd::SORT_EXPLORER], descending);
+            }
+            cmd::SORT_DESCENDING => {
+                let order = self.catalog_loader.order();
+                self.sort_folder(order.key, !order.descending);
+            }
             cmd::LOUPE => {
                 if !self.close_loupe() {
                     self.open_loupe(false);

@@ -295,6 +295,19 @@ impl AppState {
         }
         let selected = self.nav_path(self.gallery.selected());
         self.apply_filter();
+        self.reselect(selected);
+    }
+
+    pub(super) fn replace_catalog(&mut self, catalog: FolderCatalog) {
+        let selected = self.nav_path(self.gallery.selected());
+        self.catalog = catalog;
+        if self.local_images() {
+            self.apply_filter();
+        }
+        self.reselect(selected);
+    }
+
+    fn reselect(&mut self, selected: Option<PathBuf>) {
         if self.gallery.open {
             let index = selected
                 .and_then(|path| self.catalog.files.iter().position(|file| *file == path))

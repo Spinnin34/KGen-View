@@ -201,6 +201,19 @@ impl AppState {
         })
     }
 
+    /// Reads the folder again with the new order. The open file stays.
+    pub(super) fn sort_folder(&mut self, key: SortKey, descending: bool) {
+        Settings::set_sort_order(key, descending);
+        self.catalog_loader.set_order(key, descending);
+        self.keep_catalog_order = false;
+        if self.active_archive.is_none()
+            && self.remote_catalog.is_none()
+            && let Some(path) = self.current_path().map(Path::to_path_buf)
+        {
+            self.catalog_loader.submit(self.generation, path, self.hwnd);
+        }
+    }
+
     pub(super) fn accept_catalog(&mut self, payload: CatalogPayload) {
         if payload.generation != self.generation {
             return;
@@ -222,8 +235,7 @@ impl AppState {
             self.catalog.update_index(&payload.path);
         } else {
             self.keep_catalog_order = false;
-            self.catalog = payload.catalog;
-            self.refilter();
+            self.replace_catalog(payload.catalog);
         }
         self.catalog_stamp = folder_modified(&payload.path);
         if is_pending_request && let Some(error) = self.deferred_load_error.take() {

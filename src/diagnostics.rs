@@ -228,7 +228,12 @@ pub fn benchmark_cli() -> Option<Result<(), String>> {
                     memory,
                 )
             } else {
-                let catalog = crate::catalog::FolderCatalog::scan_cancellable(&path, 0, &|| false);
+                let catalog = crate::catalog::FolderCatalog::scan_cancellable(
+                    &path,
+                    0,
+                    Default::default(),
+                    &|| false,
+                );
                 let milliseconds = start.elapsed().as_secs_f64() * 1000.0;
                 let memory = process_memory_snapshot()?;
                 (0, 0, 0, 0, 0, catalog.files.len(), milliseconds, memory)

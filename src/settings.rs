@@ -11,7 +11,11 @@ use windows::{
     core::PCWSTR,
 };
 
-use crate::{i18n::Language, platform::wallpaper::WallpaperMode};
+use crate::{
+    catalog::{SortKey, SortOrder},
+    i18n::Language,
+    platform::wallpaper::WallpaperMode,
+};
 
 const KEY: &str = "Software\\KGenView";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -314,6 +318,23 @@ impl Settings {
 
     pub fn set_strip_metadata(enabled: bool) {
         write_dword("StripMetadata", u32::from(enabled));
+    }
+
+    /// The low byte is the key and the next bit the direction.
+    pub fn sort_order() -> SortOrder {
+        let value = read_dword("SortOrder").unwrap_or(0);
+        SortOrder {
+            key: SortKey::ALL
+                .get((value & 0xff) as usize)
+                .copied()
+                .unwrap_or_default(),
+            descending: value & 0x100 != 0,
+            seed: 0,
+        }
+    }
+
+    pub fn set_sort_order(key: SortKey, descending: bool) {
+        write_dword("SortOrder", key as u32 | u32::from(descending) << 8);
     }
 
     pub fn view_memory() -> ViewMemory {

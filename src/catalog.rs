@@ -3,6 +3,7 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
     fs,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -42,10 +43,70 @@ impl MediaKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortKey {
+    /// The order of the Explorer window, or the name without one.
+    #[default]
+    Explorer,
+    Name,
+    Date,
+    Size,
+    Random,
+}
+
+impl SortKey {
+    pub const ALL: [Self; 5] = [
+        Self::Explorer,
+        Self::Name,
+        Self::Date,
+        Self::Size,
+        Self::Random,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SortOrder {
+    pub key: SortKey,
+    pub descending: bool,
+    /// Keeps a random order when the folder is read again.
+    pub seed: u64,
+}
+
+impl SortOrder {
+    fn apply(self, files: Vec<PathBuf>) -> Vec<PathBuf> {
+        let metadata = |path: &Path| fs::metadata(path).ok();
+        let rank = |path: &Path| match self.key {
+            SortKey::Explorer | SortKey::Name => 0,
+            SortKey::Date => metadata(path)
+                .and_then(|data| data.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |time| time.as_nanos() as u64),
+            SortKey::Size => metadata(path).map_or(0, |data| data.len()),
+            SortKey::Random => {
+                let mut hasher = std::hash::DefaultHasher::new();
+                (self.seed, path_key(path)).hash(&mut hasher);
+                hasher.finish()
+            }
+        };
+        let mut entries: Vec<_> = files
+            .into_iter()
+            .map(|path| (rank(&path), display_name(&path), path))
+            .collect();
+        entries.sort_unstable_by(|(a_rank, a_name, a_path), (b_rank, b_name, b_path)| {
+            a_rank
+                .cmp(b_rank)
+                .then_with(|| natural_cmp(a_name, b_name))
+                .then_with(|| a_path.cmp(b_path))
+        });
+        entries.into_iter().map(|(_, _, path)| path).collect()
+    }
+}
+
 impl FolderCatalog {
     pub fn scan_cancellable(
         current: &Path,
         explorer_window: usize,
+        order: SortOrder,
         should_cancel: &impl Fn() -> bool,
     ) -> Self {
         let Some(folder) = current.parent() else {
@@ -78,27 +139,27 @@ impl FolderCatalog {
             }
         }
         if kind == MediaKind::Image
+            && order.key == SortKey::Explorer
             && !should_cancel()
             && let Some(names) =
                 crate::platform::explorer::folder_file_names(folder, explorer_window, should_cancel)
-            && let Some(files) = files_in_view_order(&entries, current, names)
+            && let Some(mut files) = files_in_view_order(&entries, current, names)
         {
+            if order.descending {
+                files.reverse();
+            }
             return Self::from_files(files, Some(current), kind);
         }
         if should_cancel() {
             return Self::default();
         }
-        let mut entries: Vec<_> = entries
-            .into_iter()
-            .map(|path| (display_name(&path), path))
-            .collect();
-        entries.sort_unstable_by(|(a_name, a_path), (b_name, b_path)| {
-            natural_cmp(a_name, b_name).then_with(|| a_path.cmp(b_path))
-        });
+        let mut files = order.apply(entries);
+        if order.descending {
+            files.reverse();
+        }
         if should_cancel() {
             return Self::default();
         }
-        let files = entries.into_iter().map(|(_, path)| path).collect();
         Self::from_files(files, Some(current), kind)
     }
 
@@ -417,6 +478,56 @@ mod tests {
     }
 
     #[test]
+    fn folders_can_be_sorted_by_date_size_or_at_random() {
+        let folder = std::env::temp_dir().join(format!("kgen-sort-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for (name, bytes, age) in [("a2.png", 30, 10), ("a10.png", 10, 30), ("a1.png", 20, 20)] {
+            let path = folder.join(name);
+            fs::write(&path, vec![0; bytes]).unwrap();
+            let time = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        let names = |key, descending, seed| -> Vec<String> {
+            let order = SortOrder {
+                key,
+                descending,
+                seed,
+            };
+            let current = folder.join("a1.png");
+            let catalog = FolderCatalog::scan_cancellable(&current, 0, order, &|| false);
+            assert_eq!(catalog.files[catalog.index.unwrap()], current);
+            catalog
+                .files
+                .iter()
+                .map(|path| display_name(path))
+                .collect()
+        };
+        assert_eq!(
+            names(SortKey::Name, false, 0),
+            ["a1.png", "a2.png", "a10.png"]
+        );
+        assert_eq!(
+            names(SortKey::Date, false, 0),
+            ["a10.png", "a1.png", "a2.png"]
+        );
+        assert_eq!(
+            names(SortKey::Size, true, 0),
+            ["a2.png", "a1.png", "a10.png"]
+        );
+        let random: Vec<_> = (0..20)
+            .map(|seed| names(SortKey::Random, false, seed))
+            .collect();
+        assert_eq!(random[3], names(SortKey::Random, false, 3));
+        assert!(random.iter().any(|order| *order != random[0]));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn filters_keep_the_open_file_and_can_be_removed() {
         let mut catalog = FolderCatalog::from_files(
             ["a.png", "b.png", "c.png", "d.png"]
@@ -504,8 +615,18 @@ mod tests {
         for name in names {
             fs::write(folder.join(name), []).unwrap();
         }
-        let photos = FolderCatalog::scan_cancellable(&folder.join(names[0]), 0, &|| false);
-        let videos = FolderCatalog::scan_cancellable(&folder.join(names[1]), 0, &|| false);
+        let photos = FolderCatalog::scan_cancellable(
+            &folder.join(names[0]),
+            0,
+            SortOrder::default(),
+            &|| false,
+        );
+        let videos = FolderCatalog::scan_cancellable(
+            &folder.join(names[1]),
+            0,
+            SortOrder::default(),
+            &|| false,
+        );
         for name in names {
             fs::remove_file(folder.join(name)).unwrap();
         }
@@ -525,7 +646,12 @@ mod tests {
         for name in names {
             fs::write(folder.join(name), []).unwrap();
         }
-        let catalog = FolderCatalog::scan_cancellable(&folder.join(names[1]), 0, &|| false);
+        let catalog = FolderCatalog::scan_cancellable(
+            &folder.join(names[1]),
+            0,
+            SortOrder::default(),
+            &|| false,
+        );
         for name in names {
             fs::remove_file(folder.join(name)).unwrap();
         }

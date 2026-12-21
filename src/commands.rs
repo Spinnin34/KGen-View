@@ -109,3 +109,7 @@ pub const DISCARD_COPIES: usize = 258;
 pub const FORGET_VIEW: usize = 260;
 pub const REMEMBER_SESSION_VIEW: usize = 262;
 pub const LOUPE: usize = 263;
+/// The next ones follow the order of `SortKey`.
+pub const SORT_EXPLORER: usize = 270;
+pub const SORT_RANDOM: usize = 274;
+pub const SORT_DESCENDING: usize = 275;

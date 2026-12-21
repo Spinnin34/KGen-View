@@ -20,6 +20,7 @@ use windows::{
 };
 
 use crate::{
+    catalog::{SortKey, SortOrder},
     commands as cmd,
     i18n::{Language, Text, tr},
     platform::{screenshot, tags::stars_text, text::wide, wallpaper::WallpaperMode},
@@ -63,6 +64,7 @@ pub struct ViewerMenu {
     pub filter: usize,
     pub kept: usize,
     pub discarded: usize,
+    pub order: SortOrder,
     /// A search for duplicates is running.
     pub searching: bool,
 }
@@ -501,6 +503,33 @@ impl ThemedMenu {
                     Settings::view_memory() == mode,
                 )?;
             }
+            let sort = self.popup(view, language.pick("Ordenar por", "Sort by"))?;
+            let order = self.viewer.order;
+            for (key, spanish, english) in [
+                (
+                    SortKey::Explorer,
+                    "Como en el Explorador",
+                    "Same as Explorer",
+                ),
+                (SortKey::Name, "Nombre", "Name"),
+                (SortKey::Date, "Fecha de modificación", "Date modified"),
+                (SortKey::Size, "Tamaño", "Size"),
+                (SortKey::Random, "Aleatorio", "Random"),
+            ] {
+                self.toggle(
+                    sort,
+                    cmd::SORT_EXPLORER + key as usize,
+                    language.pick(spanish, english),
+                    order.key == key,
+                )?;
+            }
+            self.separator(sort)?;
+            self.toggle(
+                sort,
+                cmd::SORT_DESCENDING,
+                language.pick("Descendente", "Descending"),
+                order.descending,
+            )?;
             let filter = self.popup(view, language.pick("Filtrar carpeta", "Filter folder"))?;
             let active = self.viewer.filter;
             self.toggle(
