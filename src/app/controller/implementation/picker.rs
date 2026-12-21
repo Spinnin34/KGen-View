@@ -12,6 +12,7 @@ impl AppState {
             return;
         }
         self.cancel_canvas_pick();
+        self.close_compare();
         if self.document.is_none() || self.gallery.open || self.file_busy {
             return;
         }

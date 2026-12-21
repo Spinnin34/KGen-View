@@ -57,6 +57,8 @@ impl Drop for Popup {
 pub struct ViewerMenu {
     pub gallery: bool,
     pub filmstrip: bool,
+    pub comparing: bool,
+    pub curtain: bool,
 }
 
 pub struct ThemedMenu {
@@ -386,6 +388,24 @@ impl ThemedMenu {
                 cmd::FILMSTRIP,
                 language.pick("Tira de miniaturas\tT", "Filmstrip\tT"),
                 self.viewer.filmstrip,
+            )?;
+            let compare = self.popup(view, language.pick("Comparar", "Compare"))?;
+            self.toggle(
+                compare,
+                cmd::COMPARE,
+                language.pick("Con la siguiente imagen\tC", "With the next image\tC"),
+                self.viewer.comparing,
+            )?;
+            self.item(
+                compare,
+                cmd::COMPARE_FILE,
+                language.pick("Elegir otra imagen...", "Choose another image..."),
+            )?;
+            self.toggle(
+                compare,
+                cmd::COMPARE_CURTAIN,
+                language.pick("Cortina deslizante\tV", "Sliding curtain\tV"),
+                self.viewer.curtain,
             )?;
             self.separator(view)?;
         }

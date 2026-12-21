@@ -49,6 +49,8 @@ impl AppState {
         ViewerMenu {
             gallery: self.gallery.open,
             filmstrip: self.settings.filmstrip,
+            comparing: self.compare.is_some(),
+            curtain: self.compare_curtain,
         }
     }
 
@@ -231,6 +233,9 @@ impl AppState {
             cmd::WALLPAPER_FILL => self.set_wallpaper(WallpaperMode::Fill),
             cmd::WALLPAPER_FIT => self.set_wallpaper(WallpaperMode::Fit),
             cmd::WALLPAPER_CENTER => self.set_wallpaper(WallpaperMode::Center),
+            cmd::COMPARE if self.shows_images() => self.toggle_compare(),
+            cmd::COMPARE_FILE => self.compare_with_file(),
+            cmd::COMPARE_CURTAIN if self.shows_images() => self.toggle_curtain(),
             cmd::GALLERY => self.toggle_gallery(),
             cmd::FILMSTRIP => self.toggle_filmstrip(),
             cmd::FULLSCREEN => self.toggle_fullscreen(),

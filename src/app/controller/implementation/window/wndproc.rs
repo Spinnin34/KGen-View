@@ -284,6 +284,13 @@ pub(super) unsafe extern "system" fn window_proc(
             if state.video_wheel_at(point_from_lparam(lparam), delta) {
                 return LRESULT(0);
             }
+            let mut client = point_from_lparam(lparam);
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut client);
+            }
+            if state.compare_wheel(delta, client) {
+                return LRESULT(0);
+            }
             if state.pdf_is_active() {
                 if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
                     state.pdf_zoom(if delta > 0 { 1.15 } else { 1.0 / 1.15 });
@@ -319,7 +326,8 @@ pub(super) unsafe extern "system" fn window_proc(
             if state.sample_canvas_color(point) {
                 return LRESULT(0);
             }
-            if state.gallery_press(point) {
+            if state.gallery_press(point) || state.compare_press(point, message == WM_LBUTTONDBLCLK)
+            {
                 return LRESULT(0);
             }
             let layout = state.chrome_layout();
@@ -361,6 +369,9 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             let point = point_from_lparam(lparam);
+            if state.compare_drag(point) {
+                return LRESULT(0);
+            }
             state.gallery_hover(point);
             let pdf_changed = state.pdf_is_active() && state.pdf_toolbar_hover(point);
             if state.pdf_selection_move(point) {
@@ -411,6 +422,9 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_LBUTTONUP => {
             if state.video().is_some() {
+                return LRESULT(0);
+            }
+            if state.compare_release() {
                 return LRESULT(0);
             }
             let point = point_from_lparam(lparam);
@@ -474,6 +488,7 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_CAPTURECHANGED => {
             state.pdf_selection_cancel();
+            state.compare_release();
             let menu = state.chrome.menu.pressed.take();
             let toolbar = state.chrome.toolbar.pressed.take();
             let selection = state.selection_start.take();
@@ -544,6 +559,10 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_THUMBNAILS => {
             state.accept_thumbnails();
+            LRESULT(0)
+        }
+        WM_AUX_RENDER => {
+            state.accept_aux_renders();
             LRESULT(0)
         }
         WM_PREFETCH_DONE => {
@@ -996,7 +1015,7 @@ fn handle_key(state: &mut AppState, key: u32) {
             _ => return,
         }
     }
-    if state.gallery_key(key, ctrl) {
+    if state.gallery_key(key, ctrl) || state.compare_key(key, ctrl) {
         return;
     }
     if state.video().is_some()
@@ -1059,6 +1078,8 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x53 if ctrl && shift => state.handle_command(cmd::SAVE_AS),
         k if k == VK_F2.0 as u32 => state.handle_command(cmd::RENAME),
         0x43 if ctrl => state.handle_command(cmd::COPY),
+        0x43 => state.handle_command(cmd::COMPARE),
+        0x56 if !ctrl => state.handle_command(cmd::COMPARE_CURTAIN),
         0x57 if ctrl => state.handle_command(cmd::WALLPAPER),
         0x58 if ctrl && shift => state.handle_command(cmd::CROP),
         0x5A if ctrl => state.handle_command(cmd::UNDO),

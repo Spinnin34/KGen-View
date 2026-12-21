@@ -40,6 +40,12 @@ impl AppState {
     }
 
     pub(super) fn open_dialog(&mut self) {
+        if let Some(path) = self.choose_file(false) {
+            self.request_leave(PendingAction::Load(path));
+        }
+    }
+
+    pub(super) fn choose_file(&self, only_images: bool) -> Option<PathBuf> {
         let mut buffer = vec![0u16; 32768];
         let (media, video, all) = if self.lang() == Language::Spanish {
             (
@@ -66,9 +72,17 @@ impl AppState {
             .map(|extension| format!("*.{extension}"))
             .collect::<Vec<_>>()
             .join(";");
-        let filter = wide_with_nuls(&format!(
-            "{media}\0{images};{videos};{pdfs}\0{video}\0{videos}\0{all}\0*.*\0\0"
-        ));
+        let filter = wide_with_nuls(&if only_images {
+            let label = self.lang().pick("Imágenes", "Images");
+            let images = crate::formats::IMAGE_EXTENSIONS
+                .iter()
+                .map(|extension| format!("*.{extension}"))
+                .collect::<Vec<_>>()
+                .join(";");
+            format!("{label}\0{images}\0{all}\0*.*\0\0")
+        } else {
+            format!("{media}\0{images};{videos};{pdfs}\0{video}\0{videos}\0{all}\0*.*\0\0")
+        });
         let mut dialog = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: self.hwnd,
@@ -82,10 +96,9 @@ impl AppState {
                 | OFN_NOCHANGEDIR,
             ..Default::default()
         };
-        if unsafe { GetOpenFileNameW(&mut dialog) }.as_bool() {
-            let path = PathBuf::from(String::from_utf16_lossy(&buffer[..nul_pos(&buffer)]));
-            self.request_leave(PendingAction::Load(path));
-        }
+        unsafe { GetOpenFileNameW(&mut dialog) }
+            .as_bool()
+            .then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..nul_pos(&buffer)])))
     }
 
     pub(super) fn save_as_dialog(&mut self) -> bool {

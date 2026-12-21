@@ -1,4 +1,23 @@
 use super::*;
+use aux_render::AuxKind;
+
+/// The pixels of an image that a part of the window shows, and their size on
+/// screen.
+pub(super) fn visible_region(
+    area: RECT,
+    destination: D2D_RECT_F,
+    zoom: f32,
+    (width, height): (u32, u32),
+) -> ((u32, u32, u32, u32), (u32, u32)) {
+    let first = |edge: i32, origin: f32| ((edge as f32 - origin) / zoom).floor().max(0.0) as u32;
+    let last = |edge: i32, origin: f32| ((edge as f32 - origin) / zoom).ceil().max(0.0) as u32;
+    let l = first(area.left, destination.left).min(width - 1);
+    let t = first(area.top, destination.top).min(height - 1);
+    let r = last(area.right, destination.left).clamp(l + 1, width);
+    let b = last(area.bottom, destination.top).clamp(t + 1, height);
+    let shown = |pixels: u32| (pixels as f32 * zoom).ceil().max(1.0) as u32;
+    ((l, t, r, b), (shown(r - l), shown(b - t)))
+}
 
 impl AppState {
     pub(super) fn schedule_view(&self) {
@@ -10,36 +29,26 @@ impl AppState {
         }
     }
 
+    pub(super) fn accept_aux_renders(&mut self) {
+        for result in self.aux.take() {
+            match result.kind {
+                AuxKind::Compare => self.accept_compare(result),
+            }
+        }
+    }
+
     pub(super) fn request_view(&mut self) {
         if self.load_started.is_some() || unsafe { IsIconic(self.hwnd).as_bool() } {
             return;
         }
+        self.request_compare_view();
         let Some(destination) = self.calculate_view() else {
             return;
         };
         let area = self.image_area();
         let document = self.document.as_ref().expect("document view");
-        let (w, h) = document.view_dimensions();
-        let l = (((area.left as f32 - destination.left) / self.zoom)
-            .floor()
-            .max(0.0) as u32)
-            .min(w - 1);
-        let t = (((area.top as f32 - destination.top) / self.zoom)
-            .floor()
-            .max(0.0) as u32)
-            .min(h - 1);
-        let r = (((area.right as f32 - destination.left) / self.zoom)
-            .ceil()
-            .max(0.0) as u32)
-            .clamp(l + 1, w);
-        let b = (((area.bottom as f32 - destination.top) / self.zoom)
-            .ceil()
-            .max(0.0) as u32)
-            .clamp(t + 1, h);
-        let target = (
-            ((r - l) as f32 * self.zoom).ceil().max(1.0) as u32,
-            ((b - t) as f32 * self.zoom).ceil().max(1.0) as u32,
-        );
+        let ((l, t, r, b), target) =
+            visible_region(area, destination, self.zoom, document.view_dimensions());
         let key = (
             self.generation,
             document.revision,

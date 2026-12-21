@@ -1,4 +1,5 @@
 use super::*;
+use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 
 impl AppState {
     pub(super) unsafe fn create_controls(&mut self) {
@@ -212,7 +213,7 @@ impl AppState {
         Ok(())
     }
 
-    pub(super) fn image_area(&self) -> RECT {
+    pub(super) fn whole_image_area(&self) -> RECT {
         let image = self.chrome_layout().image;
         RECT {
             left: image.left.round() as i32,
@@ -315,6 +316,10 @@ impl AppState {
                 let (l, t, r, b) = document.rendered_region;
                 let sx = (r - l) as f32 / frame.width as f32 * self.zoom;
                 let sy = (b - t) as f32 / frame.height as f32 * self.zoom;
+                let clip = self.compare_clip();
+                if let Some(clip) = &clip {
+                    unsafe { target.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED) };
+                }
                 for tile in &self.bitmaps {
                     let region = D2D_RECT_F {
                         left: destination.left + l as f32 * self.zoom + tile.left as f32 * sx,
@@ -335,6 +340,10 @@ impl AppState {
                             None,
                         );
                     }
+                }
+                if clip.is_some() {
+                    unsafe { target.PopAxisAlignedClip() };
+                    self.draw_compare(&target, destination, layout.scale);
                 }
                 document_drawn = !self.bitmaps.is_empty();
                 image_bounds = document_drawn.then_some(destination);

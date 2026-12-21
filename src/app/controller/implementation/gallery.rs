@@ -243,6 +243,7 @@ impl AppState {
         if self.gallery.open {
             self.close_gallery();
         } else if self.shows_images() && self.nav_len() > 0 {
+            self.close_compare();
             self.gallery.open = true;
             self.gallery.selected = self.nav_index().unwrap_or(0);
             self.gallery.hovered = None;
@@ -624,7 +625,7 @@ impl AppState {
 }
 
 /// Keeps both ends of a file name, where the number and extension usually are.
-fn shorten(name: &str, limit: usize) -> String {
+pub(super) fn shorten(name: &str, limit: usize) -> String {
     let count = name.chars().count();
     if count <= limit.max(5) {
         return name.to_owned();

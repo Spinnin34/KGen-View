@@ -2,6 +2,7 @@
 use self::utils::*;
 use super::*;
 mod commands;
+mod compare;
 mod dialogs;
 mod editing;
 mod file_ops;
@@ -20,6 +21,7 @@ mod utils;
 mod video;
 mod view;
 mod window;
+pub(super) use compare::Compare;
 pub(super) use gallery::Gallery;
 pub(super) use pdf::PdfView;
 pub(super) use picker::Picker;

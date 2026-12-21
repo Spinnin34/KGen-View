@@ -61,6 +61,7 @@ impl AppState {
         }
         self.close_canvas();
         self.leave_picker();
+        self.close_compare();
         let started = Instant::now();
         self.cancel_wheel_navigation();
         // Keep a completed look-ahead result if its wakeup is still queued

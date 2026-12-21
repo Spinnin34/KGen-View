@@ -81,3 +81,6 @@ pub const WALLPAPER_CENTER: usize = 216;
 pub const RENAME: usize = 217;
 pub const ADJUST: usize = 218;
 pub const READ_TEXT: usize = 219;
+pub const COMPARE: usize = 220;
+pub const COMPARE_FILE: usize = 221;
+pub const COMPARE_CURTAIN: usize = 222;
