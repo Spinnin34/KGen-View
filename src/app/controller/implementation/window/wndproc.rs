@@ -334,7 +334,7 @@ pub(super) unsafe extern "system" fn window_proc(
             if state.video_canvas_click(point) {
                 return LRESULT(0);
             }
-            if state.sample_canvas_color(point) {
+            if state.sample_canvas_color(point) || state.pick_color(point) {
                 return LRESULT(0);
             }
             if state.gallery_press(point) || state.compare_press(point, message == WM_LBUTTONDBLCLK)
@@ -385,6 +385,7 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             state.gallery_hover(point);
             state.move_loupe(point);
+            state.hover_color(point);
             let pdf_changed = state.pdf_is_active() && state.pdf_toolbar_hover(point);
             if state.pdf_selection_move(point) {
                 unsafe {
@@ -1109,6 +1110,7 @@ fn handle_key(state: &mut AppState, key: u32) {
         k if k == VK_F2.0 as u32 => state.handle_command(cmd::RENAME),
         0x43 if ctrl => state.handle_command(cmd::COPY),
         0x43 => state.handle_command(cmd::COMPARE),
+        0x4B if !ctrl => state.handle_command(cmd::PICK_COLOR),
         0x4C if !ctrl => state.open_loupe(true),
         0x44 if !ctrl => state.handle_command(cmd::COMIC_SPREAD),
         0x4D if !ctrl => state.handle_command(cmd::COMIC_RIGHT_TO_LEFT),

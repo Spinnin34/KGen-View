@@ -128,6 +128,7 @@ impl AppState {
                 AuxKind::Compare => self.accept_compare(result),
                 AuxKind::Loupe => self.accept_loupe(result),
                 AuxKind::Facing => self.accept_facing(result),
+                AuxKind::Pixel => self.accept_pixel(result),
             }
         }
     }

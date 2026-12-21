@@ -1,7 +1,7 @@
 use super::culling::Destination;
 use super::*;
 use crate::platform::{menu::ViewerMenu, wallpaper::WallpaperMode};
-use crate::settings::ViewMemory;
+use crate::{settings::ViewMemory, ui::color_text::ColorFormat};
 
 fn remote_command_needs_original(id: usize) -> bool {
     matches!(
@@ -275,6 +275,10 @@ impl AppState {
             cmd::DISCARD_COPIES => self.discard_copies(),
             cmd::RECENT_FIRST..=cmd::RECENT_LAST => self.open_recent(id - cmd::RECENT_FIRST),
             cmd::CLEAR_RECENT => self.history.forget_recent(None),
+            cmd::PICK_COLOR => self.start_picker(Picker::Color),
+            cmd::COLOR_FORMAT..=cmd::COLOR_FORMAT_LAST => {
+                self.set_color_format(ColorFormat::ALL[id - cmd::COLOR_FORMAT]);
+            }
             cmd::COMIC_SPREAD => self.toggle_spread(),
             cmd::COMIC_RIGHT_TO_LEFT => self.toggle_right_to_left(),
             cmd::SLIDES_FADE => Settings::set_slideshow_fade(!Settings::slideshow_fade()),

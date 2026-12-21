@@ -47,6 +47,7 @@ impl AppState {
             canvas_last_revision: None,
             canvas_picking: false,
             picker: None,
+            hovered_color: None,
             loupe: None,
             loupe_factor: 3.0,
             loupe_request: 0,

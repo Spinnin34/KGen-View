@@ -125,4 +125,8 @@ pub const SLIDES_INTERVAL: usize = 303;
 pub const SLIDES_INTERVAL_LAST: usize = 307;
 pub const COMIC_SPREAD: usize = 310;
 pub const COMIC_RIGHT_TO_LEFT: usize = 311;
+pub const PICK_COLOR: usize = 320;
+/// The next ones follow the order of `ColorFormat`.
+pub const COLOR_FORMAT: usize = 321;
+pub const COLOR_FORMAT_LAST: usize = 323;
 pub const SLIDES_SECONDS: [u32; 5] = [2, 3, 5, 10, 30];

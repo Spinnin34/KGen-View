@@ -2,6 +2,7 @@
 //! children: the toolbar, status line and their interaction states share one
 //! compact visual system and follow the same DPI scale as the image viewport.
 
+pub mod color_text;
 pub mod icons;
 pub mod layout;
 pub mod menu_bar;

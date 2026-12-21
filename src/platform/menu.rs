@@ -25,7 +25,7 @@ use crate::{
     i18n::{Language, Text, tr},
     platform::{screenshot, tags::stars_text, text::wide, wallpaper::WallpaperMode},
     settings::{CaptureSettings, Settings, ViewMemory},
-    ui::layout::OVERFLOW_MENU_INDEX,
+    ui::{color_text::ColorFormat, layout::OVERFLOW_MENU_INDEX},
 };
 
 mod frame;
@@ -281,6 +281,25 @@ impl ThemedMenu {
                     "Copy text from the image\tO",
                 ),
             )?;
+        }
+        if !pdf_mode {
+            self.item(
+                edit,
+                cmd::PICK_COLOR,
+                language.pick(
+                    "Copiar un color de la imagen\tK",
+                    "Copy a color from the image\tK",
+                ),
+            )?;
+            let formats = self.popup(edit, language.pick("Formato del color", "Color format"))?;
+            for format in ColorFormat::ALL {
+                self.toggle(
+                    formats,
+                    cmd::COLOR_FORMAT + format as usize,
+                    format.name(),
+                    Settings::color_format() == format,
+                )?;
+            }
         }
         self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
         self.separator(edit)?;

@@ -15,6 +15,7 @@ use crate::{
     catalog::{SortKey, SortOrder},
     i18n::Language,
     platform::wallpaper::WallpaperMode,
+    ui::color_text::ColorFormat,
 };
 
 const KEY: &str = "Software\\KGenView";
@@ -375,6 +376,16 @@ impl Settings {
 
     pub fn set_comic_right_to_left(enabled: bool) {
         write_dword("ComicRightToLeft", u32::from(enabled));
+    }
+
+    pub fn color_format() -> ColorFormat {
+        read_dword("ColorFormat")
+            .and_then(|value| ColorFormat::ALL.get(value as usize).copied())
+            .unwrap_or_default()
+    }
+
+    pub fn set_color_format(format: ColorFormat) {
+        write_dword("ColorFormat", format as u32);
     }
 
     pub fn view_memory() -> ViewMemory {

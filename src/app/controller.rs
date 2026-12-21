@@ -318,6 +318,7 @@ struct AppState {
     canvas_last_revision: Option<u64>,
     canvas_picking: bool,
     picker: Option<implementation::Picker>,
+    hovered_color: Option<(POINT, [u8; 3])>,
     loupe: Option<implementation::Loupe>,
     loupe_factor: f32,
     loupe_request: u64,

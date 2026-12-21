@@ -1,6 +1,17 @@
 use super::*;
 use crate::platform::image_tools::{self, SizeTool};
 
+/// Color of a pixel without its transparency.
+pub(super) fn frame_color(frame: &crate::imaging::Frame, x: u32, y: u32) -> Option<[u8; 3]> {
+    let start = (y as usize * frame.width as usize + x as usize) * 4;
+    let &[blue, green, red, alpha] = frame.pixels.get(start..start + 4)?.first_chunk()?;
+    let alpha = u16::from(alpha);
+    Some(
+        [red, green, blue]
+            .map(|channel| ((u16::from(channel) * 255 + alpha / 2) / alpha.max(1)).min(255) as u8),
+    )
+}
+
 impl AppState {
     pub(super) fn open_histogram(&mut self) {
         if !self.histogram_window.0.is_null() {
@@ -312,49 +323,40 @@ impl AppState {
         if !self.canvas_picking {
             return false;
         }
+        let Some((_, color)) = self.color_at(point) else {
+            return false;
+        };
+        self.canvas_picking = false;
+        image_tools::canvas_color(self.canvas_window, Some(color));
+        self.present_canvas_after_sampling();
+        self.update_status(None);
+        true
+    }
+
+    /// The pixel under a point of the window and its color on screen.
+    pub(super) fn color_at(&mut self, point: POINT) -> Option<((u32, u32), [u8; 3])> {
         let area = self.image_area();
         if point.x < area.left
             || point.x >= area.right
             || point.y < area.top
             || point.y >= area.bottom
         {
-            return false;
+            return None;
         }
-        let Some(destination) = self.calculate_view() else {
-            return false;
-        };
-        let Some(document) = &self.document else {
-            return false;
-        };
+        let destination = self.calculate_view()?;
+        let document = self.document.as_ref()?;
         let x = (point.x as f32 - destination.left) / self.zoom;
         let y = (point.y as f32 - destination.top) / self.zoom;
         let (l, t, r, b) = document.rendered_region;
         let frame = document.current_frame();
         if !(l as f32..r as f32).contains(&x) || !(t as f32..b as f32).contains(&y) {
-            return false;
+            return None;
         }
         let sx =
             (((x - l as f32) * frame.width as f32 / (r - l) as f32) as u32).min(frame.width - 1);
         let sy =
             (((y - t as f32) * frame.height as f32 / (b - t) as f32) as u32).min(frame.height - 1);
-        let start = (sy as usize * frame.width as usize + sx as usize) * 4;
-        let [blue, green, red, alpha]: [u8; 4] = frame.pixels[start..start + 4].try_into().unwrap();
-        let unpremultiply = |channel| {
-            ((u16::from(channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha).max(1)).min(255)
-                as u8
-        };
-        self.canvas_picking = false;
-        image_tools::canvas_color(
-            self.canvas_window,
-            Some([
-                unpremultiply(red),
-                unpremultiply(green),
-                unpremultiply(blue),
-            ]),
-        );
-        self.present_canvas_after_sampling();
-        self.update_status(None);
-        true
+        Some(((x as u32, y as u32), frame_color(frame, sx, sy)?))
     }
 
     fn present_canvas_after_sampling(&self) {

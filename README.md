@@ -52,6 +52,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Orden de la carpeta en **Ver → Ordenar por**: como en el Explorador, nombre, fecha, tamaño o aleatorio, ascendente o descendente. KGen recuerda la elección.
 - **Archivo → Recientes** con los diez últimos archivos que has abierto, sin contar los que recorres al navegar. La lista se puede vaciar.
 - Modo cómic para CBZ en **Ver → Cómics (CBZ)**: doble página con la portada y las láminas anchas a solas, y lectura de derecha a izquierda, que también invierte las flechas. Cada cómic se abre en la última página que leíste.
+- Cuentagotas con `K`: muestra el color bajo el ratón y un clic lo copia en HEX, RGB o HSL, según **Editar → Formato del color**.
 - GIF animado y navegación por fotogramas o páginas en documentos multipágina compatibles.
 - Rotación de 90°, volteo horizontal y vertical, recorte de selección y deshacer/rehacer.
 - Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar, con cambio de tamaño en píxeles o porcentaje.
@@ -225,6 +226,7 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Cambiar entre comparación en paralelo y cortina | `V` |
 | Lupa | Mantener `L` |
 | Doble página / lectura manga en CBZ | `D` / `M` |
+| Copiar un color | `K` |
 | Cuadrícula de miniaturas | `G` |
 | Mostrar u ocultar la tira de miniaturas | `T` |
 

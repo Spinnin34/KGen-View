@@ -26,6 +26,7 @@ pub(super) enum AuxKind {
     Compare,
     Loupe,
     Facing,
+    Pixel,
 }
 
 pub(super) enum AuxSource {
