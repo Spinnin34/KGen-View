@@ -252,28 +252,18 @@ impl AppState {
             .extension()
             .and_then(|v| v.to_str())
             .unwrap_or_default();
-        let formats: Vec<_> = export_formats
-            .iter()
-            .filter(|f| {
-                f.supports_dimensions(document.view_dimensions()) && !f.accepts_extension(source)
-            })
-            .cloned()
-            .collect();
-        if formats.is_empty() {
-            self.show_error(if self.lang() == Language::Spanish {
-                "No hay formatos compatibles con esta imagen."
-            } else {
-                "No compatible formats for this image."
-            });
-            return;
-        }
-        let selected = export_formats
+        // The size can change in the dialog, so every format is available.
+        // Suggest one that changes the image as it is.
+        let suits = |format: &crate::imaging::ExportFormat| {
+            format.supports_dimensions(document.view_dimensions())
+                && !format.accepts_extension(source)
+        };
+        let formats = export_formats.clone();
+        let selected = formats
             .get(self.selected_export_format)
-            .and_then(|chosen| {
-                formats
-                    .iter()
-                    .position(|f| f.accepts_extension(chosen.extension()))
-            })
+            .filter(|chosen| suits(chosen))
+            .map(|_| self.selected_export_format)
+            .or_else(|| formats.iter().position(suits))
             .unwrap_or(0);
         let window = crate::platform::conversion_dialog::show(
             self.hwnd,

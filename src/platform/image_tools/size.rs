@@ -13,7 +13,7 @@ pub enum SizeTool {
     Resize,
 }
 
-fn number(hwnd: HWND, id: i32) -> Option<f64> {
+pub(super) fn number(hwnd: HWND, id: i32) -> Option<f64> {
     let typed = value(hwnd, id)
         .trim()
         .replace(',', ".")
@@ -22,7 +22,7 @@ fn number(hwnd: HWND, id: i32) -> Option<f64> {
     typed.is_finite().then_some(typed)
 }
 
-fn rounded(value: f64) -> Option<u32> {
+pub(super) fn rounded(value: f64) -> Option<u32> {
     (value > 0.0 && value.round() <= 100_000.0).then(|| value.round().max(1.0) as u32)
 }
 

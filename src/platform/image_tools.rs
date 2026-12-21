@@ -526,7 +526,10 @@ unsafe extern "system" fn window_proc(
                 match &mut *body {
                     Body::Shortcut(panel) => panel.command(hwnd, dialog, id),
                     Body::Recording(panel) => panel.command(hwnd, dialog, id),
-                    Body::Conversion(_) => false,
+                    Body::Conversion(panel) => {
+                        panel.command(hwnd, id, notification);
+                        false
+                    }
                     Body::Canvas(panel) => panel.command(hwnd, dialog, id, notification),
                     Body::Resize(panel) => {
                         if id == 226 && notification == 0 {

@@ -1,6 +1,7 @@
+use super::size::{number, rounded};
 use super::*;
 use crate::{
-    imaging::{ExportFormat, ImageDocument},
+    imaging::{ExportFormat, ImageDocument, ResampleFilter, ResizeOptions, editable_size},
     settings::Settings,
 };
 use std::{
@@ -15,11 +16,19 @@ use windows::Win32::{
     UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus},
 };
 
-pub(super) const CLIENT: (i32, i32) = (448, 276);
+pub(super) const CLIENT: (i32, i32) = (448, 342);
 const STRIP: i32 = 103;
+const SIZE_MODE: i32 = 104;
+const WIDTH: i32 = 105;
+const HEIGHT: i32 = 106;
+const KEEP_RATIO: i32 = 107;
+const RESULT: i32 = 108;
+const PERCENT: usize = 1;
+const PIXELS: usize = 2;
 pub(super) const TIMER_CONVERSION: usize = 17;
 pub(super) const WM_CONVERSION_DONE: u32 = WM_APP + 16;
-pub const WM_CONVERSION_CLOSED: u32 = WM_APP + 17;
+/// Reaches the viewer window, so it must differ from every message in there.
+pub const WM_CONVERSION_CLOSED: u32 = WM_APP + 34;
 pub use super::tool_message;
 
 #[derive(Default, Clone, Copy)]
@@ -81,8 +90,32 @@ impl DialogState {
         d.group(
             hwnd,
             d.text("Imagen de salida", "Output image"),
-            [8, 92, 432, 98],
+            [8, 92, 432, 164],
         );
+        d.label(hwnd, 0, d.text("Tamaño", "Size"), [20, 155, 76, 21]);
+        d.combo(
+            hwnd,
+            SIZE_MODE,
+            &[
+                d.text("Original", "Original"),
+                d.text("Porcentaje", "Percentage"),
+                d.text("Píxeles", "Pixels"),
+            ],
+            0,
+            [96, 150, 116, 160],
+        );
+        d.input(hwnd, WIDTH, "", [222, 150, 58, 23]);
+        d.label(hwnd, 0, "×", [286, 153, 12, 20]);
+        d.input(hwnd, HEIGHT, "", [302, 150, 58, 23]);
+        d.checkbox(
+            hwnd,
+            KEEP_RATIO,
+            d.text("Mantener proporción", "Keep proportions"),
+            true,
+            [96, 184, 170, 24],
+        );
+        d.label(hwnd, RESULT, "", [276, 187, 150, 20]);
+        self.change_mode(hwnd);
         d.checkbox(
             hwnd,
             STRIP,
@@ -91,7 +124,7 @@ impl DialogState {
                 "Remove EXIF data and GPS location",
             ),
             Settings::strip_metadata(),
-            [20, 152, 406, 24],
+            [20, 220, 406, 24],
         );
         d.label(hwnd, 0, d.text("Formato", "Format"), [20, 121, 76, 21]);
         let labels: Vec<_> = self
@@ -108,22 +141,22 @@ impl DialogState {
                 "Se guardará una copia de la imagen.",
                 "A copy of the image will be saved.",
             ),
-            [12, 196, 424, 32],
+            [12, 262, 424, 32],
         );
-        d.divider(hwnd, 8, 228, 432);
+        d.divider(hwnd, 8, 294, 432);
         let convert = d.button(
             hwnd,
             ACCEPT,
             d.text("Convertir", "Convert"),
             BS_DEFPUSHBUTTON,
-            [232, 236, 98, 29],
+            [232, 302, 98, 29],
         );
         let close = d.button(
             hwnd,
             CANCEL,
             d.text("Cerrar", "Close"),
             BS_PUSHBUTTON,
-            [338, 236, 98, 29],
+            [338, 302, 98, 29],
         );
         self.controls.set(Controls {
             formats,
@@ -133,6 +166,95 @@ impl DialogState {
         });
         formats
     }
+
+    pub(super) fn command(&self, hwnd: HWND, id: i32, notification: u32) {
+        match id {
+            SIZE_MODE if notification == CBN_SELCHANGE => self.change_mode(hwnd),
+            KEEP_RATIO => self.follow(hwnd, WIDTH),
+            // Only what the user types moves the other side.
+            WIDTH | HEIGHT
+                if notification == EN_CHANGE && unsafe { GetFocus() } == control(hwnd, id) =>
+            {
+                self.follow(hwnd, id)
+            }
+            _ => {}
+        }
+    }
+
+    fn change_mode(&self, hwnd: HWND) {
+        let (width, height) = self.snapshot.view_dimensions();
+        let mode = selected(hwnd, SIZE_MODE);
+        let (first, second) = match mode {
+            PERCENT => ("100".into(), String::new()),
+            PIXELS => (width.to_string(), height.to_string()),
+            _ => Default::default(),
+        };
+        set_text(control(hwnd, WIDTH), &first);
+        set_text(control(hwnd, HEIGHT), &second);
+        self.enable_size(hwnd, true);
+        self.show_size(hwnd);
+    }
+
+    fn enable_size(&self, hwnd: HWND, ready: bool) {
+        let mode = selected(hwnd, SIZE_MODE);
+        enable(hwnd, SIZE_MODE, ready);
+        enable(hwnd, WIDTH, ready && mode != 0);
+        enable(hwnd, HEIGHT, ready && mode == PIXELS);
+        enable(hwnd, KEEP_RATIO, ready && mode == PIXELS);
+    }
+
+    fn follow(&self, hwnd: HWND, changed: i32) {
+        if selected(hwnd, SIZE_MODE) == PIXELS && checked(hwnd, KEEP_RATIO) {
+            let (width, height) = self.snapshot.view_dimensions();
+            let (other, ratio) = if changed == WIDTH {
+                (HEIGHT, f64::from(height) / f64::from(width))
+            } else {
+                (WIDTH, f64::from(width) / f64::from(height))
+            };
+            let text = number(hwnd, changed)
+                .and_then(|value| rounded(value * ratio))
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            set_text(control(hwnd, other), &text);
+        }
+        self.show_size(hwnd);
+    }
+
+    fn show_size(&self, hwnd: HWND) {
+        let text = match self.output_size(hwnd) {
+            Some((width, height)) => format!("{width} × {height} px"),
+            None => self.label("Tamaño no válido", "Invalid size").into(),
+        };
+        set_text(control(hwnd, RESULT), &text);
+    }
+
+    fn output_size(&self, hwnd: HWND) -> Option<(u32, u32)> {
+        let original = self.snapshot.view_dimensions();
+        let size = match selected(hwnd, SIZE_MODE) {
+            PERCENT => scaled(original, number(hwnd, WIDTH)?)?,
+            PIXELS => (
+                rounded(number(hwnd, WIDTH)?)?,
+                rounded(number(hwnd, HEIGHT)?)?,
+            ),
+            _ => return Some(original),
+        };
+        (size == original || editable_size(size)).then_some(size)
+    }
+}
+
+fn scaled((width, height): (u32, u32), percent: f64) -> Option<(u32, u32)> {
+    Some((
+        rounded(f64::from(width) * percent / 100.0)?,
+        rounded(f64::from(height) * percent / 100.0)?,
+    ))
+}
+
+#[test]
+fn percentages_keep_the_ratio_and_reject_nothing_or_too_much() {
+    assert_eq!(scaled((900, 600), 50.0), Some((450, 300)));
+    assert_eq!(scaled((900, 3), 1.0), Some((9, 1)));
+    assert_eq!(scaled((900, 600), 0.0), None);
+    assert_eq!(scaled((900, 600), 20_000.0), None);
 }
 
 pub(super) fn panel(hwnd: HWND) -> Option<Rc<DialogState>> {
@@ -175,6 +297,20 @@ pub(super) fn begin_conversion(hwnd: HWND, state: &DialogState) {
     let Some(format) = state.formats.get(selected as usize).cloned() else {
         return;
     };
+    let Some(size) = state.output_size(hwnd) else {
+        state.set_status(state.label(
+            "Escribe un tamaño válido para la copia.",
+            "Enter a valid size for the copy.",
+        ));
+        return;
+    };
+    if !format.supports_dimensions(size) {
+        state.set_status(state.label(
+            "Este formato no admite ese tamaño. Cambia el tamaño o el formato.",
+            "This format does not support that size. Change the size or the format.",
+        ));
+        return;
+    }
     let source = &state.snapshot.path;
     let source_extension = source
         .extension()
@@ -246,6 +382,18 @@ pub(super) fn begin_conversion(hwnd: HWND, state: &DialogState) {
     Settings::set_strip_metadata(strip);
     let mut snapshot = state.snapshot.export_snapshot();
     snapshot.keep_exif = !strip;
+    if size != snapshot.view_dimensions() {
+        snapshot.apply_edit(EditOperation::Resize {
+            size,
+            options: ResizeOptions {
+                ai: None,
+                filter: ResampleFilter::Lanczos,
+                linear_light: false,
+                sharpen: false,
+                dpi: None,
+            },
+        });
+    }
     let completion = state.completion.clone();
     let hwnd_value = hwnd.0 as usize;
     let language = state.language;
@@ -344,6 +492,7 @@ fn set_busy(hwnd: HWND, state: &DialogState, busy: bool) {
             let _ = InvalidateRect(Some(control), None, false);
         }
     }
+    state.enable_size(hwnd, !busy);
     if !busy && unsafe { GetActiveWindow() } == hwnd && (focus.0.is_null() || focus == hwnd) {
         unsafe {
             let _ = SetFocus(Some(controls.formats));

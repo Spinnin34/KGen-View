@@ -44,7 +44,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - **Editar → Ajustes de color** (`A`): brillo, contraste, saturación y gamma con vista previa inmediata. No cambian el archivo abierto; se aplican al guardar o convertir y se pueden deshacer.
 - GIF animado y navegación por fotogramas o páginas en documentos multipágina compatibles.
 - Rotación de 90°, volteo horizontal y vertical, recorte de selección y deshacer/rehacer.
-- Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar.
+- Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar, con cambio de tamaño en píxeles o porcentaje.
 - Panel de conversión flotante, con tema a juego y estado animado durante la exportación.
 - Varias instancias independientes para abrir imágenes en ventanas separadas, también desde el Explorador.
 - Opción **Ver → Siempre encima** para mantener la ventana activa sobre las demás aplicaciones.
@@ -62,7 +62,7 @@ En **Opciones → Paleta de iconos (beta)** puedes activar los tonos verdes y ti
 
 ## Formatos
 
-**Editar → Convertir formato** muestra destinos compatibles con las dimensiones de la imagen y los codificadores disponibles en Windows. Para guardar una copia en el mismo formato, usa **Guardar como**.
+**Editar → Convertir formato** muestra los codificadores disponibles en Windows y avisa si el formato no admite el tamaño elegido. También sirve para reducir una copia en su mismo formato.
 
 ### Apertura
 
@@ -111,7 +111,7 @@ Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo
 
 ### Exportación
 
-En **Editar → Convertir formato**, elige un formato disponible mediante los codecs integrados de KGen o los codificadores WIC instalados en Windows. La lista incluye formatos comunes como PNG, JPEG, BMP, TIFF, GIF, TGA, QOI, PNM, Radiance HDR, OpenEXR y Farbfeld, además de formatos que WIC aporte en ese equipo. La ventana permite guardar una copia sin cambiar el archivo abierto y muestra una animación mientras se convierte. En imágenes animadas o documentos multipágina se exporta el fotograma visible.
+En **Editar → Convertir formato**, elige un formato disponible mediante los codecs integrados de KGen o los codificadores WIC instalados en Windows. La lista incluye formatos comunes como PNG, JPEG, BMP, TIFF, GIF, TGA, QOI, PNM, Radiance HDR, OpenEXR y Farbfeld, además de formatos que WIC aporte en ese equipo. En **Tamaño** puedes conservar las dimensiones, indicar un porcentaje o escribir los píxeles, con la proporción bloqueada o libre. La ventana permite guardar una copia sin cambiar el archivo abierto y muestra una animación mientras se convierte. En imágenes animadas o documentos multipágina se exporta el fotograma visible.
 
 La opción **Guardar como** también ofrece los codificadores disponibles y conserva su comportamiento habitual: la imagen abierta pasa a usar el archivo guardado.
 
