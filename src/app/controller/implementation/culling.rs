@@ -3,11 +3,9 @@
 use super::*;
 use crate::{
     platform::shell_files,
-    ui::{layout::PxRect, theme::rgb},
+    ui::{layout::PxRect, overlay, theme::rgb},
 };
-use windows::Win32::Graphics::{
-    Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP, DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app::controller) enum Mark {
@@ -206,70 +204,66 @@ impl AppState {
         }
     }
 
-    /// The mark over the open image, which also shows in full screen.
+    /// The mark over the open image, which also shows in full screen: a
+    /// coloured dot and its name on the same glass as the other labels.
     pub(super) fn draw_open_mark(&mut self, target: &ID2D1HwndRenderTarget, scale: f32) {
-        let Some(mark) = self
-            .current_path()
-            .and_then(|path| self.library.marks.get(path).copied())
-        else {
+        let Some(path) = self.current_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let Some(mark) = self.library.marks.get(&path).copied() else {
             return;
         };
         if self.gallery.open || !self.local_images() {
             return;
         }
-        let area = self.whole_image_area();
-        let text = format!("{}  {}", mark.symbol(), mark.label(self.lang()));
-        let rect = PxRect::new(
-            area.right as f32 - 124.0 * scale,
-            area.top as f32 + 12.0 * scale,
-            area.right as f32 - 12.0 * scale,
-            area.top as f32 + 38.0 * scale,
-        );
-        self.draw_mark(target, scale, mark, &text, rect);
-    }
-
-    pub(super) fn draw_cell_mark(
-        &mut self,
-        target: &ID2D1HwndRenderTarget,
-        scale: f32,
-        path: &Path,
-        cell: PxRect,
-    ) {
-        if let Some(mark) = self.library.marks.get(path).copied() {
-            let rect = PxRect::new(
-                cell.right - 24.0 * scale,
-                cell.top + 4.0 * scale,
-                cell.right - 4.0 * scale,
-                cell.top + 22.0 * scale,
-            );
-            self.draw_mark(target, scale, mark, mark.symbol(), rect);
-        }
-    }
-
-    fn draw_mark(
-        &mut self,
-        target: &ID2D1HwndRenderTarget,
-        scale: f32,
-        mark: Mark,
-        text: &str,
-        rect: PxRect,
-    ) {
-        let (Some(fonts), Ok(brush)) = (self.chrome.fonts(scale), unsafe {
-            target.CreateSolidColorBrush(&rgb(mark.color()), None)
-        }) else {
+        let Some(fonts) = self.chrome.fonts(scale) else {
             return;
         };
-        unsafe {
-            target.FillRoundedRectangle(&rect.as_rounded(4.0 * scale), &brush);
-            brush.SetColor(&rgb(0xffffff));
-            target.DrawText(
-                &text.encode_utf16().collect::<Vec<_>>(),
-                &fonts.label,
-                &rect.as_d2d(),
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+        let area = self.whole_image_area();
+        let text = mark.label(self.lang());
+        let (width, height) = overlay::pill_size(&fonts.value, text, scale);
+        let dot = 16.0 * scale;
+        let rect = overlay::place(
+            (width + dot, height),
+            area.right as f32 - 12.0 * scale,
+            area.top as f32 + 12.0 * scale,
+            overlay::Anchor::Right,
+        );
+        let radius = height / 2.0;
+        overlay::pill(target, &fonts.value, "", rect);
+        let label = PxRect::new(rect.left + dot, rect.top, rect.right, rect.bottom);
+        if let Ok(brush) = unsafe { target.CreateSolidColorBrush(&overlay::WHITE, None) } {
+            overlay::text(target, &brush, &fonts.value, text, label);
+        }
+        self.draw_mark_dot(
+            target,
+            &path,
+            (rect.left + radius + 2.0 * scale, rect.top + radius),
+            4.5 * scale,
+            None,
+        );
+    }
+
+    /// A round mark centred on `point`, with its symbol when there is a font for it.
+    pub(super) fn draw_mark_dot(
+        &self,
+        target: &ID2D1HwndRenderTarget,
+        path: &Path,
+        (x, y): (f32, f32),
+        radius: f32,
+        symbol: Option<&IDWriteTextFormat>,
+    ) {
+        let Some(mark) = self.library.marks.get(path).copied() else {
+            return;
+        };
+        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(mark.color()), None) }) else {
+            return;
+        };
+        unsafe { target.FillEllipse(&overlay::ellipse(x, y, radius), &brush) };
+        if let Some(format) = symbol {
+            unsafe { brush.SetColor(&overlay::WHITE) };
+            let rect = PxRect::new(x - radius, y - radius, x + radius, y + radius);
+            overlay::text(target, &brush, format, mark.symbol(), rect);
         }
     }
 }

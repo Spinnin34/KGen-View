@@ -41,6 +41,8 @@ pub struct Fonts {
     pub icon: IDWriteTextFormat,
     pub outline: IDWriteTextFormat,
     pub value: IDWriteTextFormat,
+    /// Headings over the thumbnails.
+    pub title: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -58,6 +60,12 @@ impl Fonts {
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             value: text_format(&factory, w!("Segoe UI"), 12.0 * scale, center)?,
+            title: text_format(
+                &factory,
+                w!("Segoe UI Semibold"),
+                15.0 * scale,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
         })
     }
 }

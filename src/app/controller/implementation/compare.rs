@@ -2,14 +2,13 @@
 //! image leads: the other one follows its zoom and position.
 use super::view::visible_region;
 use super::*;
-use crate::ui::{layout::PxRect, theme::MenuPalette, theme::rgb};
+use crate::ui::{
+    layout::PxRect,
+    overlay::{self, Anchor},
+};
 use aux_render::{AuxKind, AuxRequest, AuxResult, AuxSource};
 use windows::Win32::{
-    Graphics::{
-        Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE},
-        DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-    },
-    UI::Input::KeyboardAndMouse::GetCapture,
+    Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED, UI::Input::KeyboardAndMouse::GetCapture,
 };
 
 const GAP: i32 = 4;
@@ -391,26 +390,22 @@ impl AppState {
         }
         let failed = compare.failed;
         let mut second = compare.name.clone();
+        let (top, bottom) = (whole.top as f32, whole.bottom as f32);
+        let half = GAP as f32 / 2.0;
         let edge = if curtain {
             area.left as f32
         } else {
             (whole.left + whole.right) as f32 / 2.0
         };
-        let half = if curtain { scale } else { GAP as f32 / 2.0 };
-        let palette = Palette::for_dark(self.settings.is_dark());
-        let color = if curtain {
-            palette.accent
-        } else {
-            palette.divider
-        };
-        let (top, bottom) = (whole.top as f32, whole.bottom as f32);
-        self.fill(
-            target,
-            PxRect::new(edge - half, top, edge + half, bottom),
-            color,
-        );
         if curtain {
-            self.draw_curtain_handle(target, scale, edge, (top + bottom) / 2.0);
+            self.draw_curtain(target, scale, edge, (top, bottom));
+        } else {
+            let chrome = Palette::for_dark(self.settings.is_dark()).chrome;
+            self.fill(
+                target,
+                PxRect::new(edge - half, top, edge + half, bottom),
+                chrome,
+            );
         }
         if failed {
             second.push_str(
@@ -422,81 +417,120 @@ impl AppState {
             .nav_index()
             .map(|index| self.nav_name(index))
             .unwrap_or_default();
-        self.draw_tag(target, scale, &first, (whole.left as f32, edge), bottom);
-        self.draw_tag(target, scale, &second, (edge, whole.right as f32), bottom);
-    }
-
-    /// A round grip in the middle of the curtain shows that it can be dragged.
-    fn draw_curtain_handle(&mut self, target: &ID2D1HwndRenderTarget, scale: f32, x: f32, y: f32) {
-        let radius = 18.0 * scale;
-        let mut grip = D2D1_ELLIPSE {
-            radiusX: radius,
-            radiusY: radius,
-            ..Default::default()
-        };
-        (grip.point.X, grip.point.Y) = (x, y);
-        let accent = Palette::for_dark(self.settings.is_dark()).accent;
-        let (Some(fonts), Ok(brush)) = (self.chrome.fonts(scale), unsafe {
-            target.CreateSolidColorBrush(&accent, None)
-        }) else {
-            return;
-        };
-        let rect = PxRect::new(x - radius, y - radius, x + radius, y + radius);
-        unsafe {
-            target.FillEllipse(&grip, &brush);
-            brush.SetColor(&rgb(0xffffff));
-            target.DrawEllipse(&grip, &brush, 1.5 * scale, None);
-            target.DrawText(
-                &"‹ ›".encode_utf16().collect::<Vec<_>>(),
-                &fonts.label,
-                &rect.as_d2d(),
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
+        // Each name sits in the top corner of its own picture.
+        let margin = 12.0 * scale;
+        let (left, right) = (whole.left as f32 + margin, whole.right as f32 - margin);
+        let label = top + margin;
+        if curtain {
+            let (inner_left, inner_right) = (edge - margin, edge + margin);
+            self.draw_name(
+                target,
+                scale,
+                &first,
+                label,
+                Anchor::Left,
+                (left, inner_left),
+            );
+            self.draw_name(
+                target,
+                scale,
+                &second,
+                label,
+                Anchor::Right,
+                (inner_right, right),
+            );
+        } else {
+            let (inner_left, inner_right) = (edge - half - margin, edge + half + margin);
+            self.draw_name(
+                target,
+                scale,
+                &first,
+                label,
+                Anchor::Left,
+                (left, inner_left),
+            );
+            self.draw_name(
+                target,
+                scale,
+                &second,
+                label,
+                Anchor::Left,
+                (inner_right, right),
             );
         }
     }
 
-    /// A file name at the bottom of its picture.
-    fn draw_tag(
+    /// A thin white line with a round grip in the middle, like the
+    /// before-and-after sliders of photo editors.
+    fn draw_curtain(
+        &mut self,
+        target: &ID2D1HwndRenderTarget,
+        scale: f32,
+        x: f32,
+        (top, bottom): (f32, f32),
+    ) {
+        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&overlay::color(0, 0.3), None) })
+        else {
+            return;
+        };
+        let line = (2.0 * scale).round().max(2.0) / 2.0;
+        let shade = line + scale.max(1.0);
+        unsafe {
+            // The faint edge keeps the line visible over white pictures.
+            target.FillRectangle(
+                &PxRect::new(x - shade, top, x + shade, bottom).as_d2d(),
+                &brush,
+            );
+            brush.SetColor(&overlay::WHITE);
+            target.FillRectangle(
+                &PxRect::new(x - line, top, x + line, bottom).as_d2d(),
+                &brush,
+            );
+        }
+        let (y, radius) = ((top + bottom) / 2.0, 19.0 * scale);
+        overlay::round_shadow(target, x, y, radius, scale);
+        unsafe {
+            target.FillEllipse(&overlay::ellipse(x, y, radius), &brush);
+            brush.SetColor(&overlay::color(0x2b2b2e, 1.0));
+        }
+        overlay::chevrons(target, &brush, x, y, scale);
+    }
+
+    /// A file name on glass, anchored at one end of `bounds` and shortened to fit.
+    fn draw_name(
         &mut self,
         target: &ID2D1HwndRenderTarget,
         scale: f32,
         text: &str,
-        (left, right): (f32, f32),
-        bottom: f32,
+        top: f32,
+        anchor: Anchor,
+        (start, end): (f32, f32),
     ) {
-        let room = right - left - 16.0 * scale;
-        if room < 60.0 * scale || text.is_empty() {
-            return;
-        }
-        let text = gallery::shorten(text, ((room - 16.0 * scale) / (7.0 * scale)) as usize);
-        let width = (text.chars().count() as f32 * 7.0 * scale + 16.0 * scale).min(room);
-        let middle = (left + right) / 2.0;
-        let rect = PxRect::new(
-            middle - width / 2.0,
-            bottom - 32.0 * scale,
-            middle + width / 2.0,
-            bottom - 8.0 * scale,
-        );
-        let colors = MenuPalette::for_dark(self.settings.is_dark());
-        let (Some(fonts), Ok(brush)) = (self.chrome.fonts(scale), unsafe {
-            target.CreateSolidColorBrush(&rgb(colors.surface), None)
-        }) else {
+        let room = end - start;
+        let Some(fonts) = self.chrome.fonts(scale) else {
             return;
         };
-        self.draw_card(target, scale, rect);
-        unsafe {
-            brush.SetColor(&rgb(colors.text));
-            target.DrawText(
-                &text.encode_utf16().collect::<Vec<_>>(),
-                &fonts.value,
-                &rect.as_d2d(),
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+        if text.is_empty() || room < 56.0 * scale {
+            return;
         }
+        let mut value = text.to_owned();
+        let mut size = overlay::pill_size(&fonts.value, &value, scale);
+        let mut limit = value.chars().count();
+        while size.0 > room && limit > 7 {
+            limit -= 2;
+            value = gallery::shorten(text, limit);
+            size = overlay::pill_size(&fonts.value, &value, scale);
+        }
+        if size.0 > room {
+            return;
+        }
+        let x = if anchor == Anchor::Right { end } else { start };
+        overlay::pill(
+            target,
+            &fonts.value,
+            &value,
+            overlay::place(size, x, top, anchor),
+        );
     }
 }
 

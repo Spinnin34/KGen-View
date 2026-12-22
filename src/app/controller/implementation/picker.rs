@@ -1,14 +1,7 @@
 //! Modes in which the next click or drag over the image picks something.
 use super::*;
-use crate::ui::{
-    color_text::ColorFormat,
-    layout::PxRect,
-    theme::{MenuPalette, rgb},
-};
+use crate::ui::{color_text::ColorFormat, layout::PxRect, overlay, theme::rgb};
 use aux_render::{AuxKind, AuxRequest, AuxResult, AuxSource};
-use windows::Win32::Graphics::{
-    Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP, DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app::controller) enum Picker {
@@ -169,14 +162,20 @@ impl AppState {
         self.invalidate();
     }
 
-    /// The color under the pointer, next to it.
+    /// The color under the pointer, next to it: a round sample and its value
+    /// on the same glass as the other labels over the picture.
     pub(super) fn draw_hovered_color(&mut self, target: &ID2D1HwndRenderTarget, scale: f32) {
         let Some((point, color)) = self.hovered_color else {
             return;
         };
+        let Some(fonts) = self.chrome.fonts(scale) else {
+            return;
+        };
         let area = self.image_area();
-        let palette = MenuPalette::for_dark(self.settings.is_dark());
-        let (width, height, gap) = (172.0 * scale, 30.0 * scale, 16.0 * scale);
+        let text = Settings::color_format().text(color);
+        let height = 30.0 * scale;
+        let width = height + overlay::text_width(&fonts.label, &text) + 14.0 * scale;
+        let gap = 18.0 * scale;
         // Changes side near the edges to stay visible.
         let place = |at: i32, size: f32, limit: i32| {
             let at = at as f32;
@@ -186,42 +185,26 @@ impl AppState {
                 at + gap
             }
         };
-        let left = place(point.x, width, area.right);
-        let top = place(point.y, height, area.bottom);
-        let card = PxRect::new(left, top, left + width, top + height);
-        let edge = 5.0 * scale;
-        let swatch = PxRect::new(
-            left + edge,
-            top + edge,
-            left + height - edge,
-            top + height - edge,
+        let (left, top) = (
+            place(point.x, width, area.right),
+            place(point.y, height, area.bottom),
         );
-        let label = PxRect::new(swatch.right + edge, top, card.right - edge, card.bottom);
-        let text: Vec<u16> = Settings::color_format()
-            .text(color)
-            .encode_utf16()
-            .collect();
+        let card = PxRect::new(left, top, left + width, top + height);
+        overlay::pill(target, &fonts.label, "", card);
+        let radius = height / 2.0 - 5.0 * scale;
+        let (x, y) = (left + height / 2.0, top + height / 2.0);
         let value = u32::from_be_bytes([0, color[0], color[1], color[2]]);
-        let (Some(fonts), Ok(brush)) = (self.chrome.fonts(scale), unsafe {
-            target.CreateSolidColorBrush(&rgb(palette.surface), None)
-        }) else {
+        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(value), None) }) else {
             return;
         };
-        self.draw_card(target, scale, card);
         unsafe {
-            brush.SetColor(&rgb(value));
-            target.FillRectangle(&swatch.as_d2d(), &brush);
-            brush.SetColor(&rgb(palette.text));
-            target.DrawRectangle(&swatch.as_d2d(), &brush, 1.0, None);
-            target.DrawText(
-                &text,
-                &fonts.label,
-                &label.as_d2d(),
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+            target.FillEllipse(&overlay::ellipse(x, y, radius), &brush);
+            brush.SetColor(&overlay::color(0xffffff, 0.85));
+            target.DrawEllipse(&overlay::ellipse(x, y, radius), &brush, 1.5 * scale, None);
+            brush.SetColor(&overlay::WHITE);
         }
+        let label = PxRect::new(left + height, top, card.right - 10.0 * scale, card.bottom);
+        overlay::text(target, &brush, &fonts.label, &text, label);
     }
 
     fn read_text_in(&mut self, region: Option<(u32, u32, u32, u32)>) {

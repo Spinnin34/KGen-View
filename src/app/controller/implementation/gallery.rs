@@ -1,22 +1,28 @@
 //! Filmstrip below the image and full-size folder grid. Both draw thumbnails
 //! of the list that navigation already uses: folder, ZIP or remote catalog.
 use super::*;
-use crate::ui::{layout::PxRect, theme::MenuPalette, theme::rgb};
+use crate::ui::{layout::PxRect, overlay, status::Fonts, theme::MenuPalette, theme::rgb};
 use std::collections::HashMap;
 use thumbnails::{ThumbnailService, ThumbnailTarget};
 use windows::Win32::{
-    Graphics::{
-        Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP},
-        DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-    },
+    Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
     UI::Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN, VK_UP},
 };
 
-const CELL_WIDTH: f32 = 164.0;
-const CELL_HEIGHT: f32 = 158.0;
-const CAPTION: f32 = 22.0;
+/// Narrowest and widest cell of the grid, in device-independent pixels.
+const CELL_MIN: f32 = 168.0;
+const CELL_MAX: f32 = 232.0;
+const GAP: f32 = 16.0;
+const ROW_GAP: f32 = 10.0;
+const MARGIN: f32 = 28.0;
+/// Room for the folder name above the first row.
+const HEADER: f32 = 58.0;
+const CAPTION: f32 = 26.0;
+/// Height of the picture area for each unit of cell width.
+const BOX_RATIO: f32 = 0.78;
 const STRIP_HEIGHT: f32 = 76.0;
-const STRIP_CELL: f32 = 84.0;
+const STRIP_THUMB: f32 = 54.0;
+const STRIP_CELL: f32 = 64.0;
 /// Enough for the visible part of a 4K window and its neighbours.
 const MAX_THUMBNAILS: usize = 320;
 const MAX_BITMAPS: usize = 220;
@@ -152,22 +158,31 @@ struct Grid {
     scale: f32,
     columns: usize,
     count: usize,
+    /// Size of a cell: the picture and its name below it.
     cell: (f32, f32),
+    gap: f32,
     left: f32,
 }
 
 impl Grid {
+    /// The columns fill the width: cells grow until another one fits.
     fn new(area: PxRect, scale: f32, count: usize) -> Self {
-        let cell = (CELL_WIDTH * scale, CELL_HEIGHT * scale);
-        let width = area.right - area.left - 12.0 * scale;
-        let columns = ((width / cell.0) as usize).max(1);
+        let gap = GAP * scale;
+        let room = area.right - area.left;
+        let inner = (room - 2.0 * MARGIN * scale).max(1.0);
+        let columns = (((inner + gap) / (CELL_MIN * scale + gap)) as usize).max(1);
+        let width = ((inner - (columns - 1) as f32 * gap) / columns as f32)
+            .min(CELL_MAX * scale)
+            .floor();
+        let used = columns as f32 * width + (columns - 1) as f32 * gap;
         Self {
             area,
             scale,
             columns,
             count,
-            cell,
-            left: area.left + ((width - columns as f32 * cell.0) / 2.0).max(0.0),
+            cell: (width, (width * BOX_RATIO + CAPTION * scale).round()),
+            gap,
+            left: (area.left + (room - used) / 2.0).round(),
         }
     }
 
@@ -175,8 +190,18 @@ impl Grid {
         (self.area.bottom - self.area.top).max(1.0)
     }
 
+    fn header(&self) -> f32 {
+        HEADER * self.scale
+    }
+
+    /// Distance from one row to the next.
+    fn pitch(&self) -> f32 {
+        self.cell.1 + ROW_GAP * self.scale
+    }
+
     fn content(&self) -> f32 {
-        self.count.div_ceil(self.columns) as f32 * self.cell.1 + 8.0 * self.scale
+        let rows = self.count.div_ceil(self.columns) as f32;
+        self.header() + rows * self.pitch() + MARGIN * self.scale
     }
 
     fn clamp(&self, scroll: f32) -> f32 {
@@ -184,16 +209,29 @@ impl Grid {
     }
 
     fn rect(&self, index: usize, scroll: f32) -> PxRect {
-        let left = self.left + (index % self.columns) as f32 * self.cell.0;
+        let left = self.left + (index % self.columns) as f32 * (self.cell.0 + self.gap);
         let top =
-            self.area.top + 4.0 * self.scale - scroll + (index / self.columns) as f32 * self.cell.1;
+            self.area.top + self.header() - scroll + (index / self.columns) as f32 * self.pitch();
         PxRect::new(left, top, left + self.cell.0, top + self.cell.1)
     }
 
+    /// The part of a cell for the picture, above its name.
+    fn picture(&self, cell: PxRect) -> PxRect {
+        PxRect::new(
+            cell.left,
+            cell.top,
+            cell.right,
+            cell.top + (self.cell.0 * BOX_RATIO).round(),
+        )
+    }
+
     fn rows(&self, scroll: f32) -> std::ops::Range<usize> {
-        let first = (scroll / self.cell.1) as usize * self.columns;
-        let last = ((scroll + self.view()) / self.cell.1).ceil() as usize * self.columns;
-        first.min(self.count)..last.min(self.count)
+        let pitch = self.pitch();
+        let first = ((scroll - self.header()) / pitch).floor().max(0.0) as usize;
+        let last = ((scroll + self.view() - self.header()) / pitch)
+            .ceil()
+            .max(0.0) as usize;
+        (first * self.columns).min(self.count)..((last + 1) * self.columns).min(self.count)
     }
 
     fn hit(&self, scroll: f32, point: POINT) -> Option<usize> {
@@ -204,11 +242,22 @@ impl Grid {
             .find(|&index| self.rect(index, scroll).contains(point))
     }
 
-    /// Smallest scroll that shows the whole cell.
+    /// Smallest scroll that shows the whole cell. The first row also shows the heading.
     fn reveal(&self, scroll: f32, index: usize) -> f32 {
-        let top = (index / self.columns) as f32 * self.cell.1;
-        let bottom = top + self.cell.1 + 8.0 * self.scale;
+        let row = (index / self.columns) as f32;
+        let top = if row == 0.0 {
+            0.0
+        } else {
+            self.header() + row * self.pitch() - 12.0 * self.scale
+        };
+        let bottom = self.header() + row * self.pitch() + self.cell.1 + 12.0 * self.scale;
         self.clamp(scroll.min(top).max(bottom - self.view()))
+    }
+
+    /// Scroll that puts the row of this cell in the middle.
+    fn centre(&self, index: usize) -> f32 {
+        let row = (index / self.columns) as f32;
+        self.clamp(self.header() + row * self.pitch() + self.cell.1 / 2.0 - self.view() / 2.0)
     }
 }
 
@@ -252,11 +301,7 @@ impl AppState {
             self.gallery.open = true;
             self.gallery.selected = self.nav_index().unwrap_or(0);
             self.gallery.hovered = None;
-            let grid = self.grid();
-            self.gallery.scroll = grid.clamp(
-                (self.gallery.selected / grid.columns) as f32 * grid.cell.1
-                    - (grid.view() - grid.cell.1) / 2.0,
-            );
+            self.gallery.scroll = self.grid().centre(self.gallery.selected);
             self.invalidate();
         }
     }
@@ -298,7 +343,7 @@ impl AppState {
         }
         let grid = self.grid();
         let (selected, last) = (self.gallery.selected, self.nav_len().saturating_sub(1));
-        let page = ((grid.view() / grid.cell.1) as usize).max(1) * grid.columns;
+        let page = ((grid.view() / grid.pitch()) as usize).max(1) * grid.columns;
         let next = match key {
             k if k == VK_LEFT.0 as u32 => selected.saturating_sub(1),
             k if k == VK_RIGHT.0 as u32 => selected + 1,
@@ -329,7 +374,7 @@ impl AppState {
             return false;
         }
         let grid = self.grid();
-        let step = f32::from(delta) / 120.0 * grid.cell.1 * 0.75;
+        let step = f32::from(delta) / 120.0 * grid.pitch() * 0.75;
         self.gallery.scroll = grid.clamp(self.gallery.scroll - step);
         self.gallery.hovered = None;
         self.invalidate();
@@ -466,10 +511,12 @@ impl AppState {
                 grid.area,
                 Palette::for_dark(self.settings.is_dark()).canvas,
             );
-            for index in visible.clone() {
-                let cell = grid.rect(index, scroll).inset(4.0 * layout.scale);
-                let selected = self.gallery.selected == index;
-                self.draw_cell(target, layout, index, cell, selected, true);
+            if let Some(fonts) = self.chrome.fonts(layout.scale) {
+                self.draw_grid_header(target, &grid, &fonts);
+                for index in visible.clone() {
+                    let cell = grid.rect(index, scroll);
+                    self.draw_grid_cell(target, &grid, index, cell, &fonts);
+                }
             }
             self.draw_scrollbar(target, &grid);
             unsafe { target.PopAxisAlignedClip() };
@@ -484,20 +531,25 @@ impl AppState {
                 area,
                 Palette::for_dark(self.settings.is_dark()).chrome,
             );
+            let palette = Palette::for_dark(self.settings.is_dark());
+            self.fill(
+                target,
+                PxRect::new(
+                    area.left,
+                    area.top,
+                    area.right,
+                    area.top + layout.scale.max(1.0),
+                ),
+                palette.divider,
+            );
             let first = ((area.left - origin) / cell).max(0.0) as usize;
             let last = (((area.right - origin) / cell).ceil().max(0.0) as usize).min(count);
+            let thumb = STRIP_THUMB * layout.scale;
+            let top = ((area.top + area.bottom - thumb) / 2.0).round();
             for index in first..last {
-                let left = origin + index as f32 * cell;
-                let rect = PxRect::new(left, area.top, left + cell, area.bottom);
-                let selected = current == Some(index);
-                self.draw_cell(
-                    target,
-                    layout,
-                    index,
-                    rect.inset(2.0 * layout.scale),
-                    selected,
-                    false,
-                );
+                let left = (origin + index as f32 * cell + (cell - thumb) / 2.0).round();
+                let slot = PxRect::new(left, top, left + thumb, top + thumb);
+                self.draw_strip_cell(target, layout.scale, index, slot, current == Some(index));
             }
             unsafe { target.PopAxisAlignedClip() };
             let middle = current.unwrap_or(first);
@@ -520,182 +572,261 @@ impl AppState {
         }
     }
 
-    /// The card behind small labels drawn over pictures, shaped like the menus.
-    pub(super) fn draw_card(&self, target: &ID2D1HwndRenderTarget, scale: f32, rect: PxRect) {
+    fn draw_grid_header(&self, target: &ID2D1HwndRenderTarget, grid: &Grid, fonts: &Fonts) {
+        let top = grid.area.top - self.gallery.scroll;
+        if top + grid.header() <= grid.area.top {
+            return;
+        }
         let colors = MenuPalette::for_dark(self.settings.is_dark());
-        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(colors.surface), None) })
-        else {
+        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&rgb(colors.text), None) }) else {
             return;
         };
-        let shape = rect.as_rounded(4.0 * scale);
-        unsafe {
-            target.FillRoundedRectangle(&shape, &brush);
-            brush.SetColor(&rgb(colors.border));
-            let line = scale.max(1.0);
-            target.DrawRoundedRectangle(
-                &rect.inset(line / 2.0).as_rounded(4.0 * scale),
-                &brush,
-                line,
-                None,
-            );
-        }
+        let scale = grid.scale;
+        let folder = self
+            .nav_path(self.gallery.selected)
+            .and_then(|path| {
+                let parent = path.parent()?;
+                Some(parent.file_name().map_or_else(
+                    || parent.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                ))
+            })
+            .unwrap_or_default();
+        let count = grid.count;
+        let images = match (self.lang(), count) {
+            (Language::Spanish, 1) => "1 imagen".to_owned(),
+            (Language::Spanish, _) => format!("{count} imágenes"),
+            (Language::English, 1) => "1 image".to_owned(),
+            (Language::English, _) => format!("{count} images"),
+        };
+        let line = PxRect::new(
+            grid.left,
+            top + 18.0 * scale,
+            grid.area.right - MARGIN * scale,
+            top + 42.0 * scale,
+        );
+        overlay::text(target, &brush, &fonts.title, &folder, line);
+        let shift = if folder.is_empty() {
+            0.0
+        } else {
+            overlay::text_width(&fonts.title, &folder) + 10.0 * scale
+        };
+        unsafe { brush.SetColor(&rgb(colors.muted)) };
+        let rest = PxRect::new(line.left + shift, line.top + scale, line.right, line.bottom);
+        overlay::text(target, &brush, &fonts.outline, &images, rest);
     }
 
-    fn draw_cell(
+    fn draw_grid_cell(
         &mut self,
         target: &ID2D1HwndRenderTarget,
-        layout: &ChromeLayout,
+        grid: &Grid,
         index: usize,
         cell: PxRect,
-        selected: bool,
-        caption: bool,
+        fonts: &Fonts,
     ) {
         let Some(path) = self.nav_path(index) else {
             return;
         };
-        let scale = layout.scale;
+        let scale = grid.scale;
         let dark = self.settings.is_dark();
         let colors = MenuPalette::for_dark(dark);
         let palette = Palette::for_dark(dark);
-        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&palette.raised, None) }) else {
+        let selected = self.gallery.selected == index;
+        let hovered = self.gallery.hovered == Some(index);
+        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&palette.hover, None) }) else {
             return;
         };
-        let hovered = self.gallery.hovered == Some(index);
-        if hovered {
-            unsafe { brush.SetColor(&palette.hover) };
+        let back = cell.inset(-6.0 * scale);
+        if selected || hovered {
+            unsafe { target.FillRoundedRectangle(&back.as_rounded(8.0 * scale), &brush) };
         }
-        unsafe { target.FillRoundedRectangle(&cell.as_rounded(4.0 * scale), &brush) };
         if selected {
             unsafe {
                 brush.SetColor(&palette.accent);
                 target.DrawRoundedRectangle(
-                    &cell.inset(scale).as_rounded(4.0 * scale),
+                    &back.inset(scale).as_rounded(7.0 * scale),
                     &brush,
                     2.0 * scale,
                     None,
                 );
             }
         }
-        let mut picture = cell.inset(5.0 * scale);
-        if caption {
-            picture.bottom -= CAPTION * scale;
-        }
+        let frame = grid.picture(cell).inset(4.0 * scale);
         let failed = self
             .gallery
             .thumbs
             .get(&path)
             .is_some_and(|thumb| thumb.frame.is_none());
-        if let Some((bitmap, width, height)) = self.gallery.bitmap(target, &path) {
-            let (w, h) = (picture.right - picture.left, picture.bottom - picture.top);
-            // Small icons keep their size instead of turning into a blur;
-            // photo thumbnails fill the cell even when the file's own
-            // preview is a little smaller than it.
-            let limit = if width.max(height) < 96.0 {
-                scale.max(1.0)
-            } else {
-                f32::MAX
-            };
-            let fit = (w / width).min(h / height).min(limit);
-            let (w, h) = (width * fit, height * fit);
-            let x = (picture.left + picture.right - w) / 2.0;
-            let y = (picture.top + picture.bottom - h) / 2.0;
-            let rect = PxRect::new(x, y, x + w, y + h).as_d2d();
+        let shown = if let Some((bitmap, width, height)) = self.gallery.bitmap(target, &path) {
+            let mut area = frame;
+            if width.max(height) < 96.0 {
+                // Small icons keep their size instead of turning into a blur.
+                let (w, h) = (width * scale.max(1.0), height * scale.max(1.0));
+                let (x, y) = (
+                    (frame.left + frame.right) / 2.0,
+                    (frame.top + frame.bottom) / 2.0,
+                );
+                area = PxRect::new(
+                    (x - w / 2.0).max(frame.left),
+                    (y - h / 2.0).max(frame.top),
+                    (x + w / 2.0).min(frame.right),
+                    (y + h / 2.0).min(frame.bottom),
+                );
+            }
+            let shown = overlay::fit((width, height), area);
+            overlay::picture(
+                target,
+                &bitmap,
+                (width, height),
+                shown,
+                None,
+                4.0 * scale,
+                1.0,
+            );
+            Some(shown)
+        } else {
+            // Waiting for the thumbnail, or it could not be read.
             unsafe {
-                target.DrawBitmap(
-                    &bitmap,
-                    Some(&rect),
-                    1.0,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                brush.SetColor(&palette.raised);
+                if selected || hovered {
+                    brush.SetColor(&palette.divider);
+                }
+                target.FillRoundedRectangle(&frame.as_rounded(4.0 * scale), &brush);
+            }
+            if failed {
+                unsafe { brush.SetColor(&rgb(colors.muted)) };
+                overlay::text(target, &brush, &fonts.icon, "\u{E7BA}", frame);
+            }
+            None
+        };
+        if let Some(picture) = shown {
+            self.draw_thumbnail_badges(target, &path, picture, scale, fonts);
+        }
+        unsafe {
+            brush.SetColor(&rgb(if selected { colors.text } else { colors.muted }));
+        }
+        let caption = PxRect::new(
+            cell.left + 2.0 * scale,
+            frame.bottom + 4.0 * scale,
+            cell.right - 2.0 * scale,
+            cell.bottom,
+        );
+        let room = ((caption.right - caption.left) / (6.6 * scale)) as usize;
+        overlay::text(
+            target,
+            &brush,
+            &fonts.value,
+            &shorten(&self.nav_name(index), room),
+            caption,
+        );
+    }
+
+    /// Rating, mark and duplicate group, in the corners of the picture itself.
+    fn draw_thumbnail_badges(
+        &mut self,
+        target: &ID2D1HwndRenderTarget,
+        path: &Path,
+        picture: PxRect,
+        scale: f32,
+        fonts: &Fonts,
+    ) {
+        let edge = 6.0 * scale;
+        let fits = |rect: PxRect| rect.left >= picture.left && rect.right <= picture.right;
+        let stars = self.library.tags(path).map_or(0, |tags| tags.stars);
+        if stars > 0 {
+            let text = format!("★ {stars}");
+            let size = overlay::pill_size(&fonts.value, &text, scale * 0.85);
+            let rect = overlay::place(
+                size,
+                picture.left + edge,
+                picture.bottom - edge - size.1,
+                overlay::Anchor::Left,
+            );
+            if fits(rect) {
+                overlay::pill(target, &fonts.value, &text, rect);
+            }
+        }
+        if let Some(group) = self.duplicate_group(path) {
+            let text = (group + 1).to_string();
+            let size = overlay::pill_size(&fonts.value, &text, scale * 0.85);
+            let rect = overlay::place(
+                size,
+                picture.left + edge,
+                picture.top + edge,
+                overlay::Anchor::Left,
+            );
+            if fits(rect) {
+                overlay::pill(target, &fonts.value, &text, rect);
+            }
+        }
+        let radius = 10.0 * scale;
+        if picture.right - picture.left > 4.0 * radius {
+            self.draw_mark_dot(
+                target,
+                path,
+                (picture.right - edge - radius, picture.top + edge + radius),
+                radius,
+                Some(&fonts.label),
+            );
+        }
+    }
+
+    fn draw_strip_cell(
+        &mut self,
+        target: &ID2D1HwndRenderTarget,
+        scale: f32,
+        index: usize,
+        slot: PxRect,
+        current: bool,
+    ) {
+        let Some(path) = self.nav_path(index) else {
+            return;
+        };
+        let palette = Palette::for_dark(self.settings.is_dark());
+        let hovered = self.gallery.hovered == Some(index);
+        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&palette.accent, None) }) else {
+            return;
+        };
+        if current {
+            unsafe {
+                target.DrawRoundedRectangle(
+                    &slot.inset(-3.0 * scale).as_rounded(7.0 * scale),
+                    &brush,
+                    2.0 * scale,
                     None,
                 );
             }
         }
-        let Some(fonts) = self.chrome.fonts(scale) else {
-            return;
-        };
-        let stars = self.library.tags(&path).map_or(0, |tags| tags.stars);
-        if stars > 0 {
-            let badge = PxRect::new(
-                cell.left + 4.0 * scale,
-                cell.top + 4.0 * scale,
-                cell.left + 34.0 * scale,
-                cell.top + 22.0 * scale,
+        if let Some((bitmap, width, height)) = self.gallery.bitmap(target, &path) {
+            let crop = overlay::cover((width, height), slot);
+            // The others step back so the open image stands out.
+            let opacity = if current || hovered { 1.0 } else { 0.6 };
+            overlay::picture(
+                target,
+                &bitmap,
+                (width, height),
+                slot,
+                Some(crop),
+                5.0 * scale,
+                opacity,
             );
-            self.draw_card(target, scale, badge);
+        } else {
             unsafe {
-                brush.SetColor(&palette.accent);
-                target.DrawText(
-                    &format!("★ {stars}").encode_utf16().collect::<Vec<_>>(),
-                    &fonts.value,
-                    &badge.as_d2d(),
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
+                brush.SetColor(&palette.hover);
+                target.FillRoundedRectangle(&slot.as_rounded(5.0 * scale), &brush);
             }
         }
-        self.draw_cell_mark(target, scale, &path, cell);
-        if let Some(group) = self.duplicate_group(&path) {
-            // Neighbouring groups alternate their colors.
-            let bar = PxRect::new(
-                cell.left + 1.0 * scale,
-                cell.bottom - 3.0 * scale,
-                cell.right - 1.0 * scale,
-                cell.bottom,
-            );
-            let color = rgb(if group % 2 == 0 { 0x3d8bfd } else { 0xe0a030 });
-            unsafe {
-                brush.SetColor(&color);
-                target.FillRectangle(&bar.as_d2d(), &brush);
-            }
-            // The number tells the groups apart without relying on color.
-            let tag = PxRect::new(
-                picture.left,
-                picture.bottom - 20.0 * scale,
-                picture.left + 28.0 * scale,
-                picture.bottom - 2.0 * scale,
-            );
-            self.draw_card(target, scale, tag);
-            unsafe {
-                brush.SetColor(&color);
-                target.DrawText(
-                    &(group + 1).to_string().encode_utf16().collect::<Vec<_>>(),
-                    &fonts.label,
-                    &tag.as_d2d(),
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-        }
-        let text = |value: &str, rect: PxRect| unsafe {
-            target.DrawText(
-                &value.encode_utf16().collect::<Vec<_>>(),
-                &fonts.value,
-                &rect.as_d2d(),
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        };
-        if failed {
-            unsafe { brush.SetColor(&rgb(colors.muted)) };
-            text("—", picture);
-        }
-        if caption {
-            unsafe { brush.SetColor(&rgb(if selected { colors.text } else { colors.muted })) };
-            let room = ((cell.right - cell.left) / (6.6 * scale)) as usize;
-            let name = shorten(&self.nav_name(index), room);
-            text(
-                &name,
-                PxRect::new(
-                    cell.left + 4.0 * scale,
-                    cell.bottom - (CAPTION + 2.0) * scale,
-                    cell.right - 4.0 * scale,
-                    cell.bottom - 2.0 * scale,
-                ),
-            );
-        }
+        let radius = 4.0 * scale;
+        self.draw_mark_dot(
+            target,
+            &path,
+            (
+                slot.right - 4.0 * scale - radius,
+                slot.top + 4.0 * scale + radius,
+            ),
+            radius,
+            None,
+        );
     }
 
     fn draw_scrollbar(&self, target: &ID2D1HwndRenderTarget, grid: &Grid) {
@@ -703,13 +834,13 @@ impl AppState {
         if content <= view {
             return;
         }
-        let height = (view * view / content).max(28.0 * grid.scale).min(view);
+        let height = (view * view / content).max(32.0 * grid.scale).min(view);
         let top = grid.area.top + (view - height) * self.gallery.scroll / (content - view);
-        let right = grid.area.right - 3.0 * grid.scale;
-        let bar = PxRect::new(right - 5.0 * grid.scale, top, right, top + height);
+        let right = grid.area.right - 4.0 * grid.scale;
+        let bar = PxRect::new(right - 4.0 * grid.scale, top, right, top + height);
         let color = rgb(MenuPalette::for_dark(self.settings.is_dark()).border);
         if let Ok(brush) = unsafe { target.CreateSolidColorBrush(&color, None) } {
-            unsafe { target.FillRoundedRectangle(&bar.as_rounded(2.5 * grid.scale), &brush) };
+            unsafe { target.FillRoundedRectangle(&bar.as_rounded(2.0 * grid.scale), &brush) };
         }
     }
 }
@@ -734,8 +865,9 @@ mod tests {
     #[test]
     fn grid_scrolls_only_as_far_as_needed_and_hits_visible_cells() {
         let grid = Grid::new(PxRect::new(0.0, 50.0, 680.0, 450.0), 1.0, 100);
-        assert_eq!(grid.columns, 4);
-        assert_eq!(grid.reveal(0.0, 3), 0.0);
+        assert_eq!(grid.columns, 3);
+        // The first row keeps the heading in view.
+        assert_eq!(grid.reveal(100.0, 2), 0.0);
         let scroll = grid.reveal(0.0, 40);
         let cell = grid.rect(40, scroll);
         assert!(cell.bottom <= grid.area.bottom && cell.top >= grid.area.top);

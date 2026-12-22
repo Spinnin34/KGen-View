@@ -1,6 +1,7 @@
 //! Magnifier that follows the pointer while its key is held, or until it is
 //! turned off from the menu.
 use super::*;
+use crate::ui::overlay;
 use aux_render::{AuxKind, AuxRequest, AuxResult, AuxSource};
 use windows::Win32::{
     Graphics::Direct2D::{
@@ -11,7 +12,10 @@ use windows::Win32::{
 };
 
 const RADIUS: f32 = 130.0;
-const FACTORS: (f32, f32) = (1.5, 16.0);
+/// The wheel moves between these magnifications.
+const STEPS: [f32; 8] = [1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
+/// From here on the pixel under the pointer gets an outline.
+const MARKED_ZOOM: f32 = 10.0;
 /// From here on each pixel is large enough to see its edges.
 const SHARP_ZOOM: f32 = 4.0;
 
@@ -45,6 +49,33 @@ fn lens_region(
     };
     let ((left, right), (top, bottom)) = (axis(x, width)?, axis(y, height)?);
     Some((left, top, right, bottom))
+}
+
+/// The next magnification up or down, or the last one at either end.
+fn next_step(factor: f32, up: bool) -> f32 {
+    let found = if up {
+        STEPS.iter().copied().find(|step| *step > factor + 0.01)
+    } else {
+        STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|step| *step < factor - 0.01)
+    };
+    found.unwrap_or(if up { STEPS[STEPS.len() - 1] } else { STEPS[0] })
+}
+
+/// "4×", or "1,5×" in Spanish.
+fn factor_text(factor: f32, language: Language) -> String {
+    let text = if factor.fract() == 0.0 {
+        format!("{factor:.0}×")
+    } else {
+        format!("{factor:.1}×")
+    };
+    match language {
+        Language::Spanish => text.replace('.', ","),
+        Language::English => text,
+    }
 }
 
 fn covers(outer: (u32, u32, u32, u32), inner: (u32, u32, u32, u32)) -> bool {
@@ -108,8 +139,7 @@ impl AppState {
         if self.loupe.is_none() {
             return false;
         }
-        let step = if delta > 0 { 1.25 } else { 0.8 };
-        self.loupe_factor = (self.loupe_factor * step).clamp(FACTORS.0, FACTORS.1);
+        self.loupe_factor = next_step(self.loupe_factor, delta > 0);
         self.request_loupe();
         self.invalidate();
         true
@@ -195,6 +225,8 @@ impl AppState {
         let zoom = lens_zoom(self.zoom, self.loupe_factor);
         let area = self.image_area();
         let palette = Palette::for_dark(self.settings.is_dark());
+        let label = factor_text(self.loupe_factor, self.lang());
+        let fonts = self.chrome.fonts(scale);
         let (Some(document), Some(loupe)) = (&self.document, &mut self.loupe) else {
             return;
         };
@@ -244,6 +276,8 @@ impl AppState {
         let (l, t, r, b) = document.rendered_region;
         let sx = (r - l) as f32 / frame.width as f32;
         let sy = (b - t) as f32 / frame.height as f32;
+        let radius = lens.radiusX;
+        overlay::round_shadow(target, px, py, radius, 1.5 * scale);
         let drawn = (|| unsafe {
             let mask = target.GetFactory()?.CreateEllipseGeometry(&lens)?;
             let brush = target.CreateSolidColorBrush(&palette.canvas, None)?;
@@ -279,20 +313,37 @@ impl AppState {
             }
             target.PopLayer();
             std::mem::ManuallyDrop::drop(&mut parameters.geometricMask);
-            // A dark halo keeps the rim visible over light pictures.
-            brush.SetColor(&windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.35,
-            });
-            target.DrawEllipse(&lens, &brush, 5.0 * scale, None);
-            brush.SetColor(&palette.accent);
+            if zoom >= MARKED_ZOOM {
+                let (x, y) = (center.0.floor(), center.1.floor());
+                let pixel = place(x, y, x + 1.0, y + 1.0);
+                brush.SetColor(&overlay::color(0, 0.55));
+                target.DrawRectangle(&pixel, &brush, 3.0 * scale, None);
+                brush.SetColor(&overlay::WHITE);
+                target.DrawRectangle(&pixel, &brush, scale, None);
+            }
+            // A white rim with a dark edge reads over dark and light pictures.
+            brush.SetColor(&overlay::color(0, 0.35));
+            let outer = overlay::ellipse(px, py, radius + 1.5 * scale);
+            target.DrawEllipse(&outer, &brush, scale, None);
+            brush.SetColor(&overlay::color(0xffffff, 0.95));
             target.DrawEllipse(&lens, &brush, 2.0 * scale, None);
             windows::core::Result::Ok(())
         })();
         if let Err(error) = drawn {
             eprintln!("KGen View could not draw the magnifier: {error}");
+        }
+        // The magnification under the lens, or above it near the bottom.
+        if let Some(fonts) = fonts {
+            let size = overlay::pill_size(&fonts.value, &label, scale);
+            let gap = 10.0 * scale;
+            let below = py + radius + gap;
+            let top = if below + size.1 > area.bottom as f32 {
+                py - radius - gap - size.1
+            } else {
+                below
+            };
+            let rect = overlay::place(size, px, top, overlay::Anchor::Center);
+            overlay::pill(target, &fonts.value, &label, rect);
         }
     }
 }
@@ -310,6 +361,12 @@ fn place_bounds(lens: &D2D1_ELLIPSE) -> D2D_RECT_F {
 fn lens_shows_real_pixels_and_stays_inside_the_image() {
     assert_eq!(lens_zoom(0.1, 3.0), 1.0);
     assert_eq!(lens_zoom(1.0, 3.0), 3.0);
+    assert_eq!((next_step(3.0, true), next_step(3.0, false)), (4.0, 2.0));
+    assert_eq!((next_step(16.0, true), next_step(1.5, false)), (16.0, 1.5));
+    // Older values between two steps go to the nearest one in that direction.
+    assert_eq!(next_step(4.6875, false), 4.0);
+    assert_eq!(factor_text(1.5, Language::Spanish), "1,5×");
+    assert_eq!(factor_text(4.0, Language::English), "4×");
     let region = lens_region((10.0, 50.0), 40.0, (100, 60));
     assert_eq!(region, Some((0, 10, 50, 60)));
     assert_eq!(lens_region((-60.0, 10.0), 40.0, (100, 60)), None);
