@@ -35,7 +35,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Redimensionado automático de la ventana para aprovechar el espacio disponible.
 - Zoom con rueda, zoom libre, tamaño real, ajuste a ventana y ajuste al ancho.
 - Paneo y pantalla completa.
-- Miniaturas de la carpeta o del ZIP: una cuadrícula (`G`) para saltar a cualquier imagen y una tira inferior opcional (`T`). Se generan en segundo plano.
+- Abre la cuadrícula de miniaturas de la carpeta o del ZIP con `G`. **Mosaico** rellena cada celda con un recorte centrado y muestra el nombre al seleccionar una foto o pasar el puntero. **Detalles** muestra cada imagen completa con su nombre debajo. Cambia de vista con `Tab` o desde la cabecera. La tira inferior opcional (`T`) vuelve al cerrar la cuadrícula. Las miniaturas se generan en segundo plano.
 - Información de la imagen (`I`) con los datos EXIF de cámara, objetivo, exposición, ISO, fecha de captura y GPS. **Abrir en el mapa** muestra la ubicación en OpenStreetMap, en el navegador y solo al pulsarlo.
 - Rotación automática según la orientación EXIF en JPEG, TIFF, PNG y WebP.
 - Al exportar a JPEG o PNG puedes conservar los datos EXIF. **Opciones → Quitar datos EXIF y GPS al exportar** viene activada, así que las copias no incluyen la cámara ni la ubicación salvo que la desmarques. También aparece en la ventana de conversión. El autor y la descripción editables se guardan siempre.
@@ -43,12 +43,12 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Cambiar el nombre con `F2` sin perder la posición en la lista de la carpeta.
 - **Editar → Ajustes de color** (`A`): brillo, contraste, saturación y gamma con vista previa inmediata. No cambian el archivo abierto; se aplican al guardar o convertir y se pueden deshacer.
 - Copiar texto de una imagen (`O`): arrastra sobre la zona o pulsa `Intro` para leerla entera. Usa el reconocimiento de texto de Windows, sin enviar nada fuera del equipo.
-- Comparación de dos imágenes (`C`) en paralelo, con zoom y desplazamiento sincronizados, o con una cortina deslizante de antes y después (`V`). Las flechas cambian la segunda imagen y **Ver → Comparar → Elegir otra imagen** permite usar una de otra carpeta.
+- Compara dos imágenes con `C`. Pulsa `V` para alternar entre la vista en paralelo y la cortina. Arrastra el separador o pulsa sobre la foto para ajustar la proporción visible. La franja inferior identifica la imagen abierta (A) y la segunda (B). Las flechas cambian B y la rueda amplía ambas imágenes a la vez. **Ver → Comparar → Elegir otra imagen** permite usar una de otra carpeta.
 - Valoraciones de 1 a 5 estrellas (`Ctrl + 1` a `Ctrl + 5`, `Ctrl + 0` las quita) y etiquetas en **Imagen → Etiquetas**. Se guardan en el propio archivo con los campos que muestra el Explorador o, si el formato no los admite, en un archivo `.xmp` a su lado. **Imagen → Filtrar carpeta** limita la navegación a las imágenes con cierto número de estrellas o con una etiqueta.
 - Selección rápida de fotos: `P` mantiene, `X` descarta y pasa a la siguiente, `U` quita la marca. Al terminar, **Imagen → Selección rápida** mueve las mantenidas o las descartadas a otra carpeta, o envía las descartadas a la Papelera. Las marcas duran hasta cerrar la ventana y no cambian los archivos.
 - Búsqueda de imágenes duplicadas en la carpeta con **Imagen → Duplicados**. Compara el contenido, así que encuentra copias con otro tamaño, formato o compresión. Muestra los grupos en la cuadrícula, con la de más calidad primero, y puede marcar el resto como descartadas para moverlas o borrarlas.
 - Memoria opcional del zoom y la posición en **Ver → Recordar zoom y posición**: la de cada imagen, también en la siguiente sesión, o la misma al pasar de una a otra. Se guarda solo en este equipo, y **No recordar** la borra.
-- Lupa que sigue al ratón mientras mantienes pulsada `L`, o fija desde **Ver → Lupa**. Muestra los píxeles reales de la imagen sin cambiar el zoom, la rueda cambia el aumento entre 1,5× y 16×, y a partir de 10× se marca el píxel bajo el puntero.
+- Mantén pulsada `L` o activa **Ver → Lupa** para ver el detalle junto al puntero. La lupa indica el aumento y las coordenadas del píxel cuando hay espacio. La rueda cambia el aumento entre 1,5× y 16× sobre el tamaño real o sobre el zoom actual si ya supera el 100 %. A partir de diez píxeles de pantalla por píxel de imagen, la mira delimita el píxel exacto.
 - Orden de la carpeta en **Imagen → Ordenar por**: como en el Explorador, nombre, fecha, tamaño o aleatorio, ascendente o descendente. KGen recuerda la elección.
 - **Archivo → Recientes** con los diez últimos archivos que has abierto, sin contar los que recorres al navegar. La lista se puede vaciar.
 - Modo cómic para CBZ en **Ver → Cómics (CBZ)**: doble página con la portada y las láminas anchas a solas, y lectura de derecha a izquierda, que también invierte las flechas. Cada cómic se abre en la última página que leíste.
@@ -228,6 +228,7 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Doble página / lectura manga en CBZ | `D` / `M` |
 | Copiar un color | `K` |
 | Cuadrícula de miniaturas | `G` |
+| Alternar Mosaico y Detalles en la cuadrícula | `Tab` |
 | Mostrar u ocultar la tira de miniaturas | `T` |
 
 ## Instalación

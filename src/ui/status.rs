@@ -63,7 +63,7 @@ impl Fonts {
             title: text_format(
                 &factory,
                 w!("Segoe UI Semibold"),
-                15.0 * scale,
+                17.0 * scale,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
         })

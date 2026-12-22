@@ -64,10 +64,13 @@ impl AppState {
         }
     }
 
-    /// Shows a cross over the image while something can be picked.
-    pub(super) fn picker_cursor(&self) -> bool {
-        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, IDC_CROSS, SetCursor};
-        if self.picker.is_none() {
+    /// Only change the cursor over the image, never over the toolbars.
+    pub(super) fn image_cursor(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetCursorPos, IDC_CROSS, IDC_SIZEWE, SetCursor,
+        };
+        let curtain = self.compare.is_some() && self.compare_curtain;
+        if self.gallery.open || (self.picker.is_none() && self.loupe.is_none() && !curtain) {
             return false;
         }
         let mut point = POINT::default();
@@ -79,9 +82,10 @@ impl AppState {
             {
                 return false;
             }
-            if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
-                SetCursor(Some(cursor));
-            }
+            let Ok(cursor) = LoadCursorW(None, if curtain { IDC_SIZEWE } else { IDC_CROSS }) else {
+                return false;
+            };
+            SetCursor(Some(cursor));
         }
         true
     }

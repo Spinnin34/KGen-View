@@ -1,5 +1,6 @@
 //! Labels and controls drawn over pictures. They look the same in both
 //! themes, dark glass with white text, so they stay readable on any photo.
+use std::borrow::Cow;
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::D2D1_COLOR_F, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -48,6 +49,49 @@ pub fn text_width(format: &IDWriteTextFormat, text: &str) -> f32 {
     })();
     // A rough guess still keeps the label around its text.
     measured.unwrap_or(wide.len() as f32 * 7.0)
+}
+
+/// Measure in pixels rather than assuming a character width. Binary search
+/// keeps a long filename from requiring one text layout per character.
+pub fn fit_name<'a>(
+    name: &'a str,
+    font: &IDWriteTextFormat,
+    room: f32,
+) -> Option<(Cow<'a, str>, f32)> {
+    if name.is_empty() || room <= 0.0 {
+        return None;
+    }
+    let width = text_width(font, name);
+    if width <= room {
+        return Some((Cow::Borrowed(name), width));
+    }
+    let (mut low, mut high) = (5, name.chars().count());
+    let mut best = None;
+    while low < high {
+        let middle = (low + high) / 2;
+        let shortened = shorten(name, middle);
+        let width = text_width(font, &shortened);
+        if width <= room {
+            best = Some((Cow::Owned(shortened), width));
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    best
+}
+
+/// Keeps both ends of a file name, where the number and extension usually are.
+fn shorten(name: &str, limit: usize) -> String {
+    let count = name.chars().count();
+    if count <= limit.max(5) {
+        return name.to_owned();
+    }
+    let tail = limit.max(5) / 2;
+    let head = limit.max(5) - tail - 1;
+    let start: String = name.chars().take(head).collect();
+    let end: String = name.chars().skip(count - tail).collect();
+    format!("{start}…{end}")
 }
 
 pub fn text(
@@ -115,16 +159,30 @@ pub fn ellipse(x: f32, y: f32, radius: f32) -> D2D1_ELLIPSE {
     shape
 }
 
-/// A soft shadow under a round shape, slightly lower than the shape itself.
-pub fn round_shadow(target: &ID2D1RenderTarget, x: f32, y: f32, radius: f32, scale: f32) {
-    let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&color(0, 0.06), None) }) else {
-        return;
-    };
-    for step in 1..=6 {
-        let spread = step as f32 * scale;
+/// Opaque backing for the magnifier and curtain grip. The light edge keeps
+/// their outline visible on dark photos without a thick white border.
+pub fn panel(
+    target: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rect: PxRect,
+    radius: f32,
+    scale: f32,
+) {
+    for (spread, opacity) in [(7.0, 0.035), (4.0, 0.06), (2.0, 0.12), (1.0, 0.16)] {
+        let spread = spread * scale;
+        let mut shadow = rect.inset(-spread);
+        shadow.top += spread * 0.55;
+        shadow.bottom += spread * 0.55;
         unsafe {
-            target.FillEllipse(&ellipse(x, y + 1.5 * scale, radius + spread), &brush);
+            brush.SetColor(&color(0, opacity));
+            target.FillRoundedRectangle(&shadow.as_rounded(radius + spread), brush);
         }
+    }
+    unsafe {
+        brush.SetColor(&color(0x191a1e, 1.0));
+        target.FillRoundedRectangle(&rect.as_rounded(radius), brush);
+        brush.SetColor(&color(0xffffff, 0.36));
+        target.DrawRoundedRectangle(&rect.as_rounded(radius), brush, scale, None);
     }
 }
 
@@ -155,14 +213,14 @@ pub fn chevrons(
     .ok();
     let point = |dx: f32, dy: f32| ellipse(x + dx * scale, y + dy * scale, 0.0).point;
     for side in [-1.0, 1.0] {
-        let (tip, back) = (point(side * 8.5, 0.0), (side * 4.0, 5.0));
+        let (tip, back) = (point(side * 13.0, 0.0), (side * 9.0, 4.0));
         for vertical in [-1.0, 1.0] {
             unsafe {
                 target.DrawLine(
                     point(back.0, back.1 * vertical),
                     tip,
                     brush,
-                    1.8 * scale,
+                    1.6 * scale,
                     style.as_ref(),
                 );
             }
@@ -211,7 +269,8 @@ pub fn picture(
 pub fn fit((width, height): (f32, f32), area: PxRect) -> PxRect {
     let (w, h) = (area.right - area.left, area.bottom - area.top);
     let zoom = (w / width).min(h / height);
-    let (fw, fh) = (width * zoom, height * zoom);
+    // Multiplication can overshoot the limiting axis by a fraction of a pixel.
+    let (fw, fh) = ((width * zoom).min(w), (height * zoom).min(h));
     let (x, y) = (area.left + (w - fw) / 2.0, area.top + (h - fh) / 2.0);
     PxRect::new(x, y, x + fw, y + fh)
 }
@@ -231,6 +290,23 @@ pub fn cover((width, height): (f32, f32), area: PxRect) -> PxRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_names_keep_the_number_and_extension() {
+        assert_eq!(shorten("foto.jpg", 12), "foto.jpg");
+        let short = shorten("vacaciones_en_la_playa_0123.jpg", 15);
+        assert_eq!(short.chars().count(), 15);
+        assert!(short.ends_with("123.jpg"));
+    }
+
+    #[test]
+    fn measured_names_fit_the_available_pixels() {
+        let fonts = crate::ui::status::Fonts::new(1.25).unwrap();
+        let file = "Fotografía de montaña y lago al anochecer 0359.png";
+        let (label, width) = fit_name(file, &fonts.outline, 152.0).unwrap();
+        assert!(width <= 152.0 && label.contains('…') && label.ends_with(".png"));
+        assert!(fit_name(file, &fonts.outline, 1.0).is_none());
+    }
 
     #[test]
     fn pictures_fit_inside_or_fill_their_area() {

@@ -34,7 +34,7 @@ impl AppState {
             self.pdf.is_some(),
             self.update_available.is_some(),
         );
-        // The filmstrip takes its room from the bottom of the image.
+        // The filmstrip sits below the image or the comparison legend.
         layout.image.bottom =
             (layout.image.bottom - self.strip_height(layout.scale)).max(layout.image.top);
         layout
@@ -214,7 +214,11 @@ impl AppState {
     }
 
     pub(super) fn whole_image_area(&self) -> RECT {
-        let image = self.chrome_layout().image;
+        let layout = self.chrome_layout();
+        let mut image = layout.image;
+        if self.compare.is_some() {
+            image.bottom -= compare::legend_height(image, layout.scale);
+        }
         RECT {
             left: image.left.round() as i32,
             top: image.top.round() as i32,
@@ -363,7 +367,7 @@ impl AppState {
                 self.draw_facing(&target, destination);
                 if clip.is_some() {
                     unsafe { target.PopAxisAlignedClip() };
-                    self.draw_compare(&target, destination, layout.scale);
+                    self.draw_compare(&target, destination, &layout);
                 }
                 self.draw_loupe(&target, destination, layout.scale);
                 document_drawn = !self.bitmaps.is_empty();
@@ -385,7 +389,12 @@ impl AppState {
         self.draw_hovered_color(&target, layout.scale);
         self.draw_open_mark(&target, layout.scale);
         self.draw_gallery(&target, &layout);
-        let mut status = self.status_model.clone();
+        let mut status =
+            if self.gallery.open && !self.fullscreen && self.status_model.position.is_some() {
+                self.gallery_status(&layout)
+            } else {
+                self.status_model.clone()
+            };
         if let Some(label) = self.pdf_hover_label() {
             status.primary = label.to_owned();
         }

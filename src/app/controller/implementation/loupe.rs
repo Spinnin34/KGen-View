@@ -1,17 +1,150 @@
 //! Magnifier that follows the pointer while its key is held, or until it is
 //! turned off from the menu.
 use super::*;
-use crate::ui::overlay;
+use crate::ui::{layout::PxRect, overlay, status::Fonts, theme::rgb};
 use aux_render::{AuxKind, AuxRequest, AuxResult, AuxSource};
 use windows::Win32::{
     Graphics::Direct2D::{
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-        D2D1_ELLIPSE, D2D1_LAYER_PARAMETERS,
+        D2D1_LAYER_PARAMETERS, ID2D1SolidColorBrush,
     },
     UI::WindowsAndMessaging::GetCursorPos,
 };
 
-const RADIUS: f32 = 130.0;
+const WIDTH: f32 = 252.0;
+const HEIGHT: f32 = 216.0;
+const FOOTER: f32 = 30.0;
+const RADIUS: f32 = 11.0;
+
+/// The magnified view floats beside the pointer. The source and its projection
+/// need not be at the centre, e.g. when inspecting the last pixel of a photo.
+#[derive(Debug)]
+struct Lens {
+    panel: PxRect,
+    photo: PxRect,
+    source: (f32, f32),
+    focus: (f32, f32),
+    zoom: f32,
+}
+
+impl Lens {
+    fn new(
+        area: RECT,
+        point: POINT,
+        destination: D2D_RECT_F,
+        view_zoom: f32,
+        factor: f32,
+        scale: f32,
+    ) -> Option<Self> {
+        let (x, y) = (point.x as f32, point.y as f32);
+        if !(area.left..area.right).contains(&point.x)
+            || !(area.top..area.bottom).contains(&point.y)
+            || !(destination.left..destination.right).contains(&x)
+            || !(destination.top..destination.bottom).contains(&y)
+        {
+            return None;
+        }
+        let panel = lens_panel(area, point, scale)?;
+        let mut photo = panel.inset(2.0 * scale);
+        photo.bottom = panel.bottom - FOOTER * scale;
+        let zoom = lens_zoom(view_zoom, factor);
+        let source = (
+            (x - destination.left) / view_zoom,
+            (y - destination.top) / view_zoom,
+        );
+        // Keep the detail window filled at the edges. Slide the reticle
+        // towards the edge being inspected instead of enlarging the canvas.
+        let project = |start: f32, end: f32, before: f32, after: f32| {
+            let middle = (start + end) / 2.0;
+            let (before, after) = (before / view_zoom * zoom, after / view_zoom * zoom);
+            let projected = if before + after <= end - start {
+                middle + (before - after) / 2.0
+            } else {
+                middle.clamp(end - after, (start + before).max(end - after))
+            };
+            projected.clamp(start + 12.0 * scale, end - 12.0 * scale)
+        };
+        let focus = (
+            project(
+                photo.left,
+                photo.right,
+                x - destination.left,
+                destination.right - x,
+            ),
+            project(
+                photo.top,
+                photo.bottom,
+                y - destination.top,
+                destination.bottom - y,
+            ),
+        );
+        Some(Self {
+            panel,
+            photo,
+            source,
+            focus,
+            zoom,
+        })
+    }
+
+    fn place(&self, l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+        D2D_RECT_F {
+            left: self.focus.0 + (l - self.source.0) * self.zoom,
+            top: self.focus.1 + (t - self.source.1) * self.zoom,
+            right: self.focus.0 + (r - self.source.0) * self.zoom,
+            bottom: self.focus.1 + (b - self.source.1) * self.zoom,
+        }
+    }
+
+    /// The decoder and painter use the same offset, including near corners.
+    fn sample(&self) -> ((f32, f32), f32) {
+        let (w, h) = (
+            self.photo.right - self.photo.left,
+            self.photo.bottom - self.photo.top,
+        );
+        let center = (
+            self.source.0 + (self.photo.left + w / 2.0 - self.focus.0) / self.zoom,
+            self.source.1 + (self.photo.top + h / 2.0 - self.focus.1) / self.zoom,
+        );
+        (center, w.max(h) / (2.0 * self.zoom))
+    }
+}
+
+/// Prefer the right of the pointer, then the left. On portrait windows move
+/// above or below it. Only shrink the panel when neither axis has room.
+fn lens_panel(area: RECT, point: POINT, scale: f32) -> Option<PxRect> {
+    let margin = (8.0 * scale).round();
+    let gap = (22.0 * scale).round();
+    let (x, y) = (point.x as f32, point.y as f32);
+    let (l, r) = (area.left as f32 + margin, area.right as f32 - margin);
+    let (t, b) = (area.top as f32 + margin, area.bottom as f32 - margin);
+    let (mut w, mut h) = (
+        (WIDTH * scale).round().min(r - l),
+        (HEIGHT * scale).round().min(b - t),
+    );
+    let (right, left) = (r - x - gap, x - l - gap);
+    let (below, above) = (b - y - gap, y - t - gap);
+    let horizontal = right.max(left);
+    let vertical = below.max(above);
+    let sideways = horizontal >= w || (vertical < h && horizontal * h >= vertical * w);
+    if sideways {
+        w = w.min(horizontal);
+    } else {
+        h = h.min(vertical);
+    }
+    if w < 84.0 * scale || h < 76.0 * scale {
+        return None;
+    }
+    let (px, py) = if sideways {
+        let px = if right >= w { x + gap } else { x - gap - w };
+        (px, (y - h / 2.0).round().clamp(t, b - h))
+    } else {
+        let py = if below >= h { y + gap } else { y - gap - h };
+        ((x - w / 2.0).round().clamp(l, r - w), py)
+    };
+    Some(PxRect::new(px, py, px + w, py + h))
+}
+
 /// The wheel moves between these magnifications.
 const STEPS: [f32; 8] = [1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
 /// From here on the pixel under the pointer gets an outline.
@@ -31,9 +164,10 @@ pub(in crate::app::controller) struct Loupe {
     waiting: bool,
 }
 
-/// Magnification on screen. Large photos show at least their real pixels.
+/// Apply each step to native pixels or the current view if already zoomed in.
+/// Clamping after multiplication would make several steps identical on large photos.
 fn lens_zoom(zoom: f32, factor: f32) -> f32 {
-    (zoom * factor).max(1.0).max(zoom)
+    zoom.max(1.0) * factor
 }
 
 /// Image pixels around a point that cover the lens, with a margin to move it.
@@ -129,8 +263,9 @@ impl AppState {
     pub(super) fn move_loupe(&mut self, point: POINT) {
         if let Some(loupe) = &mut self.loupe {
             loupe.point = point;
-            self.request_loupe();
-            self.invalidate();
+            if point.x >= 0 && point.y >= 0 {
+                self.request_loupe();
+            }
         }
     }
 
@@ -155,18 +290,24 @@ impl AppState {
         let Some(destination) = self.calculate_view() else {
             return;
         };
-        let zoom = lens_zoom(self.zoom, self.loupe_factor);
-        let scale = self.chrome_layout().scale;
+        let layout = self.chrome_layout();
+        let area = self.image_area();
         let language = self.lang();
         let (Some(document), Some(loupe)) = (&self.document, &mut self.loupe) else {
             return;
         };
+        let Some(lens) = Lens::new(
+            area,
+            loupe.point,
+            destination,
+            self.zoom,
+            self.loupe_factor,
+            layout.scale,
+        ) else {
+            return;
+        };
         let size = document.view_dimensions();
-        let center = (
-            (loupe.point.x as f32 - destination.left) / self.zoom,
-            (loupe.point.y as f32 - destination.top) / self.zoom,
-        );
-        let reach = RADIUS * scale / zoom;
+        let (center, reach) = lens.sample();
         let Some(needed) = lens_region(center, reach, size) else {
             return;
         };
@@ -222,20 +363,25 @@ impl AppState {
         destination: D2D_RECT_F,
         scale: f32,
     ) {
-        let zoom = lens_zoom(self.zoom, self.loupe_factor);
-        let area = self.image_area();
+        let Some(point) = self.loupe.as_ref().map(|loupe| loupe.point) else {
+            return;
+        };
+        let Some(lens) = Lens::new(
+            self.image_area(),
+            point,
+            destination,
+            self.zoom,
+            self.loupe_factor,
+            scale,
+        ) else {
+            return;
+        };
         let palette = Palette::for_dark(self.settings.is_dark());
         let label = factor_text(self.loupe_factor, self.lang());
         let fonts = self.chrome.fonts(scale);
         let (Some(document), Some(loupe)) = (&self.document, &mut self.loupe) else {
             return;
         };
-        let point = loupe.point;
-        if !(area.left..area.right).contains(&point.x)
-            || !(area.top..area.bottom).contains(&point.y)
-        {
-            return;
-        }
         if loupe.epoch != self.target_epoch {
             loupe.epoch = self.target_epoch;
             loupe.bitmap = None;
@@ -249,118 +395,215 @@ impl AppState {
         {
             loupe.bitmap = gallery::upload(target, detail.current_frame());
         }
-        let (px, py) = (point.x as f32, point.y as f32);
-        let center = (
-            (px - destination.left) / self.zoom,
-            (py - destination.top) / self.zoom,
-        );
-        // From image pixels to the magnified place on screen.
-        let place = |l: f32, t: f32, r: f32, b: f32| D2D_RECT_F {
-            left: px + (l - center.0) * zoom,
-            top: py + (t - center.1) * zoom,
-            right: px + (r - center.0) * zoom,
-            bottom: py + (b - center.1) * zoom,
-        };
-        let mut lens = D2D1_ELLIPSE {
-            radiusX: RADIUS * scale,
-            radiusY: RADIUS * scale,
-            ..Default::default()
-        };
-        (lens.point.X, lens.point.Y) = (px, py);
-        let interpolation = if zoom >= SHARP_ZOOM {
+        let (center, reach) = lens.sample();
+        let sharp = loupe.bitmap.as_ref().zip(detail).filter(|(_, detail)| {
+            lens_region(center, reach, document.view_dimensions())
+                .is_some_and(|region| covers(detail.rendered_region, region))
+        });
+        let interpolation = if lens.zoom >= SHARP_ZOOM {
             D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
         } else {
             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
         };
-        let frame = document.current_frame();
-        let (l, t, r, b) = document.rendered_region;
-        let sx = (r - l) as f32 / frame.width as f32;
-        let sy = (b - t) as f32 / frame.height as f32;
-        let radius = lens.radiusX;
-        overlay::round_shadow(target, px, py, radius, 1.5 * scale);
         let drawn = (|| unsafe {
-            let mask = target.GetFactory()?.CreateEllipseGeometry(&lens)?;
+            let frame = lens.photo.as_rounded((RADIUS - 2.0) * scale);
+            let mask = target
+                .GetFactory()?
+                .CreateRoundedRectangleGeometry(&frame)?;
             let brush = target.CreateSolidColorBrush(&palette.canvas, None)?;
-            target.FillEllipse(&lens, &brush);
             let layer = target.CreateLayer(None)?;
+            overlay::panel(target, &brush, lens.panel, RADIUS * scale, scale);
+            brush.SetColor(&palette.canvas);
+            target.FillRoundedRectangle(&frame, &brush);
             let mut parameters = D2D1_LAYER_PARAMETERS {
-                contentBounds: place_bounds(&lens),
+                contentBounds: lens.photo.as_d2d(),
                 geometricMask: std::mem::ManuallyDrop::new(Some(mask.into())),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 opacity: 1.0,
                 ..Default::default()
             };
-            // The identity matrix.
             (parameters.maskTransform.M11, parameters.maskTransform.M22) = (1.0, 1.0);
             target.PushLayer(&parameters, &layer);
-            for tile in &self.bitmaps {
-                let (x, y) = (
-                    l as f32 + tile.left as f32 * sx,
-                    t as f32 + tile.top as f32 * sy,
-                );
-                let region = place(
-                    x,
-                    y,
-                    x + tile.width as f32 * sx,
-                    y + tile.height as f32 * sy,
-                );
-                target.DrawBitmap(&tile.bitmap, Some(&region), 1.0, interpolation, None);
-            }
-            if let (Some((bitmap, _)), Some(detail)) = (&loupe.bitmap, detail) {
+            // Replace the preview as a whole. Drawing both would apply alpha
+            // twice to translucent pixels and leave a seam during movement.
+            if let Some(((bitmap, _), detail)) = sharp {
                 let (l, t, r, b) = detail.rendered_region;
-                let region = place(l as f32, t as f32, r as f32, b as f32);
+                let region = lens.place(l as f32, t as f32, r as f32, b as f32);
                 target.DrawBitmap(bitmap, Some(&region), 1.0, interpolation, None);
+            } else {
+                let (l, t, r, b) = document.rendered_region;
+                let frame = document.current_frame();
+                let sx = (r - l) as f32 / frame.width as f32;
+                let sy = (b - t) as f32 / frame.height as f32;
+                for tile in &self.bitmaps {
+                    let x = l as f32 + tile.left as f32 * sx;
+                    let y = t as f32 + tile.top as f32 * sy;
+                    let region = lens.place(
+                        x,
+                        y,
+                        x + tile.width as f32 * sx,
+                        y + tile.height as f32 * sy,
+                    );
+                    target.DrawBitmap(&tile.bitmap, Some(&region), 1.0, interpolation, None);
+                }
             }
+            // Clip the pixel outline too. At large zoom a pixel can exceed the lens.
+            lens.draw_focus(target, &brush, scale);
             target.PopLayer();
             std::mem::ManuallyDrop::drop(&mut parameters.geometricMask);
-            if zoom >= MARKED_ZOOM {
-                let (x, y) = (center.0.floor(), center.1.floor());
-                let pixel = place(x, y, x + 1.0, y + 1.0);
-                brush.SetColor(&overlay::color(0, 0.55));
-                target.DrawRectangle(&pixel, &brush, 3.0 * scale, None);
-                brush.SetColor(&overlay::WHITE);
-                target.DrawRectangle(&pixel, &brush, scale, None);
+            if let Some(fonts) = &fonts {
+                lens.draw_footer(target, &brush, fonts, &label);
             }
-            // A white rim with a dark edge reads over dark and light pictures.
-            brush.SetColor(&overlay::color(0, 0.35));
-            let outer = overlay::ellipse(px, py, radius + 1.5 * scale);
-            target.DrawEllipse(&outer, &brush, scale, None);
-            brush.SetColor(&overlay::color(0xffffff, 0.95));
-            target.DrawEllipse(&lens, &brush, 2.0 * scale, None);
             windows::core::Result::Ok(())
         })();
         if let Err(error) = drawn {
             eprintln!("KGen View could not draw the magnifier: {error}");
         }
-        // The magnification under the lens, or above it near the bottom.
-        if let Some(fonts) = fonts {
-            let size = overlay::pill_size(&fonts.value, &label, scale);
-            let gap = 10.0 * scale;
-            let below = py + radius + gap;
-            let top = if below + size.1 > area.bottom as f32 {
-                py - radius - gap - size.1
-            } else {
-                below
-            };
-            let rect = overlay::place(size, px, top, overlay::Anchor::Center);
-            overlay::pill(target, &fonts.value, &label, rect);
+    }
+}
+
+impl Lens {
+    fn draw_focus(&self, target: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, scale: f32) {
+        // Centre hairlines on physical pixels, including at fractional DPI.
+        let (x, y) = (self.focus.0.floor() + 0.5, self.focus.1.floor() + 0.5);
+        let (px, py) = (self.source.0.floor(), self.source.1.floor());
+        let pixel = self.place(px, py, px + 1.0, py + 1.0);
+        let point = |dx: f32, dy: f32| overlay::ellipse(x + dx * scale, y + dy * scale, 0.0).point;
+        for (color, weight) in [(overlay::color(0, 0.65), 3.0), (overlay::WHITE, 1.0)] {
+            unsafe {
+                brush.SetColor(&color);
+                if self.zoom >= MARKED_ZOOM {
+                    target.DrawRectangle(&pixel, brush, weight * scale, None);
+                } else {
+                    for side in [-1.0, 1.0] {
+                        let (a, b) = (side * 4.0, side * 10.0);
+                        target.DrawLine(point(a, 0.0), point(b, 0.0), brush, weight * scale, None);
+                        target.DrawLine(point(0.0, a), point(0.0, b), brush, weight * scale, None);
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_footer(
+        &self,
+        target: &ID2D1HwndRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        fonts: &Fonts,
+        label: &str,
+    ) {
+        let scale = fonts.scale;
+        let bar = PxRect::new(
+            self.panel.left,
+            self.photo.bottom,
+            self.panel.right,
+            self.panel.bottom,
+        );
+        let x = bar.left + 17.0 * scale;
+        let y = (bar.top + bar.bottom) / 2.0 - scale;
+        let glass = overlay::ellipse(x, y, 4.5 * scale);
+        let tip = overlay::ellipse(x + 7.0 * scale, y + 7.0 * scale, 0.0).point;
+        let base = overlay::ellipse(x + 3.0 * scale, y + 3.0 * scale, 0.0).point;
+        unsafe {
+            brush.SetColor(&Palette::for_dark(true).accent);
+            target.DrawEllipse(&glass, brush, 1.6 * scale, None);
+            target.DrawLine(base, tip, brush, 2.0 * scale, None);
+            brush.SetColor(&overlay::WHITE);
+        }
+        let factor = PxRect {
+            left: x + 10.0 * scale,
+            right: x + 42.0 * scale,
+            ..bar
+        };
+        overlay::text(target, brush, &fonts.label, label, factor);
+        let coordinates = format!(
+            "X  {}     Y  {}",
+            self.source.0 as u32, self.source.1 as u32
+        );
+        let width = overlay::text_width(&fonts.outline, &coordinates);
+        let left = bar.right - width - 13.0 * scale;
+        if left > factor.right + 8.0 * scale {
+            unsafe { brush.SetColor(&rgb(0xc8c9ce)) };
+            overlay::text(
+                target,
+                brush,
+                &fonts.outline,
+                &coordinates,
+                PxRect { left, ..bar },
+            );
         }
     }
 }
 
-fn place_bounds(lens: &D2D1_ELLIPSE) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: lens.point.X - lens.radiusX,
-        top: lens.point.Y - lens.radiusY,
-        right: lens.point.X + lens.radiusX,
-        bottom: lens.point.Y + lens.radiusY,
+#[test]
+fn loupe_fits_beside_the_pointer_on_landscape_and_portrait_windows() {
+    for (width, height, scale) in [
+        (1000, 600, 1.0),
+        (340, 620, 1.5),
+        (680, 460, 2.0),
+        (360, 290, 1.0),
+    ] {
+        let area = RECT {
+            left: 0,
+            top: 56,
+            right: width,
+            bottom: 56 + height,
+        };
+        for x in [0, width / 2, width - 1] {
+            for y in [area.top, area.top + height / 2, area.bottom - 1] {
+                let point = POINT { x, y };
+                let panel = lens_panel(area, point, scale).unwrap();
+                assert!(!panel.contains(point));
+                assert!(panel.left >= 0.0 && panel.right <= width as f32);
+                assert!(panel.top >= area.top as f32 && panel.bottom <= area.bottom as f32);
+            }
+        }
+    }
+    assert!(lens_panel(RECT::default(), POINT::default(), 1.0).is_none());
+}
+
+#[test]
+fn loupe_samples_the_shifted_detail_and_maps_the_reticle_to_the_original_pixel() {
+    let area = RECT {
+        left: 0,
+        top: 50,
+        right: 900,
+        bottom: 650,
+    };
+    let image = D2D_RECT_F {
+        left: 50.0,
+        top: 50.0,
+        right: 850.0,
+        bottom: 650.0,
+    };
+    let layout = |x, y| Lens::new(area, POINT { x, y }, image, 0.5, 3.0, 1.0);
+    assert!(layout(49, 50).is_none());
+    assert!(layout(850, 50).is_none());
+    for (x, y) in [(50, 50), (849, 649), (451, 310)] {
+        let lens = layout(x, y).unwrap();
+        let (u, v) = ((x - 50) as f32 * 2.0, (y - 50) as f32 * 2.0);
+        let pixel = lens.place(u, v, u + 1.0, v + 1.0);
+        assert_eq!((pixel.left, pixel.top), lens.focus);
+        assert!(pixel.left >= lens.photo.left && pixel.right <= lens.photo.right);
+        assert!(pixel.top >= lens.photo.top && pixel.bottom <= lens.photo.bottom);
+        let (center, reach) = lens.sample();
+        let (l, t, r, b) = lens_region(center, reach, (1600, 1200)).unwrap();
+        let decoded = lens.place(l as f32, t as f32, r as f32, b as f32);
+        assert!(l == 0 || decoded.left <= lens.photo.left);
+        assert!(t == 0 || decoded.top <= lens.photo.top);
+        assert!(r == 1600 || decoded.right >= lens.photo.right);
+        assert!(b == 1200 || decoded.bottom >= lens.photo.bottom);
     }
 }
 
 #[test]
 fn lens_shows_real_pixels_and_stays_inside_the_image() {
-    assert_eq!(lens_zoom(0.1, 3.0), 1.0);
+    assert_eq!(lens_zoom(0.1, 3.0), 3.0);
     assert_eq!(lens_zoom(1.0, 3.0), 3.0);
+    assert_eq!(lens_zoom(2.0, 3.0), 6.0);
+    for pair in STEPS.windows(2) {
+        assert!(lens_zoom(0.01, pair[0]) < lens_zoom(0.01, pair[1]));
+    }
     assert_eq!((next_step(3.0, true), next_step(3.0, false)), (4.0, 2.0));
     assert_eq!((next_step(16.0, true), next_step(1.5, false)), (16.0, 1.5));
     // Older values between two steps go to the nearest one in that direction.

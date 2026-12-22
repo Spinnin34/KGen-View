@@ -4,7 +4,9 @@ use super::view::visible_region;
 use super::*;
 use crate::ui::{
     layout::PxRect,
-    overlay::{self, Anchor},
+    overlay,
+    status::Fonts,
+    theme::{MenuPalette, rgb},
 };
 use aux_render::{AuxKind, AuxRequest, AuxResult, AuxSource};
 use windows::Win32::{
@@ -13,6 +15,38 @@ use windows::Win32::{
 
 const GAP: i32 = 4;
 type Region = (u32, u32, u32, u32);
+
+/// Keep both names outside the photos, even at the ends of the slider.
+pub(super) fn legend_height(area: PxRect, scale: f32) -> f32 {
+    if area.bottom - area.top >= 136.0 * scale {
+        (38.0 * scale).round()
+    } else {
+        0.0
+    }
+}
+
+fn split_x(area: RECT, fraction: f32) -> i32 {
+    area.left + ((area.right - area.left) as f32 * fraction).round() as i32
+}
+
+fn grip(area: RECT, edge: f32, scale: f32) -> Option<PxRect> {
+    let (width, height) = (
+        (area.right - area.left) as f32,
+        (area.bottom - area.top) as f32,
+    );
+    if width < 60.0 * scale || height < 42.0 * scale {
+        return None;
+    }
+    let margin = 30.0 * scale;
+    let x = edge.clamp(area.left as f32 + margin, area.right as f32 - margin);
+    let top = area.bottom as f32 - 40.0 * scale;
+    Some(overlay::place(
+        (48.0 * scale, 26.0 * scale),
+        x,
+        top,
+        overlay::Anchor::Center,
+    ))
+}
 
 pub(in crate::app::controller) struct Compare {
     /// Position in the list that navigation uses, unless it is a loose file.
@@ -24,9 +58,15 @@ pub(in crate::app::controller) struct Compare {
     epoch: u64,
     /// Part of the width that the open image takes in front of the curtain.
     split: f32,
-    drag: Option<POINT>,
+    drag: Option<Drag>,
     request: u64,
     view: Option<(Region, (u32, u32))>,
+}
+
+struct Drag {
+    last: POINT,
+    /// Keep the line under the same part of the grip when it is picked up.
+    offset: i32,
 }
 
 /// The two halves of the image area.
@@ -125,6 +165,7 @@ impl AppState {
         self.close_gallery();
         self.leave_picker();
         self.close_loupe();
+        self.compare_release();
         let split = self.compare.as_ref().map_or(0.5, |compare| compare.split);
         self.compare_request += 1;
         self.compare = Some(Compare {
@@ -163,12 +204,13 @@ impl AppState {
         );
         self.schedule_view();
         self.update_status(Some(language.pick(
-            "Flechas: otra imagen · V: cortina o en paralelo · Rueda: zoom · Esc: terminar",
-            "Arrows: another image · V: curtain or side by side · Wheel: zoom · Esc: finish",
+            "Flechas  Cambiar B     ·     V  Alternar vista     ·     Rueda  Zoom     ·     Esc  Salir",
+            "Arrows  Change B     ·     V  Switch view     ·     Wheel  Zoom     ·     Esc  Exit",
         )));
     }
 
     pub(super) fn close_compare(&mut self) -> bool {
+        self.compare_release();
         let closed = self.compare.take().is_some();
         if closed {
             self.schedule_view();
@@ -178,6 +220,7 @@ impl AppState {
     }
 
     pub(super) fn toggle_curtain(&mut self) {
+        self.compare_release();
         self.compare_curtain = !self.compare_curtain;
         if self.compare.is_some() {
             self.schedule_view();
@@ -221,32 +264,58 @@ impl AppState {
     }
 
     pub(super) fn compare_press(&mut self, point: POINT, double: bool) -> bool {
-        let area = self.whole_image_area();
-        let Some(compare) = self.compare.as_mut().filter(|_| contains(area, point)) else {
+        let Some(compare) = &self.compare else {
             return false;
         };
+        let area = self.whole_image_area();
+        if !contains(area, point) {
+            return self.chrome_layout().image.contains(point);
+        }
         if double {
             self.set_zoom(ZoomMode::Fit);
             return true;
         }
-        compare.drag = Some(point);
+        let edge = split_x(area, compare.split);
+        let offset = if self.compare_curtain
+            && grip(area, edge as f32, self.chrome_layout().scale)
+                .is_some_and(|handle| handle.contains(point))
+        {
+            point.x - edge
+        } else {
+            0
+        };
+        if let Some(compare) = &mut self.compare {
+            compare.drag = Some(Drag {
+                last: point,
+                offset,
+            });
+        }
         unsafe { SetCapture(self.hwnd) };
         self.compare_drag(point)
     }
 
     /// Moves the curtain, or both images when they are side by side.
     pub(super) fn compare_drag(&mut self, point: POINT) -> bool {
+        if self
+            .compare
+            .as_ref()
+            .is_none_or(|compare| compare.drag.is_none())
+        {
+            return false;
+        }
         let area = self.whole_image_area();
-        let Some(compare) = &mut self.compare else {
+        let Some(Compare {
+            drag: Some(drag),
+            split,
+            ..
+        }) = &mut self.compare
+        else {
             return false;
         };
-        let Some(previous) = compare.drag else {
-            return false;
-        };
-        compare.drag = Some(point);
+        let previous = std::mem::replace(&mut drag.last, point);
         if self.compare_curtain {
             let width = (area.right - area.left).max(1) as f32;
-            compare.split = ((point.x - area.left) as f32 / width).clamp(0.0, 1.0);
+            *split = ((point.x - drag.offset - area.left) as f32 / width).clamp(0.0, 1.0);
         } else if previous != point {
             self.zoom_mode = ZoomMode::Custom;
             self.center.0 -= (point.x - previous.x) as f32 / self.zoom;
@@ -266,6 +335,9 @@ impl AppState {
             unsafe {
                 let _ = ReleaseCapture();
             }
+        }
+        if dragging && self.compare_curtain {
+            self.invalidate();
         }
         dragging
     }
@@ -338,7 +410,7 @@ impl AppState {
         let compare = self.compare.as_ref()?;
         let mut area = self.image_area();
         if self.compare_curtain {
-            area.right = area.left + ((area.right - area.left) as f32 * compare.split) as i32;
+            area.right = split_x(area, compare.split);
         }
         Some(rect_f(area))
     }
@@ -347,16 +419,19 @@ impl AppState {
         &mut self,
         target: &ID2D1HwndRenderTarget,
         destination: D2D_RECT_F,
-        scale: f32,
+        layout: &ChromeLayout,
     ) {
         let (mut area, shift) = self.compare_place();
         let whole = self.whole_image_area();
         let (epoch, curtain) = (self.target_epoch, self.compare_curtain);
+        let scale = layout.scale;
+        let legend_bottom = layout.image.bottom;
+        let fonts = self.chrome.fonts(scale);
         let Some(compare) = &mut self.compare else {
             return;
         };
         if curtain {
-            area.left += ((area.right - area.left) as f32 * compare.split) as i32;
+            area.left = split_x(area, compare.split);
         }
         if compare.epoch != epoch {
             compare.epoch = epoch;
@@ -388,149 +463,168 @@ impl AppState {
                 }
             }
         }
-        let failed = compare.failed;
-        let mut second = compare.name.clone();
-        let (top, bottom) = (whole.top as f32, whole.bottom as f32);
-        let half = GAP as f32 / 2.0;
+        let (split, dragging) = (compare.split, compare.drag.is_some());
         let edge = if curtain {
             area.left as f32
         } else {
             (whole.left + whole.right) as f32 / 2.0
         };
+        let bottom = whole.bottom as f32;
+        if bottom < legend_bottom
+            && let Some(fonts) = &fonts
+        {
+            let bar = PxRect::new(whole.left as f32, bottom, whole.right as f32, legend_bottom);
+            self.draw_compare_legend(target, bar, edge, fonts);
+        }
         if curtain {
-            self.draw_curtain(target, scale, edge, (top, bottom));
+            draw_curtain(
+                target,
+                whole,
+                edge,
+                scale,
+                dragging.then_some(split),
+                fonts.as_ref(),
+            );
         } else {
-            let chrome = Palette::for_dark(self.settings.is_dark()).chrome;
+            let half = GAP as f32 / 2.0;
             self.fill(
                 target,
-                PxRect::new(edge - half, top, edge + half, bottom),
-                chrome,
+                PxRect::new(edge - half, whole.top as f32, edge + half, bottom),
+                Palette::for_dark(self.settings.is_dark()).chrome,
             );
         }
-        if failed {
-            second.push_str(
-                self.lang()
-                    .pick(": no se puede abrir", ": cannot be opened"),
+    }
+
+    fn draw_compare_legend(
+        &self,
+        target: &ID2D1HwndRenderTarget,
+        bar: PxRect,
+        edge: f32,
+        fonts: &Fonts,
+    ) {
+        let Some(compare) = &self.compare else {
+            return;
+        };
+        let dark = self.settings.is_dark();
+        let palette = Palette::for_dark(dark);
+        let colors = MenuPalette::for_dark(dark);
+        let scale = fonts.scale;
+        self.fill(target, bar, palette.chrome);
+        let rule = PxRect::new(
+            bar.left,
+            bar.top,
+            bar.right,
+            bar.top + (2.0 * scale).round(),
+        );
+        self.fill(target, rule, palette.divider);
+        if self.compare_curtain {
+            self.fill(
+                target,
+                PxRect {
+                    right: edge,
+                    ..rule
+                },
+                palette.accent,
             );
         }
+        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&palette.hover, None) }) else {
+            return;
+        };
         let first = self
             .nav_index()
             .map(|index| self.nav_name(index))
             .unwrap_or_default();
-        // Each name sits in the top corner of its own picture.
-        let margin = 12.0 * scale;
-        let (left, right) = (whole.left as f32 + margin, whole.right as f32 - margin);
-        let label = top + margin;
-        if curtain {
-            let (inner_left, inner_right) = (edge - margin, edge + margin);
-            self.draw_name(
-                target,
-                scale,
-                &first,
-                label,
-                Anchor::Left,
-                (left, inner_left),
-            );
-            self.draw_name(
-                target,
-                scale,
-                &second,
-                label,
-                Anchor::Right,
-                (inner_right, right),
-            );
+        let second = if compare.failed {
+            self.lang().pick("No se puede abrir", "Cannot open image")
         } else {
-            let (inner_left, inner_right) = (edge - half - margin, edge + half + margin);
-            self.draw_name(
-                target,
-                scale,
-                &first,
-                label,
-                Anchor::Left,
-                (left, inner_left),
-            );
-            self.draw_name(
-                target,
-                scale,
-                &second,
-                label,
-                Anchor::Left,
-                (inner_right, right),
-            );
+            &compare.name
+        };
+        let y = ((rule.bottom + bar.bottom) / 2.0).round();
+        let width = bar.right - bar.left;
+        let size = (20.0 * scale).min(width * 0.25);
+        let pad = (14.0 * scale).min(width * 0.12);
+        let gap = 9.0 * scale;
+        let room = width / 2.0 - pad - size - 2.0 * gap;
+        for (left, key, name) in [(true, "A", first.as_str()), (false, "B", second)] {
+            let x = if left {
+                bar.left + pad
+            } else {
+                bar.right - pad - size
+            };
+            let badge = PxRect::new(x, y - size / 2.0, x + size, y + size / 2.0);
+            unsafe {
+                brush.SetColor(&rgb(if left { colors.selected } else { colors.hover }));
+                target.FillRoundedRectangle(&badge.as_rounded(4.0 * scale), &brush);
+                brush.SetColor(&rgb(if left {
+                    colors.selected_text
+                } else {
+                    colors.text
+                }));
+            }
+            overlay::text(target, &brush, &fonts.label, key, badge);
+            if let Some((text, w)) = overlay::fit_name(name, &fonts.outline, room) {
+                let x = if left {
+                    badge.right + gap
+                } else {
+                    badge.left - gap - w
+                };
+                let label = PxRect::new(x, rule.bottom, x + w + scale, bar.bottom);
+                unsafe { brush.SetColor(&rgb(colors.text)) };
+                overlay::text(target, &brush, &fonts.outline, &text, label);
+            }
         }
     }
+}
 
-    /// A thin white line with a round grip in the middle, like the
-    /// before-and-after sliders of photo editors.
-    fn draw_curtain(
-        &mut self,
-        target: &ID2D1HwndRenderTarget,
-        scale: f32,
-        x: f32,
-        (top, bottom): (f32, f32),
-    ) {
-        let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&overlay::color(0, 0.3), None) })
-        else {
-            return;
-        };
-        let line = (2.0 * scale).round().max(2.0) / 2.0;
-        let shade = line + scale.max(1.0);
-        unsafe {
-            // The faint edge keeps the line visible over white pictures.
-            target.FillRectangle(
-                &PxRect::new(x - shade, top, x + shade, bottom).as_d2d(),
-                &brush,
-            );
-            brush.SetColor(&overlay::WHITE);
-            target.FillRectangle(
-                &PxRect::new(x - line, top, x + line, bottom).as_d2d(),
-                &brush,
-            );
-        }
-        let (y, radius) = ((top + bottom) / 2.0, 19.0 * scale);
-        overlay::round_shadow(target, x, y, radius, scale);
-        unsafe {
-            target.FillEllipse(&overlay::ellipse(x, y, radius), &brush);
-            brush.SetColor(&overlay::color(0x2b2b2e, 1.0));
-        }
+/// A fine two-tone edge stays legible on both light and dark photos. Put the
+/// handle near the foot of the image, away from the point being compared.
+fn draw_curtain(
+    target: &ID2D1HwndRenderTarget,
+    area: RECT,
+    edge: f32,
+    scale: f32,
+    dragged: Option<f32>,
+    fonts: Option<&Fonts>,
+) {
+    let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&overlay::color(0, 0.36), None) })
+    else {
+        return;
+    };
+    let width = scale.round().max(1.0);
+    let x = (edge - width * 0.5)
+        .round()
+        .min(area.right as f32 - width)
+        .max(area.left as f32);
+    let line = PxRect::new(x, area.top as f32, x + width, area.bottom as f32);
+    let shadow = PxRect {
+        left: x - width,
+        right: x + 2.0 * width,
+        ..line
+    };
+    unsafe {
+        target.FillRectangle(&shadow.as_d2d(), &brush);
+        brush.SetColor(&overlay::WHITE);
+        target.FillRectangle(&line.as_d2d(), &brush);
+    }
+    let Some(rect) = grip(area, edge, scale) else {
+        return;
+    };
+    overlay::panel(target, &brush, rect, 8.0 * scale, scale);
+    let (x, y) = (
+        (rect.left + rect.right) / 2.0,
+        (rect.top + rect.bottom) / 2.0,
+    );
+    unsafe { brush.SetColor(&overlay::WHITE) };
+    if let (Some(fraction), Some(fonts)) = (dragged, fonts) {
+        let percent = format!("{:.0}%", fraction * 100.0);
+        overlay::text(target, &brush, &fonts.label, &percent, rect);
+    } else {
         overlay::chevrons(target, &brush, x, y, scale);
-    }
-
-    /// A file name on glass, anchored at one end of `bounds` and shortened to fit.
-    fn draw_name(
-        &mut self,
-        target: &ID2D1HwndRenderTarget,
-        scale: f32,
-        text: &str,
-        top: f32,
-        anchor: Anchor,
-        (start, end): (f32, f32),
-    ) {
-        let room = end - start;
-        let Some(fonts) = self.chrome.fonts(scale) else {
-            return;
-        };
-        if text.is_empty() || room < 56.0 * scale {
-            return;
+        let tick = PxRect::new(x - scale, y - 6.0 * scale, x + scale, y + 6.0 * scale);
+        unsafe {
+            brush.SetColor(&Palette::for_dark(true).accent);
+            target.FillRoundedRectangle(&tick.as_rounded(scale), &brush);
         }
-        let mut value = text.to_owned();
-        let mut size = overlay::pill_size(&fonts.value, &value, scale);
-        let mut limit = value.chars().count();
-        while size.0 > room && limit > 7 {
-            limit -= 2;
-            value = gallery::shorten(text, limit);
-            size = overlay::pill_size(&fonts.value, &value, scale);
-        }
-        if size.0 > room {
-            return;
-        }
-        let x = if anchor == Anchor::Right { end } else { start };
-        overlay::pill(
-            target,
-            &fonts.value,
-            &value,
-            overlay::place(size, x, top, anchor),
-        );
     }
 }
 
@@ -546,6 +640,36 @@ pub(super) fn rect_f(rect: RECT) -> D2D_RECT_F {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn divider_reaches_both_edges_but_the_grip_stays_visible() {
+        let area = RECT {
+            left: 31,
+            top: 56,
+            right: 832,
+            bottom: 648,
+        };
+        assert_eq!(split_x(area, 0.0), area.left);
+        assert_eq!(split_x(area, 0.5), 432);
+        assert_eq!(split_x(area, 1.0), area.right);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for position in [0.0, 0.01, 0.5, 0.99, 1.0] {
+                let edge = split_x(area, position) as f32;
+                let rect = grip(area, edge, scale).unwrap();
+                assert!(rect.left >= area.left as f32 && rect.right <= area.right as f32);
+                assert!(rect.top > (area.top + area.bottom) as f32 / 2.0);
+                assert!(rect.bottom < area.bottom as f32);
+            }
+        }
+        assert!(grip(RECT::default(), 0.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn comparison_only_reserves_the_legend_when_the_photos_fit() {
+        let area = PxRect::new(0.0, 56.0, 400.0, 300.0);
+        assert_eq!(legend_height(area, 1.5), 57.0);
+        assert_eq!(legend_height(area, 2.0), 0.0);
+    }
 
     #[test]
     fn versions_of_an_image_overlap_at_any_resolution() {

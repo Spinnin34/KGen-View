@@ -186,7 +186,7 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_SETCURSOR
             if loword(lparam.0 as usize) == HTCLIENT as u16
                 && wparam.0 == hwnd.0 as usize
-                && state.picker_cursor() =>
+                && state.image_cursor() =>
         {
             LRESULT(1)
         }
@@ -383,7 +383,7 @@ pub(super) unsafe extern "system" fn window_proc(
             if state.compare_drag(point) {
                 return LRESULT(0);
             }
-            state.gallery_hover(point);
+            let gallery_changed = state.gallery_hover(point);
             state.move_loupe(point);
             state.hover_color(point);
             let pdf_changed = state.pdf_is_active() && state.pdf_toolbar_hover(point);
@@ -399,7 +399,12 @@ pub(super) unsafe extern "system" fn window_proc(
             let menu_changed = state.chrome.menu.update_hover(&layout, point);
             let toolbar_changed =
                 !state.pdf_is_active() && state.chrome.toolbar.update_hover(&layout, point);
-            if menu_changed || toolbar_changed || pdf_changed {
+            if menu_changed
+                || toolbar_changed
+                || pdf_changed
+                || gallery_changed
+                || state.loupe.is_some()
+            {
                 unsafe {
                     if !was_hovered {
                         let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -491,10 +496,17 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_MOUSELEAVE => {
             let pdf_changed =
                 state.pdf_is_active() && state.pdf_toolbar_hover(POINT { x: -1, y: -1 });
-            state.gallery_hover(POINT { x: -1, y: -1 });
+            let outside = POINT { x: -1, y: -1 };
+            let gallery_changed = state.gallery_hover(outside);
+            state.move_loupe(outside);
             let menu = state.chrome.menu.hovered.take();
             let toolbar = state.chrome.toolbar.hovered.take();
-            if menu.is_some() || toolbar.is_some() || pdf_changed {
+            if menu.is_some()
+                || toolbar.is_some()
+                || pdf_changed
+                || gallery_changed
+                || state.loupe.is_some()
+            {
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
