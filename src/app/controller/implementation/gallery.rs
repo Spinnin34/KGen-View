@@ -71,6 +71,10 @@ struct Thumb {
 pub(in crate::app::controller) struct Gallery {
     pub(super) open: bool,
     scroll: f32,
+    scrolling: Option<Motion>,
+    reveal: Option<Motion>,
+    strip_index: Option<f32>,
+    sliding: Option<Motion>,
     selected: usize,
     hovered: Option<Hit>,
     style: GridStyle,
@@ -85,7 +89,11 @@ impl Gallery {
     pub(super) fn new() -> Self {
         Self {
             open: false,
-            scroll: 0.0,
+            scroll: 0.,
+            scrolling: None,
+            reveal: None,
+            strip_index: None,
+            sliding: None,
             selected: 0,
             hovered: None,
             style: GridStyle::Mosaic,
@@ -366,6 +374,8 @@ impl AppState {
             self.close_loupe();
             self.leave_picker();
             self.gallery.open = true;
+            self.gallery.scrolling = None;
+            self.gallery.reveal = Some(Motion::new(0.35, 1., 0.19));
             self.gallery.selected = self.nav_index().unwrap_or(0);
             self.gallery.hovered = None;
             self.gallery.scroll = self.grid().centre(self.gallery.selected);
@@ -400,6 +410,8 @@ impl AppState {
                 .rows(self.gallery.scroll)
                 .contains(&self.gallery.selected);
             self.gallery.style = style;
+            self.gallery.scrolling = None;
+            self.gallery.reveal = Some(Motion::new(0.45, 1., 0.16));
             self.gallery.hovered = None;
             let grid = self.grid();
             let scroll = grid.clamp(row * grid.pitch());
@@ -462,6 +474,7 @@ impl AppState {
     pub(super) fn select_gallery_item(&mut self, index: usize) {
         self.gallery.hovered = None;
         self.gallery.selected = index.min(self.nav_len().saturating_sub(1));
+        self.gallery.scrolling = None;
         self.gallery.scroll = self
             .grid()
             .reveal(self.gallery.scroll, self.gallery.selected);
@@ -510,7 +523,8 @@ impl AppState {
         }
         let grid = self.grid();
         let step = f32::from(delta) / 120.0 * grid.pitch() * 0.75;
-        self.gallery.scroll = grid.clamp(self.gallery.scroll - step);
+        let goal = grid.clamp(self.gallery.scrolling.map_or(self.gallery.scroll, |m| m.to) - step);
+        self.gallery.scrolling = Some(Motion::new(self.gallery.scroll, goal, 0.18));
         self.gallery.hovered = None;
         self.invalidate();
         true
@@ -542,7 +556,13 @@ impl AppState {
             layout.image.bottom + height,
         );
         let cell = STRIP_CELL * layout.scale;
-        let origin = strip_origin(area, cell, self.nav_len(), self.nav_index().unwrap_or(0));
+        let index = self
+            .gallery
+            .strip_index
+            .unwrap_or(self.nav_index().unwrap_or(0) as f32);
+        let start = strip_origin(area, cell, self.nav_len(), index.floor() as usize);
+        let end = strip_origin(area, cell, self.nav_len(), index.ceil() as usize);
+        let origin = start + (end - start) * index.fract();
         Some((area, cell, origin))
     }
 
@@ -636,6 +656,20 @@ impl AppState {
         }
         let current = self.nav_index();
         if self.gallery.open {
+            if let Some(m) = self.gallery.scrolling.take() {
+                let (y, running) = m.sample();
+                self.gallery.scroll = y;
+                if running {
+                    self.gallery.scrolling = Some(m);
+                    self.motion_frame();
+                }
+            }
+            if self.gallery.reveal.is_some_and(|m| m.sample().1) {
+                self.motion_frame()
+            } else {
+                self.gallery.reveal = None
+            }
+
             let grid = Grid::new(layout.image, layout.scale, count, self.gallery.style);
             self.gallery.selected = self.gallery.selected.min(count - 1);
             self.gallery.scroll = grid.clamp(self.gallery.scroll);
@@ -661,7 +695,27 @@ impl AppState {
             let behind = visible.start.saturating_sub(grid.columns)..visible.start;
             self.request_visible_tags(visible.clone().chain(ahead.clone()));
             self.request_thumbnails(visible.chain(ahead).chain(behind));
-        } else if let Some((area, cell, origin)) = self.strip() {
+        } else if self.strip_height(layout.scale) > 0. {
+            let goal = current.unwrap_or(0) as f32;
+            let position = self.gallery.strip_index.unwrap_or(goal);
+            if self.gallery.sliding.map_or(position, |m| m.to) != goal {
+                let start = position.clamp(goal - 4., goal + 4.);
+                self.gallery.sliding = Some(Motion::new(start, goal, 0.20));
+            }
+            let mut active = goal;
+            if let Some(m) = self.gallery.sliding.take() {
+                let (index, running) = m.sample();
+                active = index;
+                if running {
+                    self.gallery.sliding = Some(m);
+                    self.motion_frame();
+                }
+            }
+            self.gallery.strip_index = Some(active);
+            let Some((area, cell, origin)) = self.strip() else {
+                return;
+            };
+
             unsafe { target.PushAxisAlignedClip(&area.as_d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
             self.fill(
                 target,
@@ -686,7 +740,26 @@ impl AppState {
             for index in first..last {
                 let left = (origin + index as f32 * cell + (cell - thumb) / 2.0).round();
                 let slot = PxRect::new(left, top, left + thumb, top + thumb);
-                self.draw_strip_cell(target, layout.scale, index, slot, current == Some(index));
+                self.draw_strip_cell(
+                    target,
+                    layout.scale,
+                    index,
+                    slot,
+                    (1. - (index as f32 - active).abs()).max(0.),
+                );
+            }
+            if let Ok(brush) = unsafe { target.CreateSolidColorBrush(&palette.accent, None) } {
+                let left = (origin + active * cell + (cell - thumb) / 2.).round();
+                let ring =
+                    PxRect::new(left, top, left + thumb, top + thumb).inset(-3. * layout.scale);
+                unsafe {
+                    target.DrawRoundedRectangle(
+                        &ring.as_rounded(7. * layout.scale),
+                        &brush,
+                        2. * layout.scale,
+                        None,
+                    );
+                }
             }
             unsafe { target.PopAxisAlignedClip() };
             let middle = current.unwrap_or(first);
@@ -831,18 +904,22 @@ impl AppState {
         let selected = self.gallery.selected == index;
         let hovered = self.gallery.hovered == Some(Hit::Image(index));
         let active = selected || hovered;
-        let frame = grid.picture(cell);
+        let mut frame = grid.picture(cell);
+        let opacity = self.gallery.reveal.map_or(1., |m| m.sample().0);
+        let shift = (8. * scale * (1. - opacity)).round();
+        frame.top += shift;
+        frame.bottom += shift;
         let radius = CORNER * scale;
         let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&palette.chrome, None) }) else {
             return;
         };
-        // One aligned frame for every thumbnail, including transparent images,
-        // missing previews and icons too small to fill the frame.
-        unsafe { target.FillRoundedRectangle(&frame.as_rounded(radius), &brush) };
         if let Some((bitmap, width, height)) = self.gallery.bitmap(target, &path) {
             let size = (width, height);
-            let (shown, crop) = thumbnail_placement(grid.style, size, frame, scale);
-            overlay::picture(target, &bitmap, size, shown, crop, radius, 1.0);
+            let shown = thumbnail_placement(size, frame, scale);
+            if grid.style == GridStyle::Mosaic {
+                frame = shown;
+            }
+            overlay::picture(target, &bitmap, size, shown, None, radius, opacity);
         } else if self
             .gallery
             .thumbs
@@ -882,12 +959,16 @@ impl AppState {
                 unsafe { brush.SetColor(&rgb(color)) };
                 Some(PxRect::new(
                     cell.left + scale,
-                    frame.bottom + 5.0 * scale,
+                    frame.bottom - shift + 5.0 * scale,
                     cell.right - scale,
                     cell.bottom,
                 ))
             }
-            GridStyle::Mosaic if active && frame.bottom - frame.top >= 60.0 * scale => {
+            GridStyle::Mosaic
+                if active
+                    && frame.right - frame.left >= 78. * scale
+                    && frame.bottom - frame.top >= 60.0 * scale =>
+            {
                 shade_caption(target, frame, scale);
                 unsafe { brush.SetColor(&overlay::WHITE) };
                 Some(PxRect::new(
@@ -962,7 +1043,7 @@ impl AppState {
         scale: f32,
         index: usize,
         slot: PxRect,
-        current: bool,
+        emphasis: f32,
     ) {
         let Some(path) = self.nav_path(index) else {
             return;
@@ -972,20 +1053,10 @@ impl AppState {
         let Ok(brush) = (unsafe { target.CreateSolidColorBrush(&palette.accent, None) }) else {
             return;
         };
-        if current {
-            unsafe {
-                target.DrawRoundedRectangle(
-                    &slot.inset(-3.0 * scale).as_rounded(7.0 * scale),
-                    &brush,
-                    2.0 * scale,
-                    None,
-                );
-            }
-        }
         if let Some((bitmap, width, height)) = self.gallery.bitmap(target, &path) {
             let crop = overlay::cover((width, height), slot);
             // The others step back so the open image stands out.
-            let opacity = if current || hovered { 1.0 } else { 0.6 };
+            let opacity = if hovered { 1.0 } else { 0.6 + 0.4 * emphasis };
             overlay::picture(
                 target,
                 &bitmap,
@@ -1030,12 +1101,7 @@ impl AppState {
     }
 }
 
-fn thumbnail_placement(
-    style: GridStyle,
-    size: (f32, f32),
-    frame: PxRect,
-    scale: f32,
-) -> (PxRect, Option<PxRect>) {
+fn thumbnail_placement(size: (f32, f32), frame: PxRect, scale: f32) -> PxRect {
     let (width, height) = size;
     if width.max(height) < 96.0 {
         let (x, y) = (
@@ -1049,11 +1115,9 @@ fn thumbnail_placement(
             (x + w).min(frame.right),
             (y + h).min(frame.bottom),
         );
-        (overlay::fit(size, area), None)
-    } else if style == GridStyle::Mosaic {
-        (frame, Some(overlay::cover(size, frame)))
+        overlay::fit(size, area)
     } else {
-        (overlay::fit(size, frame), None)
+        overlay::fit(size, frame)
     }
 }
 
@@ -1178,21 +1242,19 @@ mod tests {
     }
 
     #[test]
-    fn mosaic_crops_portraits_symmetrically_and_details_keeps_the_whole_photo() {
-        let frame = PxRect::new(0.0, 0.0, 180.0, 120.0);
-        let photo = (100.0, 200.0);
-        let (shown, crop) = thumbnail_placement(GridStyle::Mosaic, photo, frame, 1.0);
-        assert_eq!(shown, frame);
-        let crop = crop.unwrap();
-        assert_eq!((crop.left, crop.right), (0.0, 100.0));
-        assert!((crop.top + crop.bottom - 200.0).abs() < 0.001);
+    fn mosaic_keeps_portraits_panoramas_and_icons_whole() {
+        let frame = PxRect::new(0., 0., 180., 120.);
         assert_eq!(
-            thumbnail_placement(GridStyle::Details, photo, frame, 1.0),
-            (PxRect::new(60.0, 0.0, 120.0, 120.0), None)
+            thumbnail_placement((100., 200.), frame, 1.),
+            PxRect::new(60., 0., 120., 120.)
         );
         assert_eq!(
-            thumbnail_placement(GridStyle::Mosaic, (32.0, 32.0), frame, 1.0),
-            (PxRect::new(74.0, 44.0, 106.0, 76.0), None)
+            thumbnail_placement((360., 80.), frame, 1.),
+            PxRect::new(0., 40., 180., 80.)
+        );
+        assert_eq!(
+            thumbnail_placement((32., 32.), frame, 1.),
+            PxRect::new(74., 44., 106., 76.)
         );
     }
 

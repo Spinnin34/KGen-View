@@ -206,6 +206,27 @@ impl AppState {
                     .document
                     .as_ref()
                     .is_some_and(|current| current.original_size != document.original_size);
+                // Keep the already uploaded whole frame when switching to a detail.
+                // Move ownership so a later CopyFromMemory cannot overwrite it.
+                let (w, h) = document.view_dimensions();
+                if document.rendered_region == (0, 0, w, h) {
+                    self.overview = None;
+                } else if let Some(old) = &self.document
+                    && old.rendered_region == (0, 0, w, h)
+                    && old.frame_index == document.frame_index
+                    && !self.bitmap_dirty
+                    && !self.bitmaps.is_empty()
+                    && self.adjust_preview.is_none()
+                {
+                    self.overview = Some(Overview {
+                        id: old.id,
+                        revision: old.revision,
+                        page: old.frame_index,
+                        epoch: self.target_epoch,
+                        size: self.bitmap_size,
+                        tiles: std::mem::take(&mut self.bitmaps),
+                    });
+                }
                 self.document = Some(document);
                 if self.adjust_window.0.is_null() {
                     // The new pixels already carry the applied change.

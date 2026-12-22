@@ -89,6 +89,8 @@ impl AppState {
         } else {
             path.canonicalize().unwrap_or(path)
         };
+        self.zoom_motion = None;
+        self.overview = None;
         self.generation = self.generation.wrapping_add(1);
         self.load_started = Some(started);
         self.loading_path = Some(path.clone());

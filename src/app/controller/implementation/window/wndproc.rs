@@ -752,7 +752,9 @@ pub(super) unsafe extern "system" fn window_proc(
             {
                 return LRESULT(0);
             }
-            if wparam.0 == TIMER_RESIZE {
+            if wparam.0 == TIMER_MOTION {
+                state.advance_motion();
+            } else if wparam.0 == TIMER_RESIZE {
                 if state
                     .resize_finished
                     .is_some_and(|end| end.elapsed() >= Duration::from_millis(180))

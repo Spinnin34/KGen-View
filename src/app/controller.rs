@@ -187,6 +187,7 @@ const TIMER_WHEEL_NAVIGATION: usize = 7;
 const TIMER_VIDEO_PREFERENCES: usize = 8;
 const TIMER_UPDATE_CHECK: usize = 9;
 const TIMER_REMOTE_ORIGINAL: usize = 10;
+const TIMER_MOTION: usize = 1742;
 const TIMER_FADE: usize = 72;
 const REMOTE_ORIGINAL_DELAY_MS: u32 = 420;
 const FOLDER_REFRESH_INTERVAL_MS: u32 = 5_000;
@@ -243,6 +244,15 @@ struct ArchiveFallback {
 }
 
 type ViewKey = (u64, u64, usize, (u32, u32, u32, u32), (u32, u32));
+
+struct Overview {
+    id: crate::imaging::DocumentId,
+    revision: u64,
+    page: usize,
+    epoch: u64,
+    size: (u32, u32),
+    tiles: Vec<BitmapTile>,
+}
 
 struct BitmapTile {
     bitmap: ID2D1Bitmap,
@@ -382,6 +392,9 @@ struct AppState {
     zoom_mode: ZoomMode,
     history: history::History,
     session_view: Option<history::SavedView>,
+    motion_pending: bool,
+    zoom_motion: Option<(Motion, Option<(f32, f32)>)>,
+    overview: Option<Overview>,
     zoom: f32,
     center: (f32, f32),
     selection_start: Option<POINT>,
@@ -408,6 +421,40 @@ struct AppState {
         serde_json::Value,
         std::sync::mpsc::Sender<serde_json::Value>,
     )>,
+}
+
+#[derive(Clone, Copy)]
+struct Motion {
+    start: Instant,
+    from: f32,
+    to: f32,
+    seconds: f32,
+}
+
+impl Motion {
+    fn new(from: f32, to: f32, seconds: f32) -> Self {
+        Self {
+            start: Instant::now(),
+            from,
+            to,
+            seconds,
+        }
+    }
+    fn sample(self) -> (f32, bool) {
+        self.at(self.start.elapsed().as_secs_f32())
+    }
+    fn at(self, seconds: f32) -> (f32, bool) {
+        let t = (seconds / self.seconds).min(1.0);
+        (self.to + (self.from - self.to) * (1.0 - t).powi(3), t < 1.0)
+    }
+}
+
+#[test]
+fn motion_eases_out_and_stops_exactly() {
+    let m = Motion::new(0., 80., 1.);
+    assert_eq!(m.at(0.), (0., true));
+    assert_eq!(m.at(0.5), (70., true));
+    assert_eq!(m.at(1.2), (80., false));
 }
 
 mod implementation;

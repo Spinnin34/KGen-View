@@ -227,6 +227,56 @@ impl AppState {
         }
     }
 
+    // Paint only newly exposed bands. Drawing behind translucent detail
+    // would apply its alpha twice.
+    fn draw_exposed(&self, target: &ID2D1HwndRenderTarget, d: D2D_RECT_F, canvas: D2D_RECT_F) {
+        let (Some(base), Some(doc)) = (&self.overview, &self.document) else {
+            return;
+        };
+        if base.id != doc.id
+            || base.revision != doc.revision
+            || base.page != doc.frame_index
+            || base.epoch != self.target_epoch
+        {
+            return;
+        }
+        let (l, t, r, b) = doc.rendered_region;
+        let detail = D2D_RECT_F {
+            left: d.left + l as f32 * self.zoom,
+            top: d.top + t as f32 * self.zoom,
+            right: d.left + r as f32 * self.zoom,
+            bottom: d.top + b as f32 * self.zoom,
+        };
+        let sx = (d.right - d.left) / base.size.0 as f32;
+        let sy = (d.bottom - d.top) / base.size.1 as f32;
+        for band in exposed_bands(d, detail) {
+            let Some(clip) = visible_image(band, canvas) else {
+                continue;
+            };
+            unsafe { target.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED) };
+            for tile in &base.tiles {
+                let rect = D2D_RECT_F {
+                    left: d.left + tile.left as f32 * sx,
+                    top: d.top + tile.top as f32 * sy,
+                    right: d.left + (tile.left + tile.width) as f32 * sx,
+                    bottom: d.top + (tile.top + tile.height) as f32 * sy,
+                };
+                if visible_image(rect, clip).is_some() {
+                    unsafe {
+                        target.DrawBitmap(
+                            &tile.bitmap,
+                            Some(&rect),
+                            1.,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            None,
+                        )
+                    };
+                }
+            }
+            unsafe { target.PopAxisAlignedClip() };
+        }
+    }
+
     /// Where each part of the open image goes on screen.
     pub(super) fn tile_places(
         &self,
@@ -350,6 +400,7 @@ impl AppState {
                     unsafe { target.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED) };
                 }
                 let fading = clip.is_none() && self.push_fade(&target);
+                self.draw_exposed(&target, destination, layout.image.as_d2d());
                 for (tile, region) in self.tile_places(destination) {
                     unsafe {
                         target.DrawBitmap(
@@ -570,6 +621,54 @@ fn resize_overlay(target: &ID2D1HwndRenderTarget, area: D2D_RECT_F, t: f32, fade
         );
         unsafe { target.FillRoundedRectangle(&rect.as_rounded(radius * scale), &brush) };
     }
+}
+
+fn exposed_bands(full: D2D_RECT_F, detail: D2D_RECT_F) -> [D2D_RECT_F; 4] {
+    [
+        D2D_RECT_F {
+            bottom: detail.top,
+            ..full
+        },
+        D2D_RECT_F {
+            top: detail.bottom,
+            ..full
+        },
+        D2D_RECT_F {
+            left: full.left,
+            right: detail.left,
+            ..detail
+        },
+        D2D_RECT_F {
+            left: detail.right,
+            right: full.right,
+            ..detail
+        },
+    ]
+}
+
+#[test]
+fn overview_fills_only_missing_pixels() {
+    let full = D2D_RECT_F {
+        left: 0.,
+        top: 0.,
+        right: 100.,
+        bottom: 100.,
+    };
+    let crop = D2D_RECT_F {
+        left: 5.,
+        top: 10.,
+        right: 95.,
+        bottom: 70.,
+    };
+    let bands = exposed_bands(full, crop);
+    assert!(bands.iter().all(|b| visible_image(*b, crop).is_none()));
+    assert_eq!(
+        bands
+            .iter()
+            .map(|b| (b.right - b.left) * (b.bottom - b.top))
+            .sum::<f32>(),
+        4600.
+    );
 }
 
 fn visible_image(image: D2D_RECT_F, canvas: D2D_RECT_F) -> Option<D2D_RECT_F> {

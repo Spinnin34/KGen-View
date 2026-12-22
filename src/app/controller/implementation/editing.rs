@@ -403,6 +403,7 @@ impl AppState {
     }
 
     pub(super) fn set_zoom(&mut self, mode: ZoomMode) {
+        self.zoom_motion = None;
         self.zoom_mode = mode;
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
@@ -437,8 +438,47 @@ impl AppState {
                     point.y as f32 - (area.top + area.bottom) as f32 / 2.0,
                 )
             });
+        if self.view_pending {
+            // A pending crop predates this gesture. Keep the current frame.
+            self.view_request = self.view_request.wrapping_add(1);
+            self.view_pending = false;
+            self.view_key = None;
+        }
+        let goal = (self.zoom_motion.map_or(self.zoom, |(m, _)| m.to) * factor).clamp(0.01, 64.0);
+        let first = self.zoom + (goal - self.zoom) * 0.22;
+        self.zoom_motion = Some((Motion::new(first, goal, 0.115), offset));
+        self.apply_zoom(first, offset);
+        self.motion_frame();
+    }
+
+    pub(super) fn motion_frame(&mut self) {
+        // Repeated paints and wheel events must not postpone the next tick.
+        if !self.motion_pending {
+            self.motion_pending = unsafe { SetTimer(Some(self.hwnd), TIMER_MOTION, 13, None) } != 0;
+        }
+    }
+
+    pub(super) fn advance_motion(&mut self) {
+        self.motion_pending = false;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_MOTION);
+        }
+        if let Some((motion, offset)) = self.zoom_motion.take()
+            && matches!(self.zoom_mode, ZoomMode::Custom)
+        {
+            let (zoom, running) = motion.sample();
+            self.apply_zoom(zoom, offset);
+            if running {
+                self.zoom_motion = Some((motion, offset));
+                self.motion_frame();
+            }
+        }
+        self.invalidate();
+    }
+
+    fn apply_zoom(&mut self, zoom: f32, offset: Option<(f32, f32)>) {
         let old_zoom = self.zoom;
-        self.zoom = (self.zoom * factor).clamp(0.01, 64.0);
+        self.zoom = zoom;
         if let Some((x, y)) = offset {
             let zoom_adjustment = 1.0 / old_zoom - 1.0 / self.zoom;
             self.center.0 += x * zoom_adjustment;

@@ -147,8 +147,6 @@ fn lens_panel(area: RECT, point: POINT, scale: f32) -> Option<PxRect> {
 
 /// The wheel moves between these magnifications.
 const STEPS: [f32; 8] = [1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
-/// From here on the pixel under the pointer gets an outline.
-const MARKED_ZOOM: f32 = 10.0;
 /// From here on each pixel is large enough to see its edges.
 const SHARP_ZOOM: f32 = 4.0;
 
@@ -447,8 +445,6 @@ impl AppState {
                     target.DrawBitmap(&tile.bitmap, Some(&region), 1.0, interpolation, None);
                 }
             }
-            // Clip the pixel outline too. At large zoom a pixel can exceed the lens.
-            lens.draw_focus(target, &brush, scale);
             target.PopLayer();
             std::mem::ManuallyDrop::drop(&mut parameters.geometricMask);
             if let Some(fonts) = &fonts {
@@ -463,28 +459,6 @@ impl AppState {
 }
 
 impl Lens {
-    fn draw_focus(&self, target: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, scale: f32) {
-        // Centre hairlines on physical pixels, including at fractional DPI.
-        let (x, y) = (self.focus.0.floor() + 0.5, self.focus.1.floor() + 0.5);
-        let (px, py) = (self.source.0.floor(), self.source.1.floor());
-        let pixel = self.place(px, py, px + 1.0, py + 1.0);
-        let point = |dx: f32, dy: f32| overlay::ellipse(x + dx * scale, y + dy * scale, 0.0).point;
-        for (color, weight) in [(overlay::color(0, 0.65), 3.0), (overlay::WHITE, 1.0)] {
-            unsafe {
-                brush.SetColor(&color);
-                if self.zoom >= MARKED_ZOOM {
-                    target.DrawRectangle(&pixel, brush, weight * scale, None);
-                } else {
-                    for side in [-1.0, 1.0] {
-                        let (a, b) = (side * 4.0, side * 10.0);
-                        target.DrawLine(point(a, 0.0), point(b, 0.0), brush, weight * scale, None);
-                        target.DrawLine(point(0.0, a), point(0.0, b), brush, weight * scale, None);
-                    }
-                }
-            }
-        }
-    }
-
     fn draw_footer(
         &self,
         target: &ID2D1HwndRenderTarget,
