@@ -1,7 +1,7 @@
 //! The only thread that talks to PDFium.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{
@@ -15,17 +15,19 @@ use pdfium_render::prelude::{
     PdfAction, PdfBitmap, PdfBitmapFormat, PdfBookmark as Bookmark, PdfColor, PdfDestination,
     PdfDestinationViewSettings, PdfDocument, PdfDocumentMetadataTagType, PdfFormFieldCommon,
     PdfFormFieldOptions, PdfPage, PdfPageAnnotationCommon, PdfPageAnnotationType, PdfPageIndex,
-    PdfPageRenderRotation, PdfPoints, PdfQuadPoints, PdfRect, PdfRenderConfig, Pdfium, PdfiumError,
-    PdfiumInternalError,
+    PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon, PdfPageRenderRotation, PdfPoints,
+    PdfQuadPoints, PdfRect, PdfRenderConfig, Pdfium, PdfiumError, PdfiumInternalError,
 };
 
 use super::{
-    LinkTarget, MAX_RASTER_PIXELS, PageColors, PageDetails, PageRect, PageSize, PdfBookmark,
-    PdfCommand, PdfEvent, PdfField, PdfFieldKind, PdfLink, PdfMatch, PdfMetadata, PdfOpenInfo,
-    PdfTarget, PdfTask, PdfTextChar, Pixels, RasterRequest, Shared, TextPosition, Wanted,
+    LinkTarget, MARK_COLORS, MAX_RASTER_PIXELS, PageColors, PageDetails, PageRect, PageSize,
+    PdfBookmark, PdfCommand, PdfEvent, PdfField, PdfFieldKind, PdfLink, PdfMark, PdfMatch,
+    PdfMetadata, PdfOpenInfo, PdfTarget, PdfTask, PdfTextChar, Pixels, RasterRequest, Shared,
+    TextPosition, Wanted,
     forms::{self, FieldEdit},
     geometry::PageSpace,
     line_rects,
+    night::{self, NightPage},
     print::PrintJob,
     search::{Needle, snippet},
 };
@@ -43,7 +45,6 @@ const MAX_FIELD_BYTES: usize = 32_768;
 const MAX_BOOKMARKS: usize = 5000;
 const MAX_MATCHES: usize = 5000;
 const EXPORT_DPI: f32 = 200.0;
-const HIGHLIGHT_COLOR: PdfColor = PdfColor::new(255, 214, 51, 255);
 
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 
@@ -65,6 +66,7 @@ pub(super) fn run(receiver: &Receiver<(u64, PdfCommand)>, shared: &Shared) {
         password: None,
         search: None,
         prints: VecDeque::new(),
+        nights: HashMap::new(),
     };
     loop {
         // Orders go first, then what is on screen, and the long tasks fill the gaps.
@@ -100,6 +102,8 @@ struct Worker<'a> {
     password: Option<String>,
     search: Option<SearchJob>,
     prints: VecDeque<PrintJob>,
+    /// How the pages change for the night mode.
+    nights: HashMap<usize, NightPage>,
 }
 
 const NO_DOCUMENT: &str = "No hay un PDF abierto.";
@@ -117,6 +121,7 @@ impl Worker<'_> {
 
     fn close(&mut self) {
         self.search = None;
+        self.nights.clear();
         // Pages that still have to be printed keep the document open.
         let document = self.document.take();
         if let Some(job) = self.prints.iter_mut().rfind(|job| job.document.is_none()) {
@@ -222,10 +227,9 @@ impl Worker<'_> {
                 annotation,
                 edit,
             } => PdfEvent::FieldChanged(self.edit_field(page, annotation, &edit)),
-            PdfCommand::Highlight { start, end, add } => PdfEvent::Highlighted(
+            PdfCommand::Highlight { start, end, color } => PdfEvent::Highlighted(
                 self.open_document()
-                    .and_then(|document| highlight(document, start, end, add))
-                    .map(|()| add),
+                    .and_then(|document| highlight(document, start, end, color)),
             ),
             PdfCommand::Save(path) => {
                 let result = self.save(&path);
@@ -308,7 +312,7 @@ impl Worker<'_> {
         let event = match wanted {
             Wanted::Raster(request) => PdfEvent::Rendered {
                 request,
-                result: render_page(document, &request),
+                result: render_page(document, &request, &mut self.nights),
             },
             Wanted::Details { page, revision } => PdfEvent::Details {
                 page,
@@ -663,9 +667,10 @@ fn page_details(document: &Document, index: usize) -> Result<PageDetails, String
             continue;
         };
         if annotation.annotation_type() == PdfPageAnnotationType::Highlight {
-            details
-                .highlights
-                .extend(highlight_rects(&annotation, &space));
+            details.marks.push(PdfMark {
+                rects: highlight_rects(&annotation, &space),
+                color: None,
+            });
             continue;
         }
         let (Some(field), Ok(rect)) = (annotation.as_form_field(), annotation.bounds()) else {
@@ -711,6 +716,7 @@ fn page_details(document: &Document, index: usize) -> Result<PageDetails, String
             rect: display_rect(&space, &rect),
         });
     }
+    find_mark_colors(&page, &mut details.marks);
     Ok(details)
 }
 
@@ -765,21 +771,68 @@ fn rotation(quarters: u16) -> PdfPageRenderRotation {
     }
 }
 
-fn render_page(document: &Document, request: &RasterRequest) -> Result<Pixels, String> {
+fn render_page(
+    document: &Document,
+    request: &RasterRequest,
+    nights: &mut HashMap<usize, NightPage>,
+) -> Result<Pixels, String> {
     let page = get_page(document, request.page)?;
     let (left, top, width, height) =
         request
             .region
             .unwrap_or((0, 0, request.size.0, request.size.1));
-    render(
+    let mut pixels = render(
         &page,
         request.size,
         (left, top),
         (width, height),
         request.quarters,
-        request.colors,
         false,
-    )
+    )?;
+    let kept = if request.colors == PageColors::Night {
+        nights
+            .entry(request.page)
+            .or_insert_with(|| night_page(&page))
+            .kept(request.size, (left, top), (width, height), request.quarters)
+    } else {
+        Vec::new()
+    };
+    request
+        .colors
+        .apply(&mut pixels.bgra, width as usize, &kept);
+    Ok(pixels)
+}
+
+/// Looks for the photos and the dark parts of a page. When it fails, everything changes.
+fn night_page(page: &PdfPage<'_>) -> NightPage {
+    let (width, height) = (page.width().value, page.height().value);
+    let size = fitted((width, height), (240.0, 240.0));
+    let Ok(sample) = render(page, size, (0, 0), size, 0, false) else {
+        return NightPage::default();
+    };
+    let space = page_space(page);
+    let parts = page
+        .objects()
+        .iter()
+        .take(MAX_PAGE_ITEMS)
+        .filter_map(|object| {
+            let photo = match object.object_type() {
+                PdfPageObjectType::Image => true,
+                PdfPageObjectType::Path => false,
+                _ => return None,
+            };
+            let rect = display_rect(&space, &object.bounds().ok()?.to_rect());
+            Some(night::Part {
+                photo,
+                area: [
+                    rect.left / width,
+                    rect.top / height,
+                    rect.right / width,
+                    rect.bottom / height,
+                ],
+            })
+        });
+    NightPage::new(&sample, parts)
 }
 
 fn render(
@@ -788,7 +841,6 @@ fn render(
     origin: (u32, u32),
     size: (u32, u32),
     quarters: u16,
-    colors: PageColors,
     printing: bool,
 ) -> Result<Pixels, String> {
     // Leave some room over the limit of the viewer for its rounding.
@@ -809,7 +861,7 @@ fn render(
     if bgra.len() != size.0 as usize * size.1 as usize * 4 {
         return Err("PDFium devolvió una página con datos incompletos.".into());
     }
-    colors.apply(&mut bgra);
+    PageColors::Original.apply(&mut bgra, size.0 as usize, &[]);
     Ok(Pixels {
         width: size.0,
         height: size.1,
@@ -846,15 +898,7 @@ pub(super) fn render_print_page(
         (width, height)
     };
     let size = fitted(shown, area);
-    render(
-        &page,
-        size,
-        (0, 0),
-        size,
-        u16::from(turn),
-        PageColors::Original,
-        true,
-    )
+    render(&page, size, (0, 0), size, u16::from(turn), true)
 }
 
 fn render_export(document: &Document, index: usize, quarters: u16) -> Result<Pixels, String> {
@@ -867,15 +911,7 @@ fn render_export(document: &Document, index: usize, quarters: u16) -> Result<Pix
     };
     let scale = EXPORT_DPI / 72.0;
     let size = fitted(shown, (shown.0 * scale, shown.1 * scale));
-    render(
-        &page,
-        size,
-        (0, 0),
-        size,
-        quarters,
-        PageColors::Original,
-        false,
-    )
+    render(&page, size, (0, 0), size, quarters, false)
 }
 
 fn page_chars(document: &Document, index: usize) -> Result<Vec<char>, String> {
@@ -970,12 +1006,56 @@ fn highlight_rects(annotation: &impl PdfPageAnnotationCommon, space: &PageSpace)
     }
 }
 
-/// Marks text with a standard highlight, or removes the ones that it touches.
+fn mark_color(value: u32) -> PdfColor {
+    let part = |shift: u32| (value >> shift & 0xff) as u8;
+    PdfColor::new(part(16), part(8), part(0), 255)
+}
+
+/// Finds the color of each highlight in a picture of the page. The library reads it from the
+/// annotation as if it was another kind of object, which breaks the memory of PDFium.
+fn find_mark_colors(page: &PdfPage<'_>, marks: &mut [PdfMark]) {
+    if marks.is_empty() {
+        return;
+    }
+    let points = (page.width().value, page.height().value);
+    let size = fitted(points, points);
+    let Ok(picture) = render(page, size, (0, 0), size, 0, false) else {
+        return;
+    };
+    let (x, y) = (size.0 as f32 / points.0, size.1 as f32 / points.1);
+    for mark in marks {
+        let mut counts = [0_usize; MARK_COLORS.len()];
+        for rect in &mark.rects {
+            let columns = (rect.left * x).max(0.0) as u32..(rect.right * x).max(0.0) as u32;
+            let rows =
+                (rect.top * y).max(0.0) as u32..((rect.bottom * y).max(0.0) as u32).min(size.1);
+            for row in rows {
+                for column in columns.clone().take_while(|column| *column < size.0) {
+                    let at = (row as usize * size.0 as usize + column as usize) * 4;
+                    let Some(&[blue, green, red]) = picture.bgra.get(at..at + 3) else {
+                        break;
+                    };
+                    for (count, color) in counts.iter_mut().zip(MARK_COLORS) {
+                        let [_, r, g, b] = color.to_be_bytes();
+                        let far = red.abs_diff(r).max(green.abs_diff(g)).max(blue.abs_diff(b));
+                        *count += usize::from(far < 4);
+                    }
+                }
+            }
+        }
+        mark.color = (0..counts.len())
+            .max_by_key(|color| counts[*color])
+            .filter(|color| counts[*color] > 0);
+    }
+}
+
+/// Marks text with a standard highlight, or removes the ones that it touches when there is no
+/// color.
 fn highlight(
     document: &Document,
     start: TextPosition,
     end: TextPosition,
-    add: bool,
+    color: Option<usize>,
 ) -> Result<(), String> {
     let message = |error: PdfiumError| error.to_string();
     let last_page = end.0.min((document.pages().len().max(1) - 1) as usize);
@@ -999,36 +1079,50 @@ fn highlight(
         let Some(bounds) = rects.iter().copied().reduce(|a, b| a.union(&b)) else {
             continue;
         };
-        if !add {
-            for annotation_index in (0..page.annotations().len()).rev() {
-                let Ok(annotation) = page.annotations_mut().get(annotation_index) else {
-                    continue;
-                };
-                if annotation.annotation_type() == PdfPageAnnotationType::Highlight
-                    && highlight_rects(&annotation, &space)
-                        .iter()
-                        .any(|mark| rects.iter().any(|rect| rect.overlaps(mark)))
-                {
-                    page.annotations_mut()
-                        .delete_annotation(annotation)
-                        .map_err(message)?;
-                }
+        // Marking the same text again only changes its color.
+        let replaced = |marks: Vec<PageRect>| {
+            let touches = |mark: &PageRect| {
+                rects
+                    .iter()
+                    .any(|rect| mark.is_inside(rect, color.is_some()))
+            };
+            if color.is_some() {
+                marks.iter().all(touches)
+            } else {
+                marks.iter().any(touches)
             }
-            continue;
+        };
+        for annotation_index in (0..page.annotations().len()).rev() {
+            let Ok(annotation) = page.annotations_mut().get(annotation_index) else {
+                continue;
+            };
+            if annotation.annotation_type() == PdfPageAnnotationType::Highlight
+                && replaced(highlight_rects(&annotation, &space))
+            {
+                page.annotations_mut()
+                    .delete_annotation(annotation)
+                    .map_err(message)?;
+            }
         }
+        let Some(color) = color.and_then(|color| MARK_COLORS.get(color)) else {
+            continue;
+        };
         let mut annotation = page
             .annotations_mut()
             .create_highlight_annotation()
             .map_err(message)?;
         annotation
-            .set_stroke_color(HIGHLIGHT_COLOR)
+            .set_stroke_color(mark_color(*color))
             .map_err(message)?;
         let (left, bottom, right, top) = space.user_rect(&bounds);
         annotation
             .set_bounds(PdfRect::new_from_values(bottom, left, top, right))
             .map_err(message)?;
         for rect in &rects {
-            let (left, bottom, right, top) = space.user_rect(rect);
+            // Some space between the lines.
+            let trim = (rect.bottom - rect.top) * 0.06;
+            let rect = PageRect::new(rect.left, rect.top + trim, rect.right, rect.bottom - trim);
+            let (left, bottom, right, top) = space.user_rect(&rect);
             let points = [left, top, right, top, left, bottom, right, bottom].map(PdfPoints::new);
             let [x1, y1, x2, y2, x3, y3, x4, y4] = points;
             annotation

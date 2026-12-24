@@ -38,6 +38,8 @@ const AHEAD_BYTES: usize = 72 * crate::resources::MIB;
 /// Small pictures ready at each side of the pages on screen.
 const PICTURES: usize = 12;
 
+const NIGHT_CANVAS: u32 = 0x27272b;
+
 /// Text that can use several lines.
 fn paragraph(
     text: &str,
@@ -184,7 +186,9 @@ impl PdfView {
             Button::FitPage => self.geometry.mode() == PdfZoomMode::FitPage,
             Button::Facing => self.geometry.facing(),
             Button::Highlight => self.marker,
-            Button::Colors => self.colors != PageColors::Original,
+            Button::Yellow | Button::Green | Button::Blue | Button::Pink => {
+                MARKERS.get(self.mark_color) == Some(&button)
+            }
             Button::Pages | Button::Outline | Button::Results | Button::Info => {
                 self.side.tab == Some(button)
             }
@@ -320,7 +324,7 @@ impl PdfView {
         let edge = ink.scale.max(1.0).round();
         if self.colors == PageColors::Night {
             // Dark paper needs a light edge to stand out.
-            ink.fill(area.inset(-edge), 0x4a4a50, 1.0);
+            ink.fill(area.inset(-edge), 0x3a3a40, 1.0);
         } else {
             ink.fill(area.inset(-edge), 0x000000, 0.16);
         }
@@ -365,10 +369,28 @@ impl PdfView {
         {
             ink.round(rect.inset(-ink.scale), 3.0, 0x3a7bff, 0.16);
         }
-        if let Some(selection) = &self.selection {
+        let top = if whole { Layer::Page } else { Layer::Detail };
+        let waiting =
+            !self.pending.is_empty() || !self.rasters.is_fresh(top, page, self.revision(page));
+        let marking = self.marking.filter(|_| waiting);
+        // The marker already shows its color while it moves.
+        let painting = self.marker && matches!(self.grab, Some(Grab::Select { .. }));
+        let on_mark = self.selected_mark().is_some();
+        let selection = self.selection.map(|selection| {
+            let color = painting.then_some(self.mark_color);
+            (selection, color)
+        });
+        let marking = marking.map(|(selection, color)| (selection, Some(color)));
+        for (selection, color) in marking.into_iter().chain(selection) {
+            let (value, alpha) = match color {
+                Some(color) => (MARK_COLORS[color], if night { 0.30 } else { 0.42 }),
+                // The color of a highlight has to be seen to choose another.
+                None if on_mark => (0x2f7cf6, 0.12),
+                None => (0x2f7cf6, if night { 0.45 } else { 0.30 }),
+            };
             for rect in selection.boxes(page, &details.chars) {
                 if let Some(rect) = self.geometry.mark(page, &rect) {
-                    ink.fill(rect, 0x2f7cf6, if night { 0.45 } else { 0.30 });
+                    ink.fill(rect, value, alpha);
                 }
             }
         }
@@ -479,14 +501,36 @@ impl PdfView {
             let icon = self.icon(button);
             let tint = icon.tint(ink.dark).unwrap_or(ink.colors.text);
             let body = rect.inset(ink.scale);
-            if active > 0.0 {
+            if active > 0.0 && !MARKERS.contains(&button) {
                 ink.round(body, 8.0, tint, 0.17 * active);
             }
             if hover > 0.0 {
                 let strength = if pressed { 0.17 } else { 0.09 };
                 ink.round(body, 8.0, ink.colors.text, strength * hover);
             }
-            if let Some(icons) = &self.icons {
+            if let Some(color) = MARKERS.iter().position(|marker| *marker == button) {
+                let middle = (
+                    (rect.left + rect.right) / 2.0,
+                    (rect.top + rect.bottom) / 2.0,
+                );
+                let dot = |radius: f32| {
+                    let radius = radius * ink.scale;
+                    PxRect::new(
+                        middle.0 - radius,
+                        middle.1 - radius,
+                        middle.0 + radius,
+                        middle.1 + radius,
+                    )
+                };
+                if active > 0.0 {
+                    let size = 9.0 + 3.0 * active;
+                    ink.round(dot(size), size, ink.colors.text, 0.85 * active);
+                    ink.round(dot(size - 1.6), size - 1.6, ink.colors.surface, active);
+                }
+                ink.round(dot(8.0), 8.0, MARK_COLORS[color], 1.0);
+            } else if let Some(icons) = &self.icons {
+                // Without its color it is clear that it does nothing now.
+                let tint = if enabled { tint } else { ink.colors.text };
                 ink.set(tint, if enabled { 1.0 } else { 0.28 });
                 icons.draw(ink.target, &ink.brush, icon, rect);
             }
@@ -907,6 +951,7 @@ impl PdfView {
             regions.floating.as_ref(),
             regions.find.as_ref().map(|(bar, _)| bar),
             regions.selection.as_ref(),
+            regions.marker.as_ref(),
             Some(&regions.toolbar),
             regions.side.as_ref().map(|side| &side.tabs),
         ];
@@ -1044,6 +1089,13 @@ impl AppState {
         }
         ink.clip(canvas);
         if view.ready() {
+            // At night the light theme must not leave a white frame around the pages.
+            let night = view
+                .motion
+                .level(Part::Night, view.colors == PageColors::Night);
+            if night > 0.0 && !dark {
+                ink.fill(canvas, NIGHT_CANVAS, night);
+            }
             for page in view.geometry.drawn() {
                 view.draw_page(target, &ink, page);
             }
@@ -1084,6 +1136,20 @@ impl AppState {
             let bar = bar.moved(0.0, (1.0 - level) * 8.0 * scale);
             ink.surface(bar.area, 9.0);
             view.draw_bar(&ink, &bar);
+        }
+        let level = view.motion.level(Part::Marker, regions.marker.is_some());
+        let marker = regions.marker.clone().or_else(|| {
+            let below = regions.find.as_ref().map(|(bar, _)| bar.area);
+            (level > 0.0)
+                .then(|| Bar::marker(regions.canvas, scale, below))
+                .flatten()
+        });
+        if let Some(bar) = &marker {
+            ink.opacity.set(level);
+            let bar = bar.moved(0.0, (level - 1.0) * 10.0 * scale);
+            ink.surface(bar.area, 11.0);
+            view.draw_bar(&ink, &bar);
+            ink.opacity.set(1.0);
         }
         let level = view
             .motion

@@ -56,6 +56,8 @@ struct Raster {
     bitmap: Option<(ID2D1Bitmap, Reservation)>,
     bytes: usize,
     used: u64,
+    /// The same image with the other colors, while the new one covers it.
+    previous: Option<(ID2D1Bitmap, Reservation)>,
     /// It came to a place that was empty.
     appeared: Option<Instant>,
 }
@@ -129,6 +131,7 @@ impl Rasters {
     pub fn device_lost(&mut self) {
         self.items.retain(|_, raster| {
             raster.bitmap = None;
+            raster.previous = None;
             raster.pixels.is_some()
         });
     }
@@ -144,6 +147,13 @@ impl Rasters {
         self.items
             .get(&(layer, page))
             .is_some_and(|raster| raster.request.quarters == quarters)
+    }
+
+    /// The image on screen already has this edit.
+    pub fn is_fresh(&self, layer: Layer, page: usize, revision: u32) -> bool {
+        self.items
+            .get(&(layer, page))
+            .is_some_and(|raster| raster.request.revision == revision)
     }
 
     /// How much of this image can be seen in this frame.
@@ -200,7 +210,20 @@ impl Rasters {
         }
         self.clock += 1;
         let key = (Layer::of(&request), request.page);
-        let appeared = (self.missing.remove(&key) && self.fade).then(Instant::now);
+        let previous = self
+            .items
+            .remove(&key)
+            .filter(|old| {
+                self.fade
+                    && old.request.colors != request.colors
+                    && RasterRequest {
+                        colors: request.colors,
+                        ..old.request
+                    } == request
+            })
+            .and_then(|old| old.bitmap);
+        let missing = self.missing.remove(&key) && self.fade;
+        let appeared = (missing || previous.is_some()).then(Instant::now);
         self.items.insert(
             key,
             Raster {
@@ -209,6 +232,7 @@ impl Rasters {
                 bitmap: None,
                 bytes,
                 used: self.clock,
+                previous,
                 appeared,
             },
         );
@@ -313,9 +337,12 @@ impl Rasters {
         if raster.bitmap.is_none() && self.upload(key, target).is_none() {
             return 0.0;
         }
-        let Some(raster) = self.items.get(&key) else {
+        let Some(raster) = self.items.get_mut(&key) else {
             return 0.0;
         };
+        if opacity >= 1.0 {
+            raster.previous = None;
+        }
         let Some((bitmap, _)) = &raster.bitmap else {
             return 0.0;
         };
@@ -333,18 +360,17 @@ impl Rasters {
             )
         });
         let exact = (x - 1.0).abs() < 1e-4 && (y - 1.0).abs() < 1e-4;
+        let mode = if exact {
+            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+        } else {
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+        };
+        let place = place.as_d2d();
         unsafe {
-            target.DrawBitmap(
-                bitmap,
-                Some(&place.as_d2d()),
-                opacity,
-                if exact {
-                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-                } else {
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
-                },
-                None,
-            );
+            if let Some((previous, _)) = &raster.previous {
+                target.DrawBitmap(previous, Some(&place), 1.0, mode, None);
+            }
+            target.DrawBitmap(bitmap, Some(&place), opacity, mode, None);
         }
         opacity
     }

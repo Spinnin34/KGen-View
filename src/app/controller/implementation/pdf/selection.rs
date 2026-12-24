@@ -2,7 +2,9 @@
 
 use std::ops::RangeInclusive;
 
-use crate::pdf::{PageDetails, PageRect, PdfTextChar, TextPosition};
+use super::PdfView;
+use crate::pdf::{PageDetails, PageRect, PdfMark, PdfTextChar, TextPosition};
+use windows::Win32::Foundation::POINT;
 
 /// Both ends are included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +90,76 @@ pub(super) fn field_at(details: &PageDetails, (x, y): (f32, f32)) -> Option<usiz
         .rposition(|field| field.rect.contains(x, y))
 }
 
+/// First and last character of a highlight.
+fn mark_range(chars: &[PdfTextChar], mark: &PdfMark) -> Option<(usize, usize)> {
+    let inside = |index: &usize| {
+        chars[*index].rect.is_some_and(|rect| {
+            let (x, y) = (
+                (rect.left + rect.right) / 2.0,
+                (rect.top + rect.bottom) / 2.0,
+            );
+            mark.rects.iter().any(|mark| mark.contains(x, y))
+        })
+    };
+    Some((
+        (0..chars.len()).find(inside)?,
+        (0..chars.len()).rfind(inside)?,
+    ))
+}
+
+impl PdfView {
+    /// Highlights that the selection touches, on the pages that are already read.
+    pub(super) fn selected_marks(&self) -> impl Iterator<Item = (usize, &PdfMark)> {
+        self.selection.into_iter().flat_map(move |selection| {
+            let (start, end) = selection.ordered();
+            self.details
+                .iter()
+                .filter(move |(page, _)| (start.0..=end.0).contains(*page))
+                .flat_map(move |(page, (_, details))| {
+                    let boxes = if details.marks.is_empty() {
+                        Vec::new()
+                    } else {
+                        selection.boxes(*page, &details.chars)
+                    };
+                    details
+                        .marks
+                        .iter()
+                        .filter(move |mark| {
+                            mark.rects
+                                .iter()
+                                .any(|rect| boxes.iter().any(|area| area.overlaps(rect)))
+                        })
+                        .map(move |mark| (*page, mark))
+                })
+        })
+    }
+
+    /// The highlight that is exactly the selection.
+    pub(super) fn selected_mark(&self) -> Option<&PdfMark> {
+        let (start, end) = self.selection?.ordered();
+        let (page, mark) = self.selected_marks().next()?;
+        let (first, last) = mark_range(&self.details(page)?.chars, mark)?;
+        (start == (page, first) && end == (page, last)).then_some(mark)
+    }
+
+    /// All the text of the highlight at a point of the window.
+    pub(super) fn mark_under(&self, point: POINT) -> Option<Selection> {
+        let (page, (x, y)) = self
+            .geometry
+            .page_at(point.x as f32, point.y as f32, false)?;
+        let details = self.details(page)?;
+        let mark = details
+            .marks
+            .iter()
+            .rfind(|mark| mark.rects.iter().any(|rect| rect.contains(x, y)))?;
+        let (first, last) = mark_range(&details.chars, mark)?;
+        Some(Selection {
+            anchor: (page, first),
+            head: (page, last),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +213,10 @@ mod tests {
         assert_eq!(boxes.len(), 2);
         assert_eq!((boxes[1].left, boxes[1].right), (0.0, 20.0));
         assert_eq!(page_text(&chars, 5..=usize::MAX), "undo");
+        let mark = PdfMark {
+            rects: boxes,
+            color: Some(1),
+        };
+        assert_eq!(mark_range(&chars, &mark), Some((0, 5)));
     }
 }

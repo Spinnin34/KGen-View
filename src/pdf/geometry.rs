@@ -32,6 +32,18 @@ impl PageRect {
             && other.top < self.bottom
     }
 
+    /// Whether it is inside `other`. Without `whole`, sharing some part is enough.
+    pub fn is_inside(&self, other: &Self, whole: bool) -> bool {
+        const EDGE: f32 = 1.0;
+        if !whole {
+            return self.overlaps(other);
+        }
+        self.left >= other.left - EDGE
+            && self.right <= other.right + EDGE
+            && self.top >= other.top - EDGE
+            && self.bottom <= other.bottom + EDGE
+    }
+
     pub fn union(&self, other: &Self) -> Self {
         Self {
             left: self.left.min(other.left),

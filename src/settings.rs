@@ -52,6 +52,8 @@ pub struct PdfPreferences {
     pub zoom: u32,
     pub facing: bool,
     pub cover: bool,
+    /// Color of the marker.
+    pub marker: u32,
     pub colors: u32,
     pub side: u32,
     pub side_width: u32,
@@ -331,6 +333,7 @@ impl Settings {
             facing: number("PdfFacing") != 0,
             cover: number("PdfCover") != 0,
             colors: number("PdfColors"),
+            marker: number("PdfMarker"),
             side: number("PdfSide"),
             side_width: read_dword("PdfSideWidth").unwrap_or(236),
         }
@@ -345,6 +348,7 @@ impl Settings {
         write_dword("PdfFacing", u32::from(value.facing));
         write_dword("PdfCover", u32::from(value.cover));
         write_dword("PdfColors", value.colors);
+        write_dword("PdfMarker", value.marker);
         write_dword("PdfSide", value.side);
         write_dword("PdfSideWidth", value.side_width);
     }

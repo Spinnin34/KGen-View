@@ -143,8 +143,10 @@ impl PdfView {
                 None => Hit::Bar,
             });
         }
-        if let Some(hit) = regions.selection.as_ref().and_then(bar) {
-            return Some(hit);
+        for over in [&regions.selection, &regions.marker] {
+            if let Some(hit) = over.as_ref().and_then(bar) {
+                return Some(hit);
+            }
         }
         if let Some(hit) = bar(&regions.toolbar) {
             return Some(hit);
@@ -632,9 +634,10 @@ impl AppState {
                         .selection
                         .is_some_and(|selection| selection.anchor == selection.head)
                 {
-                    view.selection = None;
+                    // On a highlight it selects all of it, to change it or remove it.
+                    view.selection = view.mark_under(point);
                 } else if view.marker {
-                    self.pdf_highlight_selection(true);
+                    self.pdf_highlight_selection();
                 }
             }
             Grab::SideEdge => {
@@ -857,10 +860,7 @@ impl AppState {
             return;
         }
         let place = view.geometry.page_at(point.x as f32, point.y as f32, false);
-        let marked = place.is_some_and(|(page, (x, y))| {
-            view.details(page)
-                .is_some_and(|details| details.highlights.iter().any(|mark| mark.contains(x, y)))
-        });
+        let marked = view.mark_under(point).is_some() || view.selected_marks().next().is_some();
         if let Some((page, _)) = place {
             // The actions are for the page under the mouse.
             view.geometry.set_current(page);

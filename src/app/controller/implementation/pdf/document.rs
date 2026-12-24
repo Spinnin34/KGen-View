@@ -345,11 +345,13 @@ impl AppState {
                 // Fields with the same name can be on any page.
                 0..=last_page
             }
-            Undo::Highlight { start, end, add } => {
-                self.pdf_service.highlight(view.generation, start, end, add);
+            Undo::Highlight { start, end, color } => {
+                self.pdf_service
+                    .highlight(view.generation, start, end, color);
                 start.0..=end.0.min(last_page)
             }
         };
+        view.marking = None;
         view.pending.push_back(PendingEdit { pages, undo });
         self.update_title();
         self.update_pdf_status();
@@ -374,65 +376,62 @@ impl AppState {
             return;
         };
         if view.selection.is_some() {
-            self.pdf_highlight_selection(true);
+            self.pdf_highlight_selection();
             return;
         }
         view.marker = !view.marker;
         if view.marker {
             self.pdf_notice(if spanish {
-                "Selecciona texto para resaltarlo. Esc para terminar"
+                "Arrastra sobre el texto para resaltarlo. Esc para terminar"
             } else {
-                "Select text to highlight it. Esc to finish"
+                "Drag over the text to highlight it. Esc to finish"
             });
         }
         self.invalidate();
     }
 
-    pub(super) fn pdf_highlight_selection(&mut self, add: bool) {
-        if let Some(selection) = self.pdf.as_mut().and_then(|view| view.selection.take()) {
-            let (start, end) = selection.ordered();
-            self.pdf_submit(
-                Undo::Highlight { start, end, add },
-                Some(Undo::Highlight {
-                    start,
-                    end,
-                    add: !add,
-                }),
-            );
+    /// Uses the color for the selected text, if there is any, and for the next highlights.
+    pub(super) fn pdf_choose_marker(&mut self, color: usize) {
+        if let Some(view) = self.pdf.as_mut() {
+            view.mark_color = color;
+            view.save_preferences();
+            if view.selection.is_some() {
+                self.pdf_highlight_selection();
+            }
         }
     }
 
-    /// Removes the highlight under the mouse.
+    pub(super) fn pdf_highlight_selection(&mut self) {
+        let Some(view) = self.pdf.as_mut() else {
+            return;
+        };
+        let color = view.mark_color;
+        // Changing the color of a highlight can go back to the color before.
+        let before = view.selected_mark().and_then(|mark| mark.color);
+        if let Some(selection) = view.selection.take() {
+            let (start, end) = selection.ordered();
+            let edit = |color| Undo::Highlight { start, end, color };
+            self.pdf_submit(edit(Some(color)), Some(edit(before)));
+            if let Some(view) = self.pdf.as_mut() {
+                view.marking = Some((selection, color));
+            }
+        }
+    }
+
+    /// Removes the highlights of the selection, or the one under the mouse.
     pub(in super::super) fn pdf_unhighlight(&mut self) {
-        let range = self.pdf.as_ref().and_then(|view| {
-            let point = view.pointer;
-            let (page, (x, y)) = view
-                .geometry
-                .page_at(point.x as f32, point.y as f32, false)?;
-            let details = view.details(page)?;
-            let mark = details.highlights.iter().find(|mark| mark.contains(x, y))?;
-            let inside = |index: &usize| {
-                details.chars[*index].rect.is_some_and(|rect| {
-                    mark.contains(
-                        (rect.left + rect.right) / 2.0,
-                        (rect.top + rect.bottom) / 2.0,
-                    )
-                })
-            };
-            let first = (0..details.chars.len()).find(inside)?;
-            let last = (0..details.chars.len()).rfind(inside)?;
-            Some(((page, first), (page, last)))
-        });
-        if let Some((start, end)) = range {
-            // The mark can be longer than this text, so there is no exact way back.
-            self.pdf_submit(
-                Undo::Highlight {
-                    start,
-                    end,
-                    add: false,
-                },
-                None,
-            );
+        let Some(view) = self.pdf.as_mut() else {
+            return;
+        };
+        if view.selected_marks().next().is_none() {
+            view.selection = view.mark_under(view.pointer);
+        }
+        // Without the whole highlight there is no exact way back.
+        let before = view.selected_mark().and_then(|mark| mark.color);
+        if let Some(selection) = view.selection.take() {
+            let (start, end) = selection.ordered();
+            let edit = |color| Undo::Highlight { start, end, color };
+            self.pdf_submit(edit(None), before.map(|color| edit(Some(color))));
         }
     }
 

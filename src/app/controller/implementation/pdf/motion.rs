@@ -54,6 +54,8 @@ pub(super) enum Part {
     Floating,
     Selection,
     Hint,
+    Marker,
+    Night,
 }
 
 pub(super) struct Motion {

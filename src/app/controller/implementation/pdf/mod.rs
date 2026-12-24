@@ -18,13 +18,14 @@ use std::collections::{HashMap, VecDeque};
 use super::*;
 use crate::{
     pdf::{
-        FieldEdit, PageColors, PageDetails, PdfField, PdfOpenInfo, PdfTarget, TextPosition, Wanted,
+        FieldEdit, MARK_COLORS, PageColors, PageDetails, PdfField, PdfOpenInfo, PdfTarget,
+        TextPosition, Wanted,
     },
     platform::menu::MenuEntry,
     ui::{
         layout::PxRect,
         line_edit::EditBox,
-        pdf::{Bar, Button, Icons},
+        pdf::{Bar, Button, Icons, MARKERS},
     },
 };
 use find::Find;
@@ -60,7 +61,8 @@ enum Undo {
     Highlight {
         start: TextPosition,
         end: TextPosition,
-        add: bool,
+        /// Without a color, the highlight goes away.
+        color: Option<usize>,
     },
 }
 
@@ -108,6 +110,10 @@ pub(crate) struct PdfView {
     selection: Option<Selection>,
     /// Selecting text also highlights it.
     marker: bool,
+    /// Color of the marker.
+    mark_color: usize,
+    /// The last highlight, until the image of the page has it.
+    marking: Option<(Selection, usize)>,
     typing: Typing,
     field_edit: Option<FieldEditor>,
     /// List field whose menu is open.
@@ -144,6 +150,7 @@ struct Regions {
     find: Option<(Bar, PxRect)>,
     floating: Option<Bar>,
     selection: Option<Bar>,
+    marker: Option<Bar>,
 }
 
 struct SideRegions {
@@ -225,6 +232,8 @@ impl PdfView {
             find: Find::default(),
             selection: None,
             marker: false,
+            mark_color: (preferences.marker as usize).min(MARK_COLORS.len() - 1),
+            marking: None,
             typing: Typing::Nothing,
             field_edit: None,
             choosing: None,
@@ -286,6 +295,7 @@ impl PdfView {
                 PageColors::Original => 0,
                 PageColors::Night => NIGHT_PREFERENCE,
             },
+            marker: self.mark_color as u32,
             side: match self.side.tab {
                 Some(Button::Pages) => 1,
                 Some(Button::Outline) => 2,
@@ -357,19 +367,25 @@ impl AppState {
             view.side.limit(height, view.find.matches.len(), scale);
         }
         let selecting = matches!(view.grab, Some(Grab::Select { .. }));
+        let find = (view.find.open && ready)
+            .then(|| Bar::find(canvas, scale))
+            .flatten();
+        let below = find.as_ref().map(|(bar, _)| bar.area);
+        let marked = !selecting && view.selected_marks().next().is_some();
         Some(Regions {
             scale,
             toolbar: Bar::toolbar(layout.toolbar, scale, update),
-            find: (view.find.open && ready)
-                .then(|| Bar::find(canvas, scale))
+            marker: (view.marker && ready)
+                .then(|| Bar::marker(canvas, scale, below))
                 .flatten(),
+            find,
             floating: (fullscreen && ready && view.bar_since.is_some())
                 .then(|| Bar::floating(canvas, scale))
                 .flatten(),
             selection: view
                 .selection_area()
-                .filter(|_| !selecting && !view.marker)
-                .and_then(|area| Bar::selection(canvas, area, scale)),
+                .filter(|_| !selecting)
+                .and_then(|area| Bar::selection(canvas, area, scale, marked)),
             side,
             canvas,
         })
@@ -481,6 +497,12 @@ impl AppState {
             Button::Facing => self.pdf_toggle_facing(),
             Button::Rotate => self.pdf_rotate(1),
             Button::Highlight => self.pdf_highlight(),
+            Button::Erase => self.pdf_unhighlight(),
+            Button::Yellow | Button::Green | Button::Blue | Button::Pink => {
+                if let Some(color) = MARKERS.iter().position(|marker| *marker == button) {
+                    self.pdf_choose_marker(color);
+                }
+            }
             Button::Colors | Button::Day => self.pdf_toggle_night(),
             Button::Print => self.pdf_print(),
             Button::Save => self.pdf_save(),

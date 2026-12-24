@@ -5,6 +5,7 @@
 
 mod forms;
 mod geometry;
+mod night;
 mod print;
 mod search;
 mod worker;
@@ -97,13 +98,24 @@ pub(crate) struct PdfTextChar {
     pub rect: Option<PageRect>,
 }
 
+/// Soft colors of the highlights, so the text stays easy to read over them.
+pub(crate) const MARK_COLORS: [u32; 4] = [0xffe680, 0xb4ebad, 0xabd9ff, 0xffc0da];
+
+/// Text highlighted together.
+#[derive(Clone, Debug)]
+pub(crate) struct PdfMark {
+    pub rects: Vec<PageRect>,
+    /// One of `MARK_COLORS`. Other programs can use any color.
+    pub color: Option<usize>,
+}
+
 /// Everything in a page that reacts to the mouse.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PageDetails {
     pub chars: Vec<PdfTextChar>,
     pub links: Vec<PdfLink>,
     pub fields: Vec<PdfField>,
-    pub highlights: Vec<PageRect>,
+    pub marks: Vec<PdfMark>,
 }
 
 #[derive(Clone, Debug)]
@@ -150,11 +162,13 @@ impl PageColors {
     pub fn paper(self) -> u32 {
         match self {
             Self::Original => 0xffffff,
-            Self::Night => 0x1b1b1e,
+            Self::Night => 0x1c1c20,
         }
     }
 
-    fn apply(self, bgra: &mut [u8]) {
+    /// `kept` are the parts that look the same at night: left, top, right and bottom. Their first
+    /// and last pixels can be half paper and take the darkest side.
+    fn apply(self, bgra: &mut [u8], width: usize, kept: &[[i32; 4]]) {
         let paper = self.paper().to_le_bytes();
         match self {
             Self::Original => {
@@ -164,7 +178,20 @@ impl PageColors {
             }
             Self::Night => {
                 // Light and dark change places and every color keeps its hue.
-                for pixel in bgra.as_chunks_mut::<4>().0 {
+                for (at, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    pixel[3] = 255;
+                    let (x, y) = ((at % width.max(1)) as i32, (at / width.max(1)) as i32);
+                    let inside = |edge: i32| {
+                        kept.iter().any(|part| {
+                            x >= part[0] + edge
+                                && y >= part[1] + edge
+                                && x < part[2] - edge
+                                && y < part[3] - edge
+                        })
+                    };
+                    if !kept.is_empty() && inside(1) {
+                        continue;
+                    }
                     let color = [pixel[0], pixel[1], pixel[2]];
                     let high = i32::from(color[0].max(color[1]).max(color[2]));
                     let low = i32::from(color[0].min(color[1]).min(color[2]));
@@ -173,7 +200,10 @@ impl PageColors {
                         let floor = i32::from(paper[channel]);
                         pixel[channel] = (floor + value * (232 - floor) / 255).clamp(0, 255) as u8;
                     }
-                    pixel[3] = 255;
+                    let light = |color: &[u8]| color.iter().map(|c| u32::from(*c)).sum::<u32>();
+                    if !kept.is_empty() && inside(0) && light(&color) < light(&pixel[..3]) {
+                        pixel[..3].copy_from_slice(&color);
+                    }
                 }
             }
         }
@@ -241,7 +271,7 @@ pub(crate) enum PdfEvent {
         done: bool,
     },
     FieldChanged(Result<(), String>),
-    Highlighted(Result<bool, String>),
+    Highlighted(Result<(), String>),
     Saved {
         path: PathBuf,
         result: Result<u64, String>,
@@ -289,7 +319,8 @@ enum PdfCommand {
     Highlight {
         start: TextPosition,
         end: TextPosition,
-        add: bool,
+        /// One of `MARK_COLORS`, or nothing to remove the highlights that the text touches.
+        color: Option<usize>,
     },
     Save(PathBuf),
     Print(PrintSettings),
@@ -468,8 +499,14 @@ impl PdfService {
         );
     }
 
-    pub fn highlight(&self, generation: u64, start: TextPosition, end: TextPosition, add: bool) {
-        self.send(generation, PdfCommand::Highlight { start, end, add });
+    pub fn highlight(
+        &self,
+        generation: u64,
+        start: TextPosition,
+        end: TextPosition,
+        color: Option<usize>,
+    ) {
+        self.send(generation, PdfCommand::Highlight { start, end, color });
     }
 
     pub fn save(&self, generation: u64, path: PathBuf) {
@@ -553,7 +590,7 @@ mod tests {
     fn page_colors_keep_the_paper_and_the_ink_apart() {
         for colors in [PageColors::Original, PageColors::Night] {
             let mut pixels = [255, 255, 255, 0, 0, 0, 0, 0];
-            colors.apply(&mut pixels);
+            colors.apply(&mut pixels, 2, &[]);
             let paper = colors.paper().to_le_bytes();
             assert_eq!(&pixels[..3], &paper[..3], "{colors:?}");
             assert!(pixels[0].abs_diff(pixels[4]) > 150, "{colors:?}");
@@ -561,7 +598,12 @@ mod tests {
         }
         // Red stays red at night.
         let mut red = [0, 0, 200, 255];
-        PageColors::Night.apply(&mut red);
+        PageColors::Night.apply(&mut red, 1, &[]);
         assert!(red[2] > red[0] + 100 && red[0].abs_diff(red[1]) < 4);
+        // A photo is the same as during the day.
+        let mut photo = [250, 250, 250, 0, 90, 120, 200, 0];
+        PageColors::Night.apply(&mut photo, 2, &[[0, -1, 3, 2]]);
+        assert!(photo[0] < 60);
+        assert_eq!(&photo[4..], &[90, 120, 200, 255]);
     }
 }

@@ -5,9 +5,9 @@ use windows::Win32::{
     Graphics::{
         Direct2D::{
             Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT},
-            D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_PROPERTIES,
-            D2D1_OPACITY_MASK_CONTENT_GRAPHICS, ID2D1Bitmap, ID2D1RenderTarget,
-            ID2D1SolidColorBrush,
+            D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            D2D1_BITMAP_PROPERTIES, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, ID2D1Bitmap,
+            ID2D1RenderTarget, ID2D1SolidColorBrush,
         },
         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
     },
@@ -45,9 +45,18 @@ pub enum Button {
     Close,
     Copy,
     LeaveFullscreen,
+    Erase,
     /// Closed part of the outline.
     Arrow,
+    // Colors of the marker, without a picture.
+    Yellow,
+    Green,
+    Blue,
+    Pink,
 }
+
+/// In the order of the colors of the document.
+pub const MARKERS: [Button; 4] = [Button::Yellow, Button::Green, Button::Blue, Button::Pink];
 
 const ICONS: [&[u8]; Button::Arrow as usize + 1] = [
     include_bytes!("../../resources/pdf-icons/sidebar.png"),
@@ -64,7 +73,7 @@ const ICONS: [&[u8]; Button::Arrow as usize + 1] = [
     include_bytes!("../../resources/toolbar/save.svg"),
     include_bytes!("../../resources/toolbar/fullscreen.svg"),
     include_bytes!("../../resources/pdf-icons/more.svg"),
-    include_bytes!("../../resources/pdf-icons/update.svg"),
+    include_bytes!("../../resources/toolbar/download.svg"),
     include_bytes!("../../resources/pdf-icons/pages.png"),
     include_bytes!("../../resources/pdf-icons/outline.png"),
     include_bytes!("../../resources/pdf-icons/results.png"),
@@ -74,6 +83,7 @@ const ICONS: [&[u8]; Button::Arrow as usize + 1] = [
     include_bytes!("../../resources/pdf-icons/close.svg"),
     include_bytes!("../../resources/toolbar/copy.svg"),
     include_bytes!("../../resources/pdf-icons/leave-fullscreen.svg"),
+    include_bytes!("../../resources/toolbar/trash.svg"),
     include_bytes!("../../resources/pdf-icons/arrow.svg"),
 ];
 
@@ -127,6 +137,7 @@ const GROUP_START: &[Button] = &[
     Button::Print,
     Button::Fullscreen,
     Button::FindPrevious,
+    Button::Yellow,
 ];
 
 const SIZE: f32 = 34.0;
@@ -161,6 +172,11 @@ impl Button {
             Self::Close => ("Cerrar", "Close", "Esc"),
             Self::Copy => ("Copiar", "Copy", "Ctrl+C"),
             Self::Arrow => ("Desplegar", "Unfold", ""),
+            Self::Erase => ("Quitar el resaltado", "Remove the highlight", ""),
+            Self::Yellow => ("Amarillo", "Yellow", ""),
+            Self::Green => ("Verde", "Green", ""),
+            Self::Blue => ("Azul", "Blue", ""),
+            Self::Pink => ("Rosa", "Pink", ""),
         };
         (if spanish { spanish_name } else { english }, shortcut)
     }
@@ -173,12 +189,13 @@ impl Button {
             Self::Sidebar | Self::Results => 0x9f82ff,
             Self::FitPage | Self::FitWidth | Self::Pages => 0x45d3c0,
             Self::Facing | Self::Copy => 0xc27bff,
-            Self::Rotate => 0xff8ca6,
+            Self::Rotate => 0xf584d8,
             Self::Highlight | Self::Day => 0xffdc5e,
             Self::Colors => 0x8fa2ff,
             Self::Print => 0x64c8f5,
-            Self::Save | Self::Update | Self::Outline => 0x8ddb6e,
-            Self::Fullscreen | Self::LeaveFullscreen => 0xf584d8,
+            Self::Outline => 0x8ddb6e,
+            Self::Save => 0x5b9dff,
+            Self::Fullscreen | Self::LeaveFullscreen | Self::Erase => 0xff6464,
             _ => return None,
         };
         if dark {
@@ -288,8 +305,12 @@ impl Bar {
     }
 
     /// What can be done with the selected text, next to it.
-    pub fn selection(canvas: PxRect, text: PxRect, scale: f32) -> Option<Self> {
-        let items = [Button::Copy, Button::Highlight, Button::Search];
+    pub fn selection(canvas: PxRect, text: PxRect, scale: f32, marked: bool) -> Option<Self> {
+        let mut items = vec![Button::Copy, Button::Search];
+        items.extend(MARKERS);
+        if marked {
+            items.push(Button::Erase);
+        }
         let (width, height) = ((Self::span(&items) + 10.0) * scale, 42.0 * scale);
         let margin = 8.0 * scale;
         let mut top = text.top - height - margin;
@@ -307,6 +328,17 @@ impl Bar {
             &items,
             scale,
         ))
+    }
+
+    /// Colors of the marker, at the right and below the search.
+    pub fn marker(canvas: PxRect, scale: f32, find: Option<PxRect>) -> Option<Self> {
+        let (width, height) = ((Self::span(&MARKERS) + 10.0) * scale, 42.0 * scale);
+        let right = canvas.right - 18.0 * scale;
+        let top = find.map_or(canvas.top + 12.0 * scale, |find| find.bottom + 8.0 * scale);
+        (right - width > canvas.left && top + height < canvas.bottom).then(|| {
+            let area = PxRect::new(right - width, top, right, top + height);
+            Self::panel(area, &MARKERS, scale)
+        })
     }
 
     fn panel(area: PxRect, items: &[Button], scale: f32) -> Self {
@@ -387,7 +419,8 @@ impl Bar {
     }
 }
 
-/// Draws every icon in a row of square cells. The pictures only bring their shape.
+/// Draws every icon in a row of square cells. The pictures only bring their shape, except the one
+/// of the update, which is the same as in the image toolbar.
 fn masks(cell: u32) -> windows::core::Result<Vec<u8>> {
     use image::imageops;
     let failed = |error: image::ImageError| Error::new(E_FAIL, error.to_string());
@@ -411,13 +444,18 @@ fn masks(cell: u32) -> windows::core::Result<Vec<u8>> {
         };
         let left = index as u32 * cell + edge;
         for (x, y, pixel) in picture.enumerate_pixels() {
-            atlas.put_pixel(left + x, edge + y, image::Rgba([pixel[3]; 4]));
+            let value = if index == Button::Update as usize {
+                *pixel
+            } else {
+                image::Rgba([pixel[3]; 4])
+            };
+            atlas.put_pixel(left + x, edge + y, value);
         }
     }
     Ok(atlas.into_raw())
 }
 
-/// All icons in one bitmap. Only their shape counts: the brush gives the color.
+/// All icons in one bitmap. The brush gives the color to the ones that only have a shape.
 pub struct Icons {
     bitmap: ID2D1Bitmap,
     pub cell: u32,
@@ -466,6 +504,19 @@ impl Icons {
         let left = ((area.left + area.right - cell) / 2.0).round();
         let top = ((area.top + area.bottom - cell) / 2.0).round();
         let source = PxRect::new(index as f32 * cell, 0.0, (index + 1) as f32 * cell, cell);
+        let place = PxRect::new(left, top, left + cell, top + cell).as_d2d();
+        if button == Button::Update {
+            unsafe {
+                target.DrawBitmap(
+                    &self.bitmap,
+                    Some(&place),
+                    brush.GetColor().a,
+                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    Some(&source.as_d2d()),
+                );
+            }
+            return;
+        }
         unsafe {
             // Direct2D asks for this mode to use a mask.
             let mode = target.GetAntialiasMode();
@@ -474,7 +525,7 @@ impl Icons {
                 &self.bitmap,
                 brush,
                 D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
-                Some(&PxRect::new(left, top, left + cell, top + cell).as_d2d()),
+                Some(&place),
                 Some(&source.as_d2d()),
             );
             target.SetAntialiasMode(mode);
@@ -540,13 +591,15 @@ mod tests {
         assert!(inside(bar.area));
         for y in [45.0, 400.0, 740.0] {
             let text = PxRect::new(1050.0, y, 1090.0, y + 14.0);
-            let bar = Bar::selection(canvas, text, 1.0).unwrap();
+            let bar = Bar::selection(canvas, text, 1.0, true).unwrap();
             assert!(inside(bar.area) && (bar.area.top > text.bottom || bar.area.bottom < text.top));
         }
         let (bar, text) = Bar::find(canvas, 1.0).unwrap();
         separate(&bar);
         assert!(inside(bar.area) && text.right > text.left + 100.0);
         assert!(text.right <= bar.buttons[0].1.left);
+        let marker = Bar::marker(canvas, 1.0, Some(bar.area)).unwrap();
+        assert!(inside(marker.area) && marker.area.top > bar.area.bottom);
         assert!(Bar::find(PxRect::new(0.0, 0.0, 150.0, 400.0), 1.0).is_none());
     }
 

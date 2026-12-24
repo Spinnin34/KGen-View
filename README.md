@@ -114,9 +114,9 @@ Al encadenar saltos, la barra conserva el último destino y muestra «Buscando�
 
 La barra superior solo usa iconos, repartidos a los dos lados; al detener el ratón sobre uno aparece su nombre y su atajo. En ventanas estrechas desaparecen primero los iconos menos usados. El panel lateral reúne las miniaturas, el índice, los resultados de búsqueda y la información del documento, y su ancho se puede cambiar arrastrando el borde.
 
-- **Lectura:** ajuste al ancho o a la página, zoom de 10 a 1600 % con `Ctrl + rueda` sobre el punto del ratón, doble página con o sin portada, giro y modo noche. El desplazamiento y los cambios de vista son animados, salvo que Windows tenga las animaciones desactivadas. Cada documento se abre por la última página leída.
+- **Lectura:** ajuste al ancho o a la página, zoom de 10 a 1600 % con `Ctrl + rueda` sobre el punto del ratón, doble página con o sin portada, giro y modo noche, que conserva las fotos y las zonas que ya eran oscuras. El desplazamiento y los cambios de vista son animados, salvo que Windows tenga las animaciones desactivadas. Cada documento se abre por la última página leída.
 - **Búsqueda:** muestra las coincidencias sobre la página y en el panel lateral. Las mayúsculas y las tildes no importan.
-- **Texto:** arrastra para seleccionar, haz doble clic para elegir una palabra y usa la barra que aparece para copiar, resaltar o buscar. Sin selección, `Ctrl + C` copia la página actual. Los PDF escaneados sin capa de texto no permiten seleccionar su contenido.
+- **Texto:** arrastra para seleccionar, haz doble clic para elegir una palabra y usa la barra que aparece para copiar, buscar o resaltar en amarillo, verde, azul o rosa. Con `H` cada arrastre resalta directamente. Haz clic en un resaltado para cambiar su color o quitarlo. Sin selección, `Ctrl + C` copia la página actual. Los PDF escaneados sin capa de texto no permiten seleccionar su contenido.
 - **Formularios:** los campos de texto, las casillas, los botones de opción y las listas se rellenan sobre la página. `Tab` pasa al siguiente campo de texto y `Ctrl + Z` deshace los cambios.
 - **Enlaces:** los internos permiten volver con `Alt + ←`. Los que no usan HTTPS piden confirmación antes de abrirse.
 - **Más opciones:** extraer páginas a otro PDF, copiar una página como imagen o guardarla en PNG.

@@ -89,6 +89,7 @@ fn worker(shared: &Shared, document: Document) -> Worker<'_> {
         password: None,
         search: None,
         prints: VecDeque::new(),
+        nights: HashMap::new(),
     }
 }
 
@@ -159,7 +160,7 @@ fn text_boxes_are_over_the_ink_also_in_turned_and_cropped_pages() {
             };
             let mut request = request(index, ((shown.0 * 2.0) as u32, (shown.1 * 2.0) as u32));
             request.quarters = quarters;
-            let pixels = render_page(&document, &request).unwrap();
+            let pixels = render_page(&document, &request, &mut HashMap::new()).unwrap();
             for char in details.chars.iter().filter(|c| c.value.is_alphabetic()) {
                 let rect = char.rect.unwrap().rotated(points, quarters);
                 assert!(
@@ -187,9 +188,9 @@ fn a_detail_matches_the_whole_page() {
             },
         );
         whole.quarters = quarters;
-        let full = render_page(&document, &whole).unwrap();
+        let full = render_page(&document, &whole, &mut HashMap::new()).unwrap();
         whole.region = Some((90, 150, 300, 200));
-        let part = render_page(&document, &whole).unwrap();
+        let part = render_page(&document, &whole, &mut HashMap::new()).unwrap();
         for (x, y) in [(0, 0), (40, 60), (150, 100), (299, 199)] {
             let a = pixel(&full, x as f32 + 90.0, y as f32 + 150.0);
             let b = pixel(&part, x as f32, y as f32);
@@ -285,7 +286,7 @@ fn saving_over_the_open_file_keeps_the_document_and_the_edits() {
         .fields;
     assert_eq!(fields[2].options, ["Rojo", "Verde"]);
     let ink = |document: &Document, index: usize| {
-        let pixels = render_page(document, &request(0, (800, 1200))).unwrap();
+        let pixels = render_page(document, &request(0, (800, 1200)), &mut HashMap::new()).unwrap();
         let rect: PageRect = fields[index].rect;
         (0..pixels.bgra.len() / 4)
             .filter(|at| {
@@ -319,7 +320,7 @@ fn saving_over_the_open_file_keeps_the_document_and_the_edits() {
         .unwrap();
     let document = worker.document.as_ref().unwrap();
     assert!(ink(document, 1) < 100);
-    assert!(render_page(document, &request(2, (400, 150))).is_ok());
+    assert!(render_page(document, &request(2, (400, 150)), &mut HashMap::new()).is_ok());
 }
 
 #[test]
@@ -332,31 +333,39 @@ fn highlights_are_visible_saved_and_removable() {
     for page in 0..2 {
         let document = worker.document.as_ref().unwrap();
         let fields = page_details(document, page).unwrap().fields.len();
-        highlight(document, (page, 0), (page, 3), true).unwrap();
+        highlight(document, (page, 0), (page, 3), Some(0)).unwrap();
         worker.save(&sample.0).unwrap();
         let (saved, info) = sample.open();
         for document in [&saved, worker.document.as_ref().unwrap()] {
             let details = page_details(document, page).unwrap();
-            assert_eq!(details.highlights.len(), 1);
+            assert_eq!(details.marks.len(), 1);
             assert_eq!(details.fields.len(), fields);
-            let mark = details.highlights[0];
+            let mark = details.marks[0].rects[0];
             let char = details.chars[1].rect.unwrap();
             assert!(mark.overlaps(&char), "{mark:?} {char:?}");
             let size = info.pages[page];
             let request = request(page, (size.width as u32 * 2, size.height as u32 * 2));
-            let pixels = render_page(document, &request).unwrap();
+            let pixels = render_page(document, &request, &mut HashMap::new()).unwrap();
             let yellow = pixels
                 .bgra
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .filter(|p| p[2] > 200 && p[1] > 150 && p[0] < 120)
+                .filter(|p| p[2] > 200 && p[1] > 150 && p[0] < 140)
                 .count();
             assert!(yellow > 200, "page {page}: {yellow}");
         }
         let document = worker.document.as_ref().unwrap();
-        highlight(document, (page, 1), (page, 1), false).unwrap();
-        assert!(page_details(document, page).unwrap().highlights.is_empty());
+        // Another color takes the place of the first one.
+        highlight(document, (page, 0), (page, 3), Some(2)).unwrap();
+        // The color can also be read after the page has been drawn.
+        let size = request(page, (400, 500));
+        render_page(document, &size, &mut HashMap::new()).unwrap();
+        let marks = page_details(document, page).unwrap().marks;
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].color, Some(2));
+        highlight(document, (page, 1), (page, 1), None).unwrap();
+        assert!(page_details(document, page).unwrap().marks.is_empty());
     }
 }
 
