@@ -564,6 +564,14 @@ impl AppState {
             self.perform_action(action);
             return;
         }
+        if self.assistant.is_some() && crate::mcp::viewer::is_waiting() {
+            if self.assistant_discards() {
+                self.perform_action(action);
+            } else {
+                self.show_error(assistant::UNSAVED);
+            }
+            return;
+        }
         let caption = wide(tr(self.lang(), Text::AppTitle));
         let text = wide(tr(self.lang(), Text::SaveChanges));
         let answer = unsafe {

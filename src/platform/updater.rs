@@ -123,10 +123,7 @@ pub fn register_restart(path: Option<&Path>, archive_member: Option<(&Path, &str
     if encoded.is_none()
         && let Some((archive_path, _)) = archive_member
     {
-        let mut fallback = vec![archive_path.as_os_str().to_os_string()];
-        if std::env::args_os().any(|argument| argument == "--mcp") {
-            fallback.push(OsString::from("--mcp"));
-        }
+        let fallback = [archive_path.as_os_str().to_os_string()];
         encoded = encode_restart_arguments(&fallback);
     }
     let Some(encoded) = encoded else {
@@ -142,6 +139,13 @@ pub fn register_restart(path: Option<&Path>, archive_member: Option<(&Path, &str
     }
 }
 
+/// Windows must not open the program again when it has no window.
+pub fn forget_restart() {
+    unsafe {
+        let _ = windows::Win32::System::Recovery::UnregisterApplicationRestart();
+    }
+}
+
 fn restart_arguments(path: Option<&Path>, archive_member: Option<(&Path, &str)>) -> Vec<OsString> {
     let mut arguments = Vec::new();
     if let Some((archive_path, member_name)) = archive_member {
@@ -151,10 +155,6 @@ fn restart_arguments(path: Option<&Path>, archive_member: Option<(&Path, &str)>)
     } else if let Some(path) = path {
         arguments.push(path.as_os_str().to_os_string());
     }
-    if std::env::args_os().any(|argument| argument == "--mcp") {
-        arguments.push(OsString::from("--mcp"));
-    }
-
     arguments
 }
 

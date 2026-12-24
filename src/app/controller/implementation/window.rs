@@ -4,6 +4,16 @@ mod wndproc;
 use wndproc::window_proc;
 
 pub fn run() -> Result<(), WinError> {
+    open(None)
+}
+
+/// Opens an empty window that an assistant controls, in a thread of its own.
+pub(crate) fn run_for_assistant(inbox: crate::mcp::viewer::Inbox) -> Result<(), WinError> {
+    open(Some(inbox))
+}
+
+fn open(assistant: Option<crate::mcp::viewer::Inbox>) -> Result<(), WinError> {
+    let assisted = assistant.is_some();
     let _com_apartment = ComApartment::initialize()?;
     let launch_window = unsafe { GetForegroundWindow() };
     let module = unsafe { GetModuleHandleW(None)? };
@@ -27,13 +37,21 @@ pub fn run() -> Result<(), WinError> {
         ..Default::default()
     };
     if unsafe { RegisterClassExW(&class) } == 0 {
-        return Err(WinError::empty());
+        // An assistant can open the window again after the user closes it.
+        let error = WinError::from_thread();
+        if error.code() != windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS.to_hresult() {
+            return Err(error);
+        }
     }
     let settings = Settings::load();
-    let capture_enabled = CaptureSettings::load().enabled;
-    let remote_url = command_line_remote_url();
-    let paths = command_line_paths();
-    let initial_archive_selection = restored_archive_member().or_else(|| {
+    let capture_enabled = !assisted && CaptureSettings::load().enabled;
+    let (remote_url, paths) = if assisted {
+        (None, Vec::new())
+    } else {
+        (command_line_remote_url(), command_line_paths())
+    };
+    let restored = (!assisted).then(restored_archive_member).flatten();
+    let initial_archive_selection = restored.or_else(|| {
         paths
             .first()
             .and_then(|path| resolve_explorer_archive_selection(path, launch_window))
@@ -115,10 +133,14 @@ pub fn run() -> Result<(), WinError> {
             )
         }),
     );
-    if std::env::args().any(|arg| arg == "--mcp") {
+    if let Some(inbox) = assistant {
         unsafe {
-            state_mut(hwnd).mcp_requests = Some(crate::mcp::start(hwnd.0 as isize));
+            // The first call of a process uses the state of its creator, which hides servers.
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(hwnd);
         }
+        inbox.opened(hwnd);
+        unsafe { state_mut(hwnd).assistant = Some(Assistant::new(inbox)) };
     }
     if let Some(selection) = initial_archive_selection {
         let state = unsafe { state_mut(hwnd) };
@@ -141,7 +163,8 @@ pub fn run() -> Result<(), WinError> {
         }
         state.begin_update_check(false);
     }
-    if Settings::music_overlay()
+    if !assisted
+        && Settings::music_overlay()
         && let Err(error) = crate::platform::music::start()
     {
         eprintln!("KGen View could not start the music overlay: {error}");
@@ -197,10 +220,17 @@ pub fn run() -> Result<(), WinError> {
     let mut state = unsafe { Box::from_raw(raw_state) };
     let install = state.install_on_exit.take();
     drop(state);
-    if let Some(install) = install
-        && let Err(error) = install.launch()
-    {
-        fatal_error(&error);
+    if assisted {
+        // Without a window there is nothing to open again after an update.
+        updater::forget_restart();
+    }
+    if let Some(install) = install {
+        match install.launch() {
+            // The installer needs the program closed.
+            Ok(_) if assisted => std::process::exit(0),
+            Ok(_) => {}
+            Err(error) => fatal_error(&error),
+        }
     }
     Ok(())
 }

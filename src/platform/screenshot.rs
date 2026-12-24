@@ -71,6 +71,56 @@ pub(crate) fn benchmark_capture(backend: &str) -> Result<(), String> {
     pixels::benchmark_capture(backend)
 }
 
+/// Left, top, right and bottom of each screen, from left to right.
+pub(crate) fn screens() -> Vec<[i32; 4]> {
+    use windows::{
+        Win32::{
+            Foundation::{LPARAM, RECT},
+            Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+        },
+        core::BOOL,
+    };
+    unsafe extern "system" fn add(_: HMONITOR, _: HDC, area: *mut RECT, list: LPARAM) -> BOOL {
+        // Windows gives back the list that `screens` keeps alive during the call.
+        let (list, area) = unsafe { (&mut *(list.0 as *mut Vec<[i32; 4]>), *area) };
+        list.push([area.left, area.top, area.right, area.bottom]);
+        true.into()
+    }
+    let mut list: Vec<[i32; 4]> = Vec::new();
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(add), LPARAM(&raw mut list as isize)) };
+    list.sort_unstable();
+    list
+}
+
+/// Width, height and BGRA pixels of a part of the desktop, or of every screen.
+pub(crate) fn capture_screen(area: Option<[i32; 4]>) -> Result<(u32, u32, Vec<u8>), String> {
+    let screens = screens();
+    let desktop = screens
+        .iter()
+        .copied()
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+        .ok_or("No hay ninguna pantalla disponible.")?;
+    let [left, top, right, bottom] = area.unwrap_or(desktop);
+    let rect = windows::Win32::Foundation::RECT {
+        left: left.max(desktop[0]),
+        top: top.max(desktop[1]),
+        right: right.min(desktop[2]),
+        bottom: bottom.min(desktop[3]),
+    };
+    if rect.left >= rect.right || rect.top >= rect.bottom {
+        return Err("Esa parte queda fuera de las pantallas.".into());
+    }
+    let pixels = pixels::DesktopFrame::grab(rect, false)?.into_pixels(rect)?;
+    Ok((pixels.width, pixels.height, pixels.bgra))
+}
+
 const HOST_CLASS: PCWSTR = w!("KGenView.CaptureHost");
 const HOST_TITLE: PCWSTR = w!("KGen View Capture Background");
 const HOST_MUTEX: PCWSTR = w!("Local\\KGenView.CaptureHost");

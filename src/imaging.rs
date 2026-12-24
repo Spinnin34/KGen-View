@@ -159,6 +159,8 @@ pub type ImageResult<T> = Result<T, ImageError>;
 pub enum ExportBackend {
     Wic(windows::core::GUID),
     Builtin(image::ImageFormat),
+    /// With a quality from 1 to 100, instead of the one of Windows.
+    Jpeg(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -295,6 +297,15 @@ impl ImageDocument {
                 } => (f64::from(*x) / 100.0, f64::from(*y) / 100.0),
                 _ => dpi,
             })
+    }
+
+    pub fn edit_count(&self) -> usize {
+        self.edits.operations.len()
+    }
+
+    /// Removes the edits that came after the first `count` ones.
+    pub fn take_edits_after(&mut self, count: usize) -> Vec<EditOperation> {
+        self.edits.operations.split_off(count)
     }
 
     pub fn apply_edit(&mut self, operation: EditOperation) {

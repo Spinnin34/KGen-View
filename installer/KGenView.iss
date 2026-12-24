@@ -22,6 +22,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 ChangesAssociations=yes
+ChangesEnvironment=yes
 UninstallDisplayIcon={app}\{#MyAppExeName}
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoDescription=Instalador de KGen View
@@ -35,11 +36,19 @@ VersionInfoOriginalFileName=KGenView-Setup-x64.exe
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[CustomMessages]
+spanish.ConsoleGroup=Consola:
+spanish.ConsolePath=Poder usar kgen-cli desde cualquier carpeta (lo añade al PATH)
+english.ConsoleGroup=Console:
+english.ConsolePath=Use kgen-cli from any folder (adds it to the PATH)
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "consolepath"; Description: "{cm:ConsolePath}"; GroupDescription: "{cm:ConsoleGroup}"; Flags: unchecked
 
 [Files]
 Source: "{#KGenExecutable}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#KGenConsole}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\filetype-icons\*.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "{#VideoRuntime}\*"; DestDir: "{app}\vlc"; Flags: ignoreversion recursesubdirs
 Source: "{#PdfiumRuntime}\*"; DestDir: "{app}\pdfium"; Flags: ignoreversion recursesubdirs
@@ -49,6 +58,8 @@ Name: "{group}\KGen View"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "K
 Name: "{autodesktop}\KGen View"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "KGen.View"; Tasks: desktopicon
 
 [Registry]
+; The uninstaller removes this folder from the list, see RemoveConsolePath.
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: consolepath; Check: NeedsConsolePath
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\KGenView.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "KGen View"; ValueData: "Software\KGenView\Capabilities"; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\KGenView\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "KGen View"; Flags: uninsdeletekey
@@ -100,6 +111,31 @@ function WaitForViewer(Process: THandle; Milliseconds: Cardinal): Cardinal;
   external 'WaitForSingleObject@kernel32.dll stdcall setuponly';
 function CloseViewerProcessHandle(Process: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall setuponly';
+
+function NeedsConsolePath: Boolean;
+var
+  Paths: String;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Paths) then Paths := '';
+  Result := Pos(';' + Uppercase(ExpandConstant('{app}')) + ';', ';' + Uppercase(Paths) + ';') = 0;
+end;
+
+procedure RemoveConsolePath;
+var
+  Paths, Folder: String;
+  Position: Integer;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Paths) then Exit;
+  Folder := ExpandConstant('{app}');
+  Position := Pos(';' + Uppercase(Folder) + ';', ';' + Uppercase(Paths) + ';');
+  if Position = 0 then Exit;
+  { The position counts the separator that was added in front. }
+  if Position > 1 then
+    Delete(Paths, Position - 1, Length(Folder) + 1)
+  else
+    Delete(Paths, 1, Length(Folder) + 1);
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Paths);
+end;
 
 function UpdateParameter(Prefix: String): String;
 var
@@ -198,6 +234,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    RemoveConsolePath;
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'KGenViewCapture');
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'KGenView');
   end;

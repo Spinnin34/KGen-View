@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Mutex, OnceLock, PoisonError,
         mpsc::{Receiver, TryRecvError},
     },
     time::{Duration, Instant},
@@ -45,6 +45,10 @@ const MAX_FIELD_BYTES: usize = 32_768;
 const MAX_BOOKMARKS: usize = 5000;
 const MAX_MATCHES: usize = 5000;
 const EXPORT_DPI: f32 = 200.0;
+
+/// PDFium work outside the reader: the tools of the assistant and of the console.
+#[path = "ops.rs"]
+pub(crate) mod ops;
 
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 
@@ -278,29 +282,14 @@ impl Worker<'_> {
         annotation: usize,
         edit: &FieldEdit,
     ) -> Result<(), String> {
-        if let FieldEdit::Text(value) = edit
-            && (value.len() > MAX_FIELD_BYTES || value.contains('\0'))
-        {
-            return Err("El valor del campo no es válido.".into());
-        }
         let document = self.open_document()?;
-        let message = |error: PdfiumError| error.to_string();
-        let bounds = get_page(document, page)?
-            .annotations()
-            .get(annotation)
-            .and_then(|annotation| annotation.bounds())
-            .map_err(message)?;
-        let center = (
-            (bounds.left().value + bounds.right().value) / 2.0,
-            (bounds.bottom().value + bounds.top().value) / 2.0,
-        );
-        let password = self.password.as_deref();
-        let bytes = document.save_to_bytes().map_err(message)?;
-        let bytes = forms::edit(&bytes, password, page, center, edit)?;
-        let edited = engine()?
-            .load_pdf_from_byte_vec(bytes, password)
-            .map_err(message)?;
-        self.document = Some(edited);
+        self.document = Some(edit_field(
+            document,
+            self.password.as_deref(),
+            page,
+            annotation,
+            edit,
+        )?);
         Ok(())
     }
 
@@ -390,6 +379,9 @@ impl Worker<'_> {
 }
 
 fn engine() -> Result<&'static Pdfium, String> {
+    // The library is only loaded once, even if two threads need it at the same time.
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(pdfium) = PDFIUM.get() {
         return Ok(pdfium);
     }
@@ -695,8 +687,12 @@ fn page_details(document: &Document, index: usize) -> Result<PageDetails, String
         } else if let Some(list) = field.as_list_box_field() {
             options = labels(list.options());
             (PdfFieldKind::Choice, list.value())
-        } else if field.as_checkbox_field().is_some() {
-            (PdfFieldKind::CheckBox, None)
+        } else if let Some(checkbox) = field.as_checkbox_field() {
+            // The value belongs to every box with this name. `find_checked` reads each one.
+            let marked = checkbox
+                .group_value()
+                .is_some_and(|value| !value.is_empty() && value != "Off");
+            (PdfFieldKind::CheckBox, marked.then(|| "on".to_owned()))
         } else if let Some(radio) = field.as_radio_button_field() {
             let chosen = radio.is_checked().unwrap_or(false);
             (PdfFieldKind::Radio, chosen.then(|| "on".to_owned()))
@@ -716,8 +712,40 @@ fn page_details(document: &Document, index: usize) -> Result<PageDetails, String
             rect: display_rect(&space, &rect),
         });
     }
+    find_checked(document, index, &mut details.fields);
     find_mark_colors(&page, &mut details.marks);
     Ok(details)
+}
+
+/// Boxes can share a name, and then the value of the form does not say which one has the mark.
+fn find_checked(document: &Document, page: usize, fields: &mut [PdfField]) {
+    let is_marked = |field: &PdfField| field.kind == PdfFieldKind::CheckBox && field.value == "on";
+    let shared = fields.iter().any(|field| {
+        is_marked(field)
+            && fields
+                .iter()
+                .any(|other| other.annotation != field.annotation && other.name == field.name)
+    });
+    if !shared {
+        return;
+    }
+    let boxes: Vec<_> = fields
+        .iter()
+        .filter(|field| is_marked(field))
+        .map(|field| field.annotation)
+        .collect();
+    let states = document
+        .save_to_bytes()
+        .ok()
+        .and_then(|bytes| forms::checked(&bytes, page, &boxes));
+    let Some(states) = states else { return };
+    for (annotation, checked) in boxes.iter().zip(states) {
+        if let Some(field) = fields.iter_mut().find(|it| it.annotation == *annotation)
+            && !checked
+        {
+            field.value.clear();
+        }
+    }
 }
 
 /// Addresses that are only text on the page.
@@ -1133,6 +1161,36 @@ fn highlight(
         let _ = annotation.set_is_printed(true);
     }
     Ok(())
+}
+
+/// The document with a field changed.
+fn edit_field(
+    document: &Document,
+    password: Option<&str>,
+    page: usize,
+    annotation: usize,
+    edit: &FieldEdit,
+) -> Result<Document, String> {
+    if let FieldEdit::Text(value) = edit
+        && (value.len() > MAX_FIELD_BYTES || value.contains('\0'))
+    {
+        return Err("El valor del campo no es válido.".into());
+    }
+    let message = |error: PdfiumError| error.to_string();
+    let bounds = get_page(document, page)?
+        .annotations()
+        .get(annotation)
+        .and_then(|annotation| annotation.bounds())
+        .map_err(message)?;
+    let center = (
+        (bounds.left().value + bounds.right().value) / 2.0,
+        (bounds.bottom().value + bounds.top().value) / 2.0,
+    );
+    let bytes = document.save_to_bytes().map_err(message)?;
+    let bytes = forms::edit(&bytes, password, page, center, edit)?;
+    engine()?
+        .load_pdf_from_byte_vec(bytes, password)
+        .map_err(message)
 }
 
 fn extract_pages(document: &Document, first: usize, last: usize) -> Result<Document, String> {

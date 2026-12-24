@@ -28,6 +28,10 @@ fn sample() -> Vec<u8> {
         "<< /Title (Dos) /Parent 13 0 R /Dest [6 0 R /XYZ 0 250 0] >>".to_owned(),
         "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (color) /Opt [(Rojo) (Verde)] /V (Rojo) /Rect [50 200 250 225] /P 3 0 R /F 4 /DA (/F 12 Tf 0 g) >>".to_owned(),
     ];
+    assemble(&objects)
+}
+
+fn assemble(objects: &[String]) -> Vec<u8> {
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {
@@ -311,6 +315,7 @@ fn saving_over_the_open_file_keeps_the_document_and_the_edits() {
         assert_eq!(info.pages.len(), 3);
         assert_eq!(field(&saved, 0), "Año nuevo y feliz");
         assert_eq!(field(&saved, 2), "Verde");
+        assert_eq!(field(&saved, 1), "on");
         // The page shows the new text and the mark of the box.
         assert!(ink(&saved, 0) > before * 2, "{before} {}", ink(&saved, 0));
         assert!(ink(&saved, 1) > 300);
@@ -406,4 +411,34 @@ fn printing_turns_wide_pages_to_use_the_paper() {
 fn string_limits_stop_at_a_utf8_boundary() {
     assert_eq!(limit_string("aéz".into(), 2), "a");
     assert_eq!(limit_string("aéz".into(), 3), "aé");
+}
+
+#[test]
+fn boxes_with_the_same_name_have_their_own_state() {
+    if engine().is_err() {
+        return;
+    }
+    let widget = |x: u32, state: &str, name: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /{state} /Rect [{x} 50 {} 70] /P 3 0 R /F 4 /AP << /N << /{name} 7 0 R /Off 8 0 R >> >> >>",
+            x + 20
+        )
+    };
+    let bytes = assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [5 0 R 6 0 R] >>".to_owned(),
+        "<< /FT /Btn /T (sexo) /V /M /Kids [5 0 R 6 0 R] >>".to_owned(),
+        widget(20, "Off", "H"),
+        widget(80, "M", "M"),
+        YES.to_owned(),
+        OFF.to_owned(),
+    ]);
+    let document = engine()
+        .unwrap()
+        .load_pdf_from_byte_vec(bytes, None)
+        .unwrap();
+    let fields = page_details(&document, 0).unwrap().fields;
+    let values: Vec<_> = fields.iter().map(|field| field.value.as_str()).collect();
+    assert_eq!(values, ["", "on"]);
 }

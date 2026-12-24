@@ -152,6 +152,47 @@ impl AppState {
         }
     }
 
+    pub(super) fn compare_busy(&self) -> Option<&'static str> {
+        let compare = self.compare.as_ref()?;
+        (compare.document.is_none() && !compare.failed).then_some("opening the other picture")
+    }
+
+    pub(super) fn assist_compare(&mut self, args: &crate::tools::args::Args) -> Result<(), String> {
+        if args.flag("stop") {
+            self.close_compare();
+            return Ok(());
+        }
+        if self.document.is_none() || !self.shows_images() {
+            return Err("There is no picture open.".into());
+        }
+        if let Some(path) = args.path("path")? {
+            let path = crate::tools::args::existing(path)?;
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.start_compare(None, name.into_owned(), path.clone());
+        } else if let Some(index) = args.integer("index") {
+            let index = index as usize - 1;
+            if index >= self.nav_len() {
+                return Err(format!("The list has {} files.", self.nav_len()));
+            }
+            self.compare_with_index(index);
+        } else if self.compare.is_none() {
+            self.toggle_compare();
+        }
+        if let Some(mode) = args.text("mode")
+            && (mode == "curtain") != self.compare_curtain
+        {
+            self.toggle_curtain();
+        }
+        if let Some(split) = args.number("split")
+            && let Some(compare) = &mut self.compare
+        {
+            compare.split = split as f32;
+        }
+        self.schedule_view();
+        self.invalidate();
+        Ok(())
+    }
+
     fn compare_with_index(&mut self, index: usize) {
         if let Some(path) = self.nav_path(index) {
             self.start_compare(Some(index), self.nav_name(index), path);

@@ -725,15 +725,9 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MCP_REQUEST => {
-            let request = state
-                .mcp_requests
-                .as_ref()
-                .and_then(|receiver| receiver.try_recv().ok());
-            if let Some(request) = request
-                && let Some(response) =
-                    state.handle_mcp_request(&request.message, request.reply.clone())
-            {
-                let _ = request.reply.send(response);
+            // An input can close the window, so nothing uses the state after it.
+            if let Some(input) = state.accept_assistant_request() {
+                input.send(hwnd);
             }
             LRESULT(0)
         }

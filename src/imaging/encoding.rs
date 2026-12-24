@@ -19,7 +19,7 @@ impl ImageDocument {
         }
         let factory = match backend {
             ExportBackend::Wic(_) => Some(Self::create_wic_factory()?),
-            ExportBackend::Builtin(_) => Self::create_wic_factory().ok(),
+            ExportBackend::Builtin(_) | ExportBackend::Jpeg(_) => Self::create_wic_factory().ok(),
         };
         let temp_path = create_temp_sibling(path)?;
         let result = (|| -> ImageResult<()> {
@@ -38,6 +38,14 @@ impl ImageDocument {
                         self.clone()
                     };
                     super::builtin_codec::write(&rendered, &temp_path, format, extension)
+                }
+                ExportBackend::Jpeg(quality) => {
+                    let rendered = self.render_view(
+                        DecodeRequest::original(self.frame_index),
+                        &|| false,
+                        factory.as_ref(),
+                    )?;
+                    rendered.encode_jpeg(&temp_path, quality)
                 }
                 ExportBackend::Wic(container)
                     if container == windows::Win32::Graphics::Imaging::GUID_ContainerFormatGif =>
@@ -144,6 +152,34 @@ impl ImageDocument {
             let _ = fs::remove_file(&temp_path);
             return Err(error.into());
         }
+        Ok(())
+    }
+
+    fn encode_jpeg(&self, path: &Path, quality: u8) -> ImageResult<()> {
+        let frame = self.current_frame();
+        let _memory = crate::resources::cpu_budget().reserve(frame.pixels.len() / 4 * 3)?;
+        let mut pixels = Vec::with_capacity(frame.pixels.len() / 4 * 3);
+        for &[blue, green, red, alpha] in frame.pixels.as_chunks::<4>().0 {
+            pixels.extend([red, green, blue].map(|value| value.saturating_add(255 - alpha)));
+        }
+        let mut output = std::io::BufWriter::new(fs::File::create(path)?);
+        let mut encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality.clamp(1, 100));
+        let dpi = valid_resolution(self.view_resolution());
+        let density = |value: f64| value.round().clamp(1.0, 65535.0) as u16;
+        encoder.set_pixel_density(image::codecs::jpeg::PixelDensity {
+            density: (density(dpi.0), density(dpi.1)),
+            unit: image::codecs::jpeg::PixelDensityUnit::Inches,
+        });
+        encoder
+            .encode(
+                &pixels,
+                frame.width,
+                frame.height,
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|error| ImageError(format!("JPEG: {error}")))?;
+        std::io::Write::flush(&mut output)?;
         Ok(())
     }
 

@@ -106,7 +106,6 @@ pub enum Text {
     RemotePreviewUnavailable,
     RemoteStartFailed,
     RemoteDownloadStartFailed,
-    ConvertingCopy,
 }
 
 pub fn tr(lang: Language, key: Text) -> &'static str {
@@ -196,7 +195,6 @@ pub fn tr(lang: Language, key: Text) -> &'static str {
         (Language::Spanish, RemotePreviewUnavailable) => "La previsualización no está disponible.",
         (Language::Spanish, RemoteStartFailed) => "No se pudo iniciar la lectura remota",
         (Language::Spanish, RemoteDownloadStartFailed) => "No se pudo iniciar la descarga",
-        (Language::Spanish, ConvertingCopy) => "Convirtiendo una copia en segundo plano…",
 
         (Language::English, AppTitle) => "KGen View",
         (Language::English, File) => "File",
@@ -282,6 +280,5 @@ pub fn tr(lang: Language, key: Text) -> &'static str {
         (Language::English, RemotePreviewUnavailable) => "The preview is unavailable.",
         (Language::English, RemoteStartFailed) => "Could not start the remote request",
         (Language::English, RemoteDownloadStartFailed) => "Could not start the download",
-        (Language::English, ConvertingCopy) => "Converting a copy in the background…",
     }
 }

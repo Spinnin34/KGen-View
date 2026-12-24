@@ -14,6 +14,7 @@ pub(crate) use forms::FieldEdit;
 pub(crate) use geometry::{PageRect, line_rects, rotate_point, unrotate_point};
 pub(crate) use print::{PrintSettings, PrinterDc};
 pub(crate) use search::Snippet;
+pub(crate) use worker::ops;
 
 use std::{
     collections::{HashSet, VecDeque},

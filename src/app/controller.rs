@@ -98,6 +98,7 @@ use crate::{
 mod archive;
 mod aux_render;
 mod duplicates;
+pub(crate) use duplicates::duplicate_groups;
 mod file_service;
 mod folder_watch;
 mod history;
@@ -415,11 +416,7 @@ struct AppState {
     active_archive: Option<usize>,
     archive_cursor: Option<usize>,
     archive_fallback: Option<ArchiveFallback>,
-    mcp_requests: Option<std::sync::mpsc::Receiver<crate::mcp::Request>>,
-    pending_mcp_reply: Option<(
-        serde_json::Value,
-        std::sync::mpsc::Sender<serde_json::Value>,
-    )>,
+    assistant: Option<implementation::Assistant>,
 }
 
 #[derive(Clone, Copy)]
@@ -458,4 +455,5 @@ fn motion_eases_out_and_stops_exactly() {
 
 mod implementation;
 
+pub(crate) use implementation::{command_names, run_for_assistant};
 pub use implementation::{fatal_error, run};

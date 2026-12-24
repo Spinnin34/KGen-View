@@ -148,6 +148,15 @@ impl DuplicateFinder {
     }
 }
 
+/// Search without a window, for the tools.
+pub(crate) fn duplicate_groups(
+    paths: &[PathBuf],
+    cancel: &AtomicBool,
+    done: &(dyn Fn() + Sync),
+) -> Groups {
+    group(fingerprints(paths, cancel, done), cancel)
+}
+
 fn fingerprints(
     paths: &[PathBuf],
     cancel: &AtomicBool,

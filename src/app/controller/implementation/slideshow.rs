@@ -67,6 +67,13 @@ fn collect(root: &Path, cancelled: &impl Fn() -> bool) -> Vec<PathBuf> {
     found
 }
 
+impl Slideshow {
+    /// Whether it still looks for files in the folders.
+    pub(super) fn is_reading(&self) -> bool {
+        self.scan.is_some()
+    }
+}
+
 impl AppState {
     /// Prepares the order of a slideshow that starts or changes its options.
     pub(super) fn prepare_slides(&mut self) {

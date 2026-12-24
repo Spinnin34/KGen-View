@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod base64;
 mod catalog;
+mod cli;
 mod commands;
+mod compose;
 mod diagnostics;
 mod formats;
 mod i18n;
@@ -13,9 +16,22 @@ mod pdf;
 mod platform;
 mod resources;
 mod settings;
+mod tools;
 mod ui;
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().is_some_and(|argument| argument == "--cli") {
+        let words = arguments
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        return cli::run(words);
+    }
+    viewer();
+    std::process::ExitCode::SUCCESS
+}
+
+fn viewer() {
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--screenclip")
@@ -54,6 +70,13 @@ fn main() {
             if !std::env::args_os().any(|arg| arg == "--quiet") {
                 app::fatal_error(&error);
             }
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().any(|arg| arg == "--mcp") {
+        if let Err(error) = mcp::run() {
+            eprintln!("{error}");
             std::process::exit(1);
         }
         return;

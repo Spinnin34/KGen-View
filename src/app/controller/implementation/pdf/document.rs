@@ -329,7 +329,7 @@ impl AppState {
     // Edits
 
     /// Sends an edit. `undo` goes back to the present state.
-    fn pdf_submit(&mut self, edit: Undo, undo: Option<Undo>) {
+    pub(super) fn pdf_submit(&mut self, edit: Undo, undo: Option<Undo>) {
         let Some(view) = self.pdf.as_mut() else {
             return;
         };

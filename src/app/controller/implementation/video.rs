@@ -22,6 +22,7 @@ use windows::Win32::UI::{
     },
 };
 
+mod assistant;
 mod clock;
 mod menu;
 use clock::Playhead;

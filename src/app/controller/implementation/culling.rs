@@ -146,6 +146,12 @@ impl AppState {
                 None
             }
         };
+        self.relocate(paths, folder);
+    }
+
+    /// Moves files to a folder, or to the Recycle Bin without one.
+    pub(super) fn relocate(&mut self, paths: Vec<PathBuf>, folder: Option<PathBuf>) {
+        let language = self.lang();
         self.cancel_wheel_navigation();
         self.file_busy = self
             .file_service

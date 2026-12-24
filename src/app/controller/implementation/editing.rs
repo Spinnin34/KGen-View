@@ -132,7 +132,7 @@ impl AppState {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
-    fn submit_image_edit(
+    pub(super) fn submit_image_edit(
         &mut self,
         document: ImageDocument,
         operation: crate::imaging::EditOperation,

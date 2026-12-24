@@ -391,7 +391,12 @@ impl AppState {
                 .video_menu_mut()
                 .and_then(|menu| menu.take_command_at(row)),
         };
-        let Some(command) = command else { return };
+        if let Some(command) = command {
+            self.activate_video_command(command);
+        }
+    }
+
+    pub(super) fn activate_video_command(&mut self, command: MenuCommand) {
         if self.settings.video_sounds
             && !matches!(
                 command,

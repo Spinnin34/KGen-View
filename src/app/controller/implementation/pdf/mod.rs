@@ -1,5 +1,6 @@
 //! The PDF reader: its state, where its controls are and what they do.
 
+mod assistant;
 mod document;
 mod events;
 mod find;

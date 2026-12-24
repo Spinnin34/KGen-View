@@ -298,6 +298,9 @@ impl AppState {
     }
 
     pub(super) fn show_error(&self, text: &str) {
+        if self.assistant.is_some() && crate::mcp::viewer::take_error(text) {
+            return;
+        }
         let text = wide(text);
         let caption = wide(tr(self.lang(), Text::Error));
         unsafe {
@@ -530,7 +533,7 @@ impl AppState {
     }
 
     /// Shows why a name is not possible. Returns true when the change started.
-    fn submit_rename(&mut self, new_name: &str) -> bool {
+    pub(super) fn submit_rename(&mut self, new_name: &str) -> bool {
         let spanish = self.lang() == Language::Spanish;
         let Some((id, old_path)) = self
             .document

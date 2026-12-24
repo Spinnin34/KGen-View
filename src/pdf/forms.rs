@@ -2,7 +2,7 @@
 //!
 //! `pdfium-render` only replaces the stored value. That leaves the old text on the page and gives
 //! check boxes a state that does not exist, so their mark disappears. It does not expose its
-//! handles either, so the edit works on a copy in memory that then replaces the document.
+//! handles either, so everything here works on a copy in memory, that replaces the document after an edit.
 
 use std::{
     ffi::{CString, c_char, c_int, c_ulong, c_void},
@@ -44,6 +44,9 @@ struct Api {
     choose: unsafe extern "C" fn(Handle, Handle, c_int, c_int) -> c_int,
     kill_focus: unsafe extern "C" fn(Handle) -> c_int,
     save: unsafe extern "C" fn(Handle, *mut FileWrite, c_ulong) -> c_int,
+    annotation: unsafe extern "C" fn(Handle, c_int) -> Handle,
+    close_annotation: unsafe extern "C" fn(Handle),
+    is_checked: unsafe extern "C" fn(Handle, Handle) -> c_int,
 }
 
 /// The library is already loaded by `pdfium-render`.
@@ -79,6 +82,9 @@ fn api() -> Result<&'static Api, String> {
             choose: function!("FORM_SetIndexSelected"),
             kill_focus: function!("FORM_ForceToKillFocus"),
             save: function!("FPDF_SaveAsCopy"),
+            annotation: function!("FPDFPage_GetAnnot"),
+            close_annotation: function!("FPDFPage_CloseAnnot"),
+            is_checked: function!("FPDFAnnot_IsChecked"),
         })
     })
     .as_ref()
@@ -166,6 +172,83 @@ impl Drop for Session<'_> {
     }
 }
 
+impl<'a> Session<'a> {
+    /// # Safety
+    ///
+    /// Only the thread that calls PDFium can use it, and `bytes` has to outlive the session.
+    unsafe fn open(bytes: &[u8], password: Option<&str>, page: usize) -> Option<Session<'a>> {
+        let api = api().ok()?;
+        let password = password.map(CString::new).transpose().ok()?;
+        let index = c_int::try_from(page).ok()?;
+        unsafe {
+            let document = (api.load_document)(
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                password.as_ref().map_or(ptr::null(), |text| text.as_ptr()),
+            );
+            if document.is_null() {
+                return None;
+            }
+            let mut session = Session {
+                api,
+                document,
+                form: ptr::null_mut(),
+                page: ptr::null_mut(),
+                info: Box::new(FormInfo {
+                    version: 1,
+                    release: 0,
+                    invalidate,
+                    output_selected_rect: 0,
+                    set_cursor,
+                    set_timer,
+                    kill_timer,
+                    get_local_time: 0,
+                    on_change: 0,
+                    get_page,
+                    get_current_page,
+                    get_rotation,
+                    others: [0; 48],
+                    page: ptr::null_mut(),
+                }),
+            };
+            session.form = (api.init_form)(document, &mut *session.info);
+            if session.form.is_null() {
+                return None;
+            }
+            session.page = (api.load_page)(document, index);
+            if session.page.is_null() {
+                return None;
+            }
+            session.info.page = session.page;
+            (api.after_load)(session.page, session.form);
+            Some(session)
+        }
+    }
+}
+
+/// Which of these annotations of a page are boxes with a mark. `pdfium-render` only knows the
+/// boxes whose mark is called "Yes".
+pub(super) fn checked(bytes: &[u8], page: usize, annotations: &[usize]) -> Option<Vec<bool>> {
+    // SAFETY: only the PDF worker thread calls PDFium. `session` keeps the handles valid, and
+    // `bytes` outlives it.
+    unsafe {
+        let session = Session::open(bytes, None, page)?;
+        annotations
+            .iter()
+            .map(|index| {
+                let index = c_int::try_from(*index).ok()?;
+                let annotation = (session.api.annotation)(session.page, index);
+                if annotation.is_null() {
+                    return None;
+                }
+                let checked = (session.api.is_checked)(session.form, annotation) != 0;
+                (session.api.close_annotation)(annotation);
+                Some(checked)
+            })
+            .collect()
+    }
+}
+
 /// Edits the field at a point of the page, in user space, and returns the new document.
 pub(super) fn edit(
     bytes: &[u8],
@@ -176,56 +259,12 @@ pub(super) fn edit(
 ) -> Result<Vec<u8>, String> {
     let failed = || "No se pudo editar el campo del formulario.".to_owned();
     let api = api()?;
-    let password = password
-        .map(CString::new)
-        .transpose()
-        .map_err(|_| failed())?;
-    let index = c_int::try_from(page).map_err(|_| failed())?;
     let (x, y) = (f64::from(x), f64::from(y));
     // SAFETY: only the PDF worker thread calls PDFium. `session` keeps the handles valid, and
     // `bytes` outlives it.
     unsafe {
-        let document = (api.load_document)(
-            bytes.as_ptr().cast(),
-            bytes.len(),
-            password.as_ref().map_or(ptr::null(), |text| text.as_ptr()),
-        );
-        if document.is_null() {
-            return Err(failed());
-        }
-        let mut session = Session {
-            api,
-            document,
-            form: ptr::null_mut(),
-            page: ptr::null_mut(),
-            info: Box::new(FormInfo {
-                version: 1,
-                release: 0,
-                invalidate,
-                output_selected_rect: 0,
-                set_cursor,
-                set_timer,
-                kill_timer,
-                get_local_time: 0,
-                on_change: 0,
-                get_page,
-                get_current_page,
-                get_rotation,
-                others: [0; 48],
-                page: ptr::null_mut(),
-            }),
-        };
-        session.form = (api.init_form)(document, &mut *session.info);
-        if session.form.is_null() {
-            return Err(failed());
-        }
-        session.page = (api.load_page)(document, index);
-        if session.page.is_null() {
-            return Err(failed());
-        }
-        session.info.page = session.page;
+        let session = Session::open(bytes, password, page).ok_or_else(failed)?;
         let (form, page) = (session.form, session.page);
-        (api.after_load)(page, form);
         (api.mouse_move)(form, page, 0, x, y);
         let pressed = (api.button_down)(form, page, 0, x, y);
         (api.button_up)(form, page, 0, x, y);
@@ -255,7 +294,7 @@ pub(super) fn edit(
             write,
             bytes: Vec::with_capacity(bytes.len() + 4096),
         };
-        if (api.save)(document, &mut file, 0) == 0 || file.bytes.is_empty() {
+        if (api.save)(session.document, &mut file, 0) == 0 || file.bytes.is_empty() {
             return Err(failed());
         }
         Ok(file.bytes)

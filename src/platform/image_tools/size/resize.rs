@@ -1,4 +1,5 @@
 use super::*;
+use crate::imaging::upscale::MODELS;
 use crate::imaging::{ResampleFilter, ResizeOptions};
 
 pub(in crate::platform::image_tools) const RESIZE_CLIENT: (i32, i32) = (638, 562);
@@ -29,104 +30,6 @@ const ENGINE: i32 = 223;
 const TILE: i32 = 224;
 const SCALE: i32 = 225;
 const HINT: i32 = 227;
-const MODELS: [(&str, &str, &str, &str); 16] = [
-    (
-        "KGen-Portrait_x4",
-        "Portrait",
-        "Retratos · detalle de piel",
-        "Portraits · skin detail",
-    ),
-    (
-        "KGen-AnimeRefined_x4",
-        "Anime Refined",
-        "Anime · líneas definidas",
-        "Anime · defined lines",
-    ),
-    (
-        "KGen-AnimeCleanEdge_x4",
-        "Anime Clean Edge",
-        "Anime · reduce ruido y conserva líneas",
-        "Anime · denoise while preserving lines",
-    ),
-    (
-        "KGen-Photo_x4",
-        "Photo",
-        "Fotos · texturas nítidas",
-        "Photos · crisp textures",
-    ),
-    (
-        "KGen-PhotoCleanEdge_x4",
-        "Photo Clean Edge",
-        "Fotos · reduce ruido y conserva bordes",
-        "Photos · denoise while preserving edges",
-    ),
-    (
-        "KGen-Fusion_x4",
-        "Fusion",
-        "Texturas con más detalle",
-        "Detailed textures",
-    ),
-    (
-        "Paragon-Nano_x2",
-        "Paragon Nano",
-        "Ampliación rápida",
-        "Fast enlargement",
-    ),
-    (
-        "KGen-AnimeLite_x4",
-        "Anime Lite",
-        "Anime con bajo consumo",
-        "Low memory anime",
-    ),
-    (
-        "KGen-AnimeDetail_x4",
-        "Anime Detail",
-        "Contornos marcados",
-        "Sharp outlines",
-    ),
-    (
-        "realesr-animevideov3.onnx",
-        "Anime Video",
-        "Fotogramas de animación",
-        "Animation frames",
-    ),
-    (
-        "realesr-general-wdn-x4v3.onnx",
-        "General WDN",
-        "Reducción de ruido suave",
-        "Light noise removal",
-    ),
-    (
-        "realesr-general-x4v3.onnx",
-        "General v3",
-        "Imágenes con ruido",
-        "Noisy images",
-    ),
-    (
-        "RealESRGAN_x4plus.onnx",
-        "RealESRGAN Plus",
-        "Fotos con textura",
-        "Textured photos",
-    ),
-    (
-        "RealESRGAN_x4plus_anime_6B.onnx",
-        "Anime 6B",
-        "Ilustración clásica",
-        "Classic illustration",
-    ),
-    (
-        "RealESRNet_x4plus.onnx",
-        "RealESRNet",
-        "Restauración conservadora",
-        "Conservative restoration",
-    ),
-    (
-        "SPAN-JPEG_x4.onnx",
-        "SPAN JPEG",
-        "Fotos comprimidas",
-        "Compressed photos",
-    ),
-];
 const STATUS: i32 = 222;
 const STANDARD_SIZES: [(&str, (u32, u32)); 8] = [
     ("640 × 480", (640, 480)),

@@ -1,0 +1,2 @@
+# The guides are read by the program and by its tests with these line ends.
+src/compose/guide/*.md text eol=lf

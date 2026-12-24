@@ -101,7 +101,7 @@ impl Filter {
         matches!(self, Self::Stars(_) | Self::Keyword(_))
     }
 
-    fn label(&self, language: Language) -> Option<String> {
+    pub(super) fn label(&self, language: Language) -> Option<String> {
         let label = language.pick("Filtro", "Filter");
         match self {
             Self::None => None,
@@ -172,9 +172,13 @@ impl AppState {
         if let Some(text) = text
             && self.chosen_image().as_ref() == Some(&path)
         {
-            let keywords = tags::parse_keywords(&text);
-            self.change_tags(|tags| tags.keywords = keywords);
+            self.set_keywords(&text);
         }
+    }
+
+    pub(super) fn set_keywords(&mut self, text: &str) {
+        let keywords = tags::parse_keywords(text);
+        self.change_tags(|tags| tags.keywords = keywords);
     }
 
     fn known_tags(&mut self, path: &Path) -> Tags {

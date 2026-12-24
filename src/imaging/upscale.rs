@@ -4,7 +4,7 @@ use std::{
     io::Cursor,
     os::windows::process::CommandExt,
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -23,6 +23,106 @@ impl Engine {
             .then_some(size)
     }
 }
+
+/// File, name and purpose in Spanish and English.
+pub(crate) const MODELS: [(&str, &str, &str, &str); 16] = [
+    (
+        "KGen-Portrait_x4",
+        "Portrait",
+        "Retratos · detalle de piel",
+        "Portraits · skin detail",
+    ),
+    (
+        "KGen-AnimeRefined_x4",
+        "Anime Refined",
+        "Anime · líneas definidas",
+        "Anime · defined lines",
+    ),
+    (
+        "KGen-AnimeCleanEdge_x4",
+        "Anime Clean Edge",
+        "Anime · reduce ruido y conserva líneas",
+        "Anime · denoise while preserving lines",
+    ),
+    (
+        "KGen-Photo_x4",
+        "Photo",
+        "Fotos · texturas nítidas",
+        "Photos · crisp textures",
+    ),
+    (
+        "KGen-PhotoCleanEdge_x4",
+        "Photo Clean Edge",
+        "Fotos · reduce ruido y conserva bordes",
+        "Photos · denoise while preserving edges",
+    ),
+    (
+        "KGen-Fusion_x4",
+        "Fusion",
+        "Texturas con más detalle",
+        "Detailed textures",
+    ),
+    (
+        "Paragon-Nano_x2",
+        "Paragon Nano",
+        "Ampliación rápida",
+        "Fast enlargement",
+    ),
+    (
+        "KGen-AnimeLite_x4",
+        "Anime Lite",
+        "Anime con bajo consumo",
+        "Low memory anime",
+    ),
+    (
+        "KGen-AnimeDetail_x4",
+        "Anime Detail",
+        "Contornos marcados",
+        "Sharp outlines",
+    ),
+    (
+        "realesr-animevideov3.onnx",
+        "Anime Video",
+        "Fotogramas de animación",
+        "Animation frames",
+    ),
+    (
+        "realesr-general-wdn-x4v3.onnx",
+        "General WDN",
+        "Reducción de ruido suave",
+        "Light noise removal",
+    ),
+    (
+        "realesr-general-x4v3.onnx",
+        "General v3",
+        "Imágenes con ruido",
+        "Noisy images",
+    ),
+    (
+        "RealESRGAN_x4plus.onnx",
+        "RealESRGAN Plus",
+        "Fotos con textura",
+        "Textured photos",
+    ),
+    (
+        "RealESRGAN_x4plus_anime_6B.onnx",
+        "Anime 6B",
+        "Ilustración clásica",
+        "Classic illustration",
+    ),
+    (
+        "RealESRNet_x4plus.onnx",
+        "RealESRNet",
+        "Restauración conservadora",
+        "Conservative restoration",
+    ),
+    (
+        "SPAN-JPEG_x4.onnx",
+        "SPAN JPEG",
+        "Fotos comprimidas",
+        "Compressed photos",
+    ),
+];
 
 struct Workspace(PathBuf);
 impl Drop for Workspace {
@@ -112,7 +212,11 @@ pub(crate) fn install_all(cancel: &impl Fn() -> bool) -> ImageResult<()> {
     }
     Ok(())
 }
-fn install(model: &str, work: Option<&std::path::Path>, runtime: bool) -> ImageResult<()> {
+pub(crate) fn install(
+    model: &str,
+    work: Option<&std::path::Path>,
+    runtime: bool,
+) -> ImageResult<()> {
     let data: serde_json::Value =
         serde_json::from_str(CATALOG).map_err(|e| ImageError(e.to_string()))?;
     let tag = data["version"].as_str().ok_or("Versión no disponible")?;
@@ -235,6 +339,10 @@ pub(super) fn run(frame: &Frame, engine: Engine, cancel: &impl Fn() -> bool) -> 
     } else {
         "realesrgan-ncnn-vulkan.exe"
     }));
+    // The output of the MCP server and of the console belongs to them.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     cmd.current_dir(&work.0).creation_flags(0x08000000).args([
         "-i",
         "input.png",

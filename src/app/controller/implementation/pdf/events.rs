@@ -50,6 +50,16 @@ impl AppState {
                 result: Err(error),
                 needs_password,
             } => {
+                if needs_password
+                    && let Some(password) = self
+                        .assistant
+                        .as_mut()
+                        .and_then(|assistant| assistant.password.take())
+                {
+                    let (generation, path) = (view.generation, view.info.path.clone());
+                    self.pdf_service.open(generation, path, Some(password));
+                    return;
+                }
                 if needs_password {
                     let title = if view.password_tries == 0 {
                         pick("Contraseña del PDF", "PDF password")

@@ -57,6 +57,8 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Rotación de 90°, volteo horizontal y vertical, recorte de selección y deshacer/rehacer.
 - Conversión desde **Editar → Convertir formato** a los formatos que Windows tenga disponibles para exportar, con cambio de tamaño en píxeles o porcentaje.
 - Panel de conversión flotante, con tema a juego y estado animado durante la exportación.
+- Servidor MCP para usar el visor, los modelos y las herramientas desde un asistente de IA, y crear documentos PDF. Consulta [Uso con IA mediante MCP](#uso-con-ia-mediante-mcp).
+- Caja de herramientas en la consola con `kgen-cli`.
 - Varias instancias independientes para abrir imágenes en ventanas separadas, también desde el Explorador.
 - Opción **Ver → Siempre encima** para mantener la ventana activa sobre las demás aplicaciones.
 - Guardar como con los codificadores de imagen detectados en Windows Imaging Component (WIC).
@@ -260,11 +262,12 @@ Si estás usando una compilación local, el script de release genera estos archi
 
 ```text
 dist\KGenView.exe
+dist\kgen-cli.exe
 dist\KGenView-Portable-x64.zip
 dist\KGenView-Setup-x64.exe
 ```
 
-Para usar la aplicación sin instalarla, extrae `KGenView-Portable-x64.zip` y abre `KGenView.exe` con las carpetas `vlc` y `pdfium` a su lado. El ejecutable suelto sigue disponible para abrir imágenes; la lectura PDF requiere la carpeta `pdfium`.
+Para usar la aplicación sin instalarla, extrae `KGenView-Portable-x64.zip` y abre `KGenView.exe` con las carpetas `vlc` y `pdfium` a su lado. `kgen-cli.exe` también necesita `KGenView.exe` en su misma carpeta. El ejecutable suelto sigue disponible para abrir imágenes; la lectura PDF requiere la carpeta `pdfium`.
 
 ## Compilación desde el código fuente
 
@@ -326,11 +329,17 @@ HKEY_CURRENT_USER\Software\KGenView
 
 Si no abres enlaces remotos, KGen View sigue funcionando sin conexión.
 
-## Control con IA mediante MCP
+## Uso con IA mediante MCP
 
-KGen View incluye un servidor [MCP](https://modelcontextprotocol.io/) local por **stdio**. Permite que un cliente MCP compatible controle una ventana dedicada de KGen View. No se inicia con el uso normal: el cliente debe lanzarlo expresamente con `--mcp`, por lo que no abre puertos ni añade tráfico de red.
+KGen View incluye un servidor [MCP](https://modelcontextprotocol.io/) local por **stdio** con 47 herramientas. Un asistente compatible puede usar los modelos de IA, editar imágenes, trabajar con PDF y crear documentos sin abrir ninguna ventana. También puede controlar el visor. No abre puertos y solo funciona mientras el asistente lo tiene en marcha.
 
-Configura el cliente MCP para ejecutar el binario de KGen View con ese argumento. Por ejemplo, en clientes que usan `mcpServers`:
+En Claude Code:
+
+```powershell
+claude mcp add --scope user kgen-view -- "$env:LOCALAPPDATA\Programs\KGenView\KGenView.exe" --mcp
+```
+
+En otros clientes que usan `mcpServers`:
 
 ```json
 {
@@ -343,11 +352,52 @@ Configura el cliente MCP para ejecutar el binario de KGen View con ese argumento
 }
 ```
 
-El cliente inicia una instancia de KGen View para esa sesión MCP. Las herramientas permiten consultar el estado, abrir una imagen por ruta absoluta, navegar por la carpeta o los fotogramas, ajustar la vista, alternar presentación o animación, aplicar rotaciones y volteos, y deshacer/rehacer. `convert_image` exporta una copia en un formato instalado en Windows; indica `output_path` y `format` (por ejemplo, `PNG`). La conversión se ejecuta en segundo plano, conserva abierta la imagen original y no sobrescribe un destino existente. No se exponen borrado, navegación de catálogos remotos ni guardado automático de la imagen abierta. El cliente de IA puede recibir la ruta local y los metadatos de la imagen actual.
+`kgen-cli connect` muestra las dos opciones con la ruta de tu instalación.
 
-En el uso normal, sin `--mcp`, no se inicia el hilo MCP ni se enumeran formatos para esta función. La conversión solo se prepara tras una llamada MCP y usa el trabajador de operaciones de archivo ya existente; el hilo de interfaz sigue libre para dibujar y responder.
+### Herramientas
 
-Como con cualquier servidor MCP, concede acceso solo a clientes de confianza: estos pueden solicitar la apertura de archivos locales y realizar las acciones enumeradas mientras la sesión esté activa.
+| Grupo | Qué puede hacer |
+| --- | --- |
+| Creación de PDF | `pdf_create`, `pdf_from_images` y la guía de diseño `pdf_guide` |
+| PDF existentes | Leer texto, buscar, exportar páginas, unir, dividir, reordenar, girar, numerar, poner marcas de agua, rellenar formularios, resaltar y extraer fotos |
+| Imágenes | Ver, comparar, convertir, editar por pasos, leer texto y hacer hojas de contactos |
+| Modelos de IA | Ver los modelos, instalarlos y ampliar imágenes con la tarjeta gráfica |
+| Archivos | Listar carpetas, buscar duplicados, leer y cambiar estrellas y etiquetas, abrir ZIP y CBZ, y capturar la pantalla |
+| Visor | Abrir, navegar, editar, guardar, organizar, comparar, presentar, leer PDF, reproducir vídeo, cambiar ajustes, controlar la ventana y enviar teclas o clics |
+
+### Documentos PDF
+
+La creación de PDF es exclusiva del asistente: no está en el visor ni en la consola. El asistente describe el contenido y KGen View compone el documento con su propio motor, sin programas externos ni conexión.
+
+- Fotos en cualquier formato que abra el visor, a sangre, a página completa, con texto alrededor, en galerías, con filtros y con marcas numeradas. Se recortan sin deformarse y se avisa si no tienen bastante resolución.
+- Ocho temas, seis tipos de portada, índice, encabezados, pies, notas y varias columnas.
+- Tablas, gráficos vectoriales, fórmulas, código con colores, códigos QR, facturas, certificados, currículos y diapositivas.
+- División de palabras en seis idiomas, fuentes incrustadas, marcadores, enlaces y etiquetas de accesibilidad.
+- Archivo en PDF/A y PDF/UA si se pide. La conformidad la comprueba el propio generador, no un validador externo.
+- El asistente recibe una vista previa de las páginas para corregirlas antes de entregar el documento.
+
+### Permisos
+
+Las herramientas crean archivos nuevos y solo reemplazan otros con `overwrite`. Las que cambian archivos lo declaran en el protocolo para que el cliente pueda pedir permiso. Abrir otro archivo con cambios sin guardar da un error, y las confirmaciones de borrado las respondes tú en la ventana.
+
+Un asistente conectado puede leer los archivos locales que le indiques y recibe el contenido de lo que consulta, incluidas las capturas. Conecta solo clientes de confianza.
+
+## Consola
+
+`kgen-cli.exe` ofrece la caja de herramientas sin abrir ventanas. El instalador puede añadirla al PATH con la casilla **Poder usar kgen-cli desde cualquier carpeta**.
+
+```powershell
+kgen-cli
+kgen-cli help image edit
+kgen-cli image convert *.png --format jpg --quality 85 --output-folder web
+kgen-cli image upscale foto.jpg --model KGen-Photo_x4
+kgen-cli image edit foto.jpg --operations "op=resize width=1600" --suffix=-web
+kgen-cli image ocr recibo.png
+kgen-cli pdf merge portada.pdf informe.pdf --output completo.pdf
+kgen-cli pdf fill formulario.pdf relleno.pdf "nombre=Ana López" acepto=true
+```
+
+`--json` devuelve el resultado en JSON para usarlo en scripts. El código de salida es 0 si todo va bien, 1 si falla la operación y 2 si la orden no es correcta. La ayuda está en inglés.
 
 ## Arquitectura y rendimiento
 

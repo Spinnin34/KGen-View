@@ -5,9 +5,11 @@ edition = "2024"
 description = "Visor nativo de imágenes para Windows"
 license = "MIT"
 build = "build.rs"
+default-run = "kgen-view"
 
 [dependencies]
 gif = "0.14.2"
+hypher = { version = "0.1", default-features = false, features = ["alloc", "english", "french", "german", "italian", "portuguese", "spanish"] }
 image = {
     version = "0.25.8",
     default-features = false,
@@ -16,10 +18,15 @@ image = {
     ],
 }
 jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
+krilla = "0.8.2"
+krilla-svg = "0.8.1"
 png = "0.18.1"
 pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "image_latest", "thread_safe"] }
-resvg = "0.45.0"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+qrcodegen = "1.8.0"
+resvg = "0.47.0"
 roxmltree = "0.20.0"
+rustybuzz = "0.20.1"
 serde_json = "1.0"
 zip = { version = "9.3.0", default-features = false, features = ["deflate"] }
 [target.'cfg(windows)'.dependencies]
@@ -41,7 +48,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Globalization",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
-    "Win32_System_Com",
+    "Win32_System_Com", "Win32_System_Console",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics",
     "Win32_System_Diagnostics_Debug",
@@ -85,7 +92,7 @@ windows = { version = "0.62.2", features = [
 [build-dependencies]
 embed-resource = "3.0.6"
 image = { version = "0.25.8", default-features = false, features = ["png"] }
-resvg = { version = "0.45.0", default-features = false }
+resvg = { version = "0.47.0", default-features = false }
 
 [profile.dev]
 debug = 1

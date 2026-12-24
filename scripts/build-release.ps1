@@ -81,10 +81,13 @@ try {
     $ExecutablePath = Join-Path $DistDirectory 'KGenView.exe'
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'target\release\kgen-view.exe') -Destination $ExecutablePath -Force
     Sign-ReleaseFile $ExecutablePath
+    $ConsolePath = Join-Path $DistDirectory 'kgen-cli.exe'
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'target\release\kgen-cli.exe') -Destination $ConsolePath -Force
+    Sign-ReleaseFile $ConsolePath
     $VideoRuntime = & (Join-Path $PSScriptRoot 'prepare-video-runtime.ps1')
     $PdfiumRuntime = & (Join-Path $PSScriptRoot 'prepare-pdf-runtime.ps1')
     $PortableZip = Join-Path $DistDirectory 'KGenView-Portable-x64.zip'
-    Compress-Archive -LiteralPath @($ExecutablePath, $VideoRuntime, $PdfiumRuntime) -DestinationPath $PortableZip -Force
+    Compress-Archive -LiteralPath @($ExecutablePath, $ConsolePath, $VideoRuntime, $PdfiumRuntime) -DestinationPath $PortableZip -Force
 
     $InnoCandidates = @(
         (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
@@ -94,7 +97,7 @@ try {
     if (-not $InnoCompiler) {
         throw 'Inno Setup 6 no está instalado. Instálalo con: winget install --id JRSoftware.InnoSetup -e'
     }
-    & $InnoCompiler "/DMyAppVersion=$PackageVersion" "/DKGenExecutable=$ExecutablePath" "/DVideoRuntime=$VideoRuntime" "/DPdfiumRuntime=$PdfiumRuntime" "/O$DistDirectory" (Join-Path $ProjectRoot 'installer\KGenView.iss')
+    & $InnoCompiler "/DMyAppVersion=$PackageVersion" "/DKGenExecutable=$ExecutablePath" "/DKGenConsole=$ConsolePath" "/DVideoRuntime=$VideoRuntime" "/DPdfiumRuntime=$PdfiumRuntime" "/O$DistDirectory" (Join-Path $ProjectRoot 'installer\KGenView.iss')
     if ($LASTEXITCODE -ne 0) { throw 'La compilación del instalador falló' }
     Sign-ReleaseFile (Join-Path $DistDirectory 'KGenView-Setup-x64.exe')
 }

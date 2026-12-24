@@ -383,6 +383,26 @@ impl AppState {
         }
     }
 
+    /// For an assistant: `off`, `mosaic` or `details`.
+    pub(super) fn show_gallery(&mut self, style: &str) -> Result<(), String> {
+        if style == "off" {
+            self.close_gallery();
+            return Ok(());
+        }
+        if !self.gallery.open {
+            self.toggle_gallery();
+        }
+        if !self.gallery.open {
+            return Err("There are no pictures for the gallery.".into());
+        }
+        self.set_grid_style(if style == "details" {
+            GridStyle::Details
+        } else {
+            GridStyle::Mosaic
+        });
+        Ok(())
+    }
+
     pub(super) fn close_gallery(&mut self) {
         if std::mem::take(&mut self.gallery.open) {
             self.gallery.hovered = None;

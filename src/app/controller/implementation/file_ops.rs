@@ -128,11 +128,13 @@ impl AppState {
             },
             FileResult::Exported { path, result } => match result {
                 Ok(()) => {
-                    self.complete_mcp_export(Ok(path));
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let saved = self.lang().pick("Copia guardada:", "Copy saved:");
+                    notice = Some(format!("{saved} {name}"));
                 }
                 Err(error) => {
                     success = false;
-                    self.complete_mcp_export(Err(error));
+                    self.show_error(&error);
                 }
             },
             FileResult::Renamed { id, path, result } => match result {
