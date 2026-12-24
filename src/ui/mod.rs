@@ -5,6 +5,7 @@
 pub mod color_text;
 pub mod icons;
 pub mod layout;
+pub(crate) mod line_edit;
 pub mod menu_bar;
 pub(crate) mod music;
 pub mod overlay;

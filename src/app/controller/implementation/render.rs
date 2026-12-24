@@ -361,7 +361,7 @@ impl AppState {
         let mut fast_preview_drawn = false;
         let mut document_drawn = false;
         if self.pdf.is_some() {
-            document_drawn = self.draw_pdf(&target, layout.image);
+            document_drawn = self.draw_pdf(&target);
         } else if self.fast_preview.is_some() {
             if let (Some(preview), Some(bitmap)) = (
                 self.fast_preview.as_ref(),
@@ -446,9 +446,6 @@ impl AppState {
             } else {
                 self.status_model.clone()
             };
-        if let Some(label) = self.pdf_hover_label() {
-            status.primary = label.to_owned();
-        }
         if self.pdf.is_none()
             && let Some(label) = self.chrome.label_for_hover(self.lang())
         {
@@ -498,10 +495,6 @@ impl AppState {
             }
         }
         if let Some(fonts) = self.chrome.fonts(layout.scale) {
-            if self.pdf.is_some() {
-                self.draw_pdf_chrome(&target, &fonts);
-                self.draw_pdf_sidebar_labels(&target, layout.image, &fonts);
-            }
             crate::ui::status::draw(&target, &layout, &status, self.settings.is_dark(), &fonts);
         }
         if unsafe { target.EndDraw(None, None) }.is_err() {

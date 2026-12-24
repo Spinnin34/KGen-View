@@ -33,6 +33,35 @@ mod style;
 use frame::{MenuBounds, MenuFrame};
 use style::{MenuLabel, PopupStyle};
 
+/// Entry of a menu made for one place, like the options of a PDF page.
+#[derive(Clone, Debug)]
+pub enum MenuEntry {
+    Item {
+        id: usize,
+        label: String,
+        checked: bool,
+    },
+    Separator,
+    Group(String, Vec<MenuEntry>),
+}
+
+impl MenuEntry {
+    pub fn item(id: usize, label: impl Into<String>) -> Self {
+        Self::Item {
+            id,
+            label: label.into(),
+            checked: false,
+        }
+    }
+
+    pub fn checked(mut self, value: bool) -> Self {
+        if let Self::Item { checked, .. } = &mut self {
+            *checked = value;
+        }
+        self
+    }
+}
+
 struct Popup(HMENU);
 
 impl Popup {
@@ -102,25 +131,8 @@ impl ThemedMenu {
         index: usize,
         anchor: RECT,
     ) -> Result<Self, WinError> {
-        let root = Popup::new()?;
-        let bounds = MenuBounds::new(hwnd, anchor);
         let cascades = matches!(index, 2..=4 | OVERFLOW_MENU_INDEX);
-        let style = if high_contrast() {
-            None
-        } else {
-            PopupStyle::new(hwnd, dark, bounds, cascades)
-        };
-        let mut menu = Self {
-            viewer,
-            root,
-            labels: Vec::new(),
-            style,
-            capture: CaptureSettings::load(),
-            viewer_startup: Settings::viewer_starts_with_windows(),
-            bounds,
-            parents: Vec::new(),
-            tracked: HMENU::default(),
-        };
+        let mut menu = Self::empty(hwnd, dark, viewer, cascades, anchor)?;
         menu.build(
             language,
             beta_icons,
@@ -131,24 +143,89 @@ impl ThemedMenu {
             pdf_mode,
             multi_frame,
         )?;
+        menu.finish()?;
+        Ok(menu)
+    }
+
+    /// A menu with only these entries.
+    pub fn list(
+        hwnd: HWND,
+        dark: bool,
+        entries: &[MenuEntry],
+        anchor: RECT,
+    ) -> Result<Self, WinError> {
+        let cascades = entries
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Group(..)));
+        let mut menu = Self::empty(hwnd, dark, ViewerMenu::default(), cascades, anchor)?;
+        menu.add(menu.root.0, entries)?;
+        menu.finish()?;
+        Ok(menu)
+    }
+
+    fn add(&mut self, parent: HMENU, entries: &[MenuEntry]) -> Result<(), WinError> {
+        for entry in entries {
+            match entry {
+                MenuEntry::Item { id, label, checked } => {
+                    self.toggle(parent, *id, label, *checked)?;
+                }
+                MenuEntry::Separator => self.separator(parent)?,
+                MenuEntry::Group(label, entries) => {
+                    let popup = self.popup(parent, label)?;
+                    self.add(popup, entries)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn empty(
+        hwnd: HWND,
+        dark: bool,
+        viewer: ViewerMenu,
+        cascades: bool,
+        anchor: RECT,
+    ) -> Result<Self, WinError> {
+        let root = Popup::new()?;
+        let bounds = MenuBounds::new(hwnd, anchor);
+        let style = if high_contrast() {
+            None
+        } else {
+            PopupStyle::new(hwnd, dark, bounds, cascades)
+        };
+        Ok(Self {
+            viewer,
+            root,
+            labels: Vec::new(),
+            style,
+            capture: CaptureSettings::load(),
+            viewer_startup: Settings::viewer_starts_with_windows(),
+            bounds,
+            parents: Vec::new(),
+            tracked: HMENU::default(),
+        })
+    }
+
+    /// Applies the style once every entry is in place.
+    fn finish(&self) -> Result<(), WinError> {
         let mut info = MENUINFO {
             cbSize: size_of::<MENUINFO>() as u32,
             fMask: MIM_APPLYTOSUBMENUS,
             ..Default::default()
         };
-        if let Some(bounds) = menu.bounds {
+        if let Some(bounds) = self.bounds {
             info.fMask |= MIM_MAXHEIGHT;
             info.cyMax = bounds.max_height();
         }
-        if let Some(style) = &menu.style {
+        if let Some(style) = &self.style {
             info.fMask |= MIM_BACKGROUND | MIM_STYLE;
             info.hbrBack = style.background;
             info.dwStyle = MNS_NOCHECK;
         }
         if info.fMask != MIM_APPLYTOSUBMENUS {
-            unsafe { SetMenuInfo(menu.root.0, &info)? };
+            unsafe { SetMenuInfo(self.root.0, &info)? };
         }
-        Ok(menu)
+        Ok(())
     }
 
     pub fn begin(&mut self, index: usize) -> HMENU {
@@ -241,35 +318,39 @@ impl ThemedMenu {
 
         let edit = self.popup(self.root.0, tr(language, Text::Edit))?;
         self.item(edit, cmd::UNDO, tr(language, Text::Undo))?;
-        self.item(edit, cmd::REDO, tr(language, Text::Redo))?;
+        if !pdf_mode {
+            self.item(edit, cmd::REDO, tr(language, Text::Redo))?;
+        }
         self.separator(edit)?;
-        self.item(edit, cmd::COPY, tr(language, Text::Copy))?;
+        if !pdf_mode {
+            self.item(edit, cmd::COPY, tr(language, Text::Copy))?;
+        }
         if pdf_mode {
             self.item(
                 edit,
                 cmd::PDF_COPY_TEXT,
                 if language == Language::Spanish {
-                    "Copiar texto del PDF"
+                    "Copiar texto\tCtrl+C"
                 } else {
-                    "Copy PDF text"
+                    "Copy text\tCtrl+C"
                 },
             )?;
             self.item(
                 edit,
                 cmd::PDF_EDIT_FORM,
                 if language == Language::Spanish {
-                    "Editar campo del formulario PDF..."
+                    "Siguiente campo del formulario"
                 } else {
-                    "Edit PDF form field..."
+                    "Next form field"
                 },
             )?;
             self.item(
                 edit,
                 cmd::PDF_SEARCH,
                 if language == Language::Spanish {
-                    "Buscar en el PDF..."
+                    "Buscar\tCtrl+F"
                 } else {
-                    "Find in PDF..."
+                    "Find\tCtrl+F"
                 },
             )?;
         }
@@ -302,28 +383,28 @@ impl ThemedMenu {
                 )?;
             }
         }
-        self.separator(edit)?;
-        self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
         if !pdf_mode {
+            self.separator(edit)?;
+            self.item(edit, cmd::CROP, tr(language, Text::Crop))?;
             self.item(
                 edit,
                 cmd::ADJUST,
                 language.pick("Ajustes de color...\tA", "Color adjustments...\tA"),
             )?;
+            self.item(edit, cmd::HISTOGRAM, tr(language, Text::Histogram))?;
+            self.item(edit, cmd::CANVAS_SIZE, tr(language, Text::CanvasSize))?;
+            self.item(edit, cmd::RESIZE, tr(language, Text::ResizeImage))?;
+            self.separator(edit)?;
+            self.item(
+                edit,
+                cmd::CONVERT_IMAGE,
+                if language == Language::Spanish {
+                    "Convertir formato..."
+                } else {
+                    "Convert image format..."
+                },
+            )?;
         }
-        self.item(edit, cmd::HISTOGRAM, tr(language, Text::Histogram))?;
-        self.item(edit, cmd::CANVAS_SIZE, tr(language, Text::CanvasSize))?;
-        self.item(edit, cmd::RESIZE, tr(language, Text::ResizeImage))?;
-        self.separator(edit)?;
-        self.item(
-            edit,
-            cmd::CONVERT_IMAGE,
-            if language == Language::Spanish {
-                "Convertir formato..."
-            } else {
-                "Convert image format..."
-            },
-        )?;
 
         let image = self.popup(self.root.0, tr(language, Text::Image))?;
         self.item(image, cmd::ROTATE_LEFT, tr(language, Text::RotateLeft))?;
@@ -517,27 +598,27 @@ impl ThemedMenu {
                 image,
                 cmd::PDF_BOOKMARKS,
                 if language == Language::Spanish {
-                    "Mostrar marcadores del PDF"
+                    "Índice"
                 } else {
-                    "Show PDF bookmarks"
+                    "Outline"
                 },
             )?;
             self.item(
                 image,
                 cmd::PDF_THUMBNAILS,
                 if language == Language::Spanish {
-                    "Mostrar miniaturas del PDF"
+                    "Miniaturas\tT"
                 } else {
-                    "Show PDF thumbnails"
+                    "Thumbnails\tT"
                 },
             )?;
             self.item(
                 image,
                 cmd::PDF_GOTO_PAGE,
                 if language == Language::Spanish {
-                    "Ir a la página del PDF..."
+                    "Ir a una página\tCtrl+G"
                 } else {
-                    "Go to PDF page..."
+                    "Go to a page\tCtrl+G"
                 },
             )?;
         }
@@ -545,34 +626,37 @@ impl ThemedMenu {
         let view = self.popup(self.root.0, tr(language, Text::View))?;
         self.item(view, cmd::PREVIOUS, tr(language, Text::Previous))?;
         self.item(view, cmd::NEXT, tr(language, Text::Next))?;
-        self.toggle(
-            view,
-            cmd::AUTO_ADVANCE,
-            tr(language, Text::AutoAdvance),
-            auto_advance,
-        )?;
-        let interval_label = match language {
-            Language::Spanish => "Intervalo de avance",
-            Language::English => "Advance interval",
-        };
-        let current_interval = format_interval(auto_advance_ms);
-        let auto_interval = self.popup(view, &format!("{interval_label}\t{current_interval}"))?;
-        for (command, interval) in [
-            (cmd::AUTO_INTERVAL_100_MS, 100),
-            (cmd::AUTO_INTERVAL_250_MS, 250),
-            (cmd::AUTO_INTERVAL_500_MS, 500),
-            (cmd::AUTO_INTERVAL_750_MS, 750),
-            (cmd::AUTO_INTERVAL_1000_MS, 1_000),
-            (cmd::AUTO_INTERVAL_2000_MS, 2_000),
-            (cmd::AUTO_INTERVAL_3000_MS, 3_000),
-            (cmd::AUTO_INTERVAL_5000_MS, 5_000),
-        ] {
+        if !pdf_mode {
             self.toggle(
-                auto_interval,
-                command,
-                &format_interval(interval),
-                interval == auto_advance_ms,
+                view,
+                cmd::AUTO_ADVANCE,
+                tr(language, Text::AutoAdvance),
+                auto_advance,
             )?;
+            let interval_label = match language {
+                Language::Spanish => "Intervalo de avance",
+                Language::English => "Advance interval",
+            };
+            let current_interval = format_interval(auto_advance_ms);
+            let auto_interval =
+                self.popup(view, &format!("{interval_label}\t{current_interval}"))?;
+            for (command, interval) in [
+                (cmd::AUTO_INTERVAL_100_MS, 100),
+                (cmd::AUTO_INTERVAL_250_MS, 250),
+                (cmd::AUTO_INTERVAL_500_MS, 500),
+                (cmd::AUTO_INTERVAL_750_MS, 750),
+                (cmd::AUTO_INTERVAL_1000_MS, 1_000),
+                (cmd::AUTO_INTERVAL_2000_MS, 2_000),
+                (cmd::AUTO_INTERVAL_3000_MS, 3_000),
+                (cmd::AUTO_INTERVAL_5000_MS, 5_000),
+            ] {
+                self.toggle(
+                    auto_interval,
+                    command,
+                    &format_interval(interval),
+                    interval == auto_advance_ms,
+                )?;
+            }
         }
         self.separator(view)?;
         if !pdf_mode {
@@ -640,8 +724,8 @@ impl ThemedMenu {
         }
         self.separator(view)?;
         self.item(view, cmd::FULLSCREEN, tr(language, Text::Fullscreen))?;
-        self.item(view, cmd::SLIDESHOW, tr(language, Text::Slideshow))?;
         if !pdf_mode {
+            self.item(view, cmd::SLIDESHOW, tr(language, Text::Slideshow))?;
             let slides = self.popup(
                 view,
                 language.pick("Opciones de la presentación", "Slideshow options"),
@@ -679,11 +763,13 @@ impl ThemedMenu {
             }
         }
         self.separator(view)?;
-        self.item(
-            view,
-            cmd::PAUSE_ANIMATION,
-            tr(language, Text::PauseAnimation),
-        )?;
+        if !pdf_mode {
+            self.item(
+                view,
+                cmd::PAUSE_ANIMATION,
+                tr(language, Text::PauseAnimation),
+            )?;
+        }
         if pdf_mode || multi_frame {
             self.item(view, cmd::PREVIOUS_FRAME, tr(language, Text::PreviousPage))?;
             self.item(view, cmd::NEXT_FRAME, tr(language, Text::NextPage))?;
@@ -712,18 +798,18 @@ impl ThemedMenu {
                 view,
                 cmd::PDF_SINGLE_PAGE,
                 if language == Language::Spanish {
-                    "Páginas PDF individuales"
+                    "Una página"
                 } else {
-                    "PDF single pages"
+                    "Single page"
                 },
             )?;
             self.item(
                 view,
                 cmd::PDF_DOUBLE_PAGE,
                 if language == Language::Spanish {
-                    "Páginas PDF enfrentadas"
+                    "Doble página\tD"
                 } else {
-                    "PDF facing pages"
+                    "Facing pages\tD"
                 },
             )?;
         }

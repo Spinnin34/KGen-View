@@ -65,6 +65,7 @@ impl AppState {
         self.close_compare();
         self.close_loupe();
         self.remember_view();
+        self.remember_pdf_place();
         let started = Instant::now();
         self.cancel_wheel_navigation();
         // Keep a completed look-ahead result if its wakeup is still queued

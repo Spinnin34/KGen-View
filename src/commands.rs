@@ -129,4 +129,23 @@ pub const PICK_COLOR: usize = 320;
 /// The next ones follow the order of `ColorFormat`.
 pub const COLOR_FORMAT: usize = 321;
 pub const COLOR_FORMAT_LAST: usize = 323;
+pub const PDF_COPY_IMAGE: usize = 330;
+pub const PDF_SAVE_IMAGE: usize = 331;
+pub const PDF_EXTRACT: usize = 332;
+pub const PDF_BACK: usize = 333;
+pub const PDF_FORWARD: usize = 334;
+pub const PDF_COVER: usize = 335;
+/// The next ones follow the order of `PageColors`.
+pub const PDF_COLORS_FIRST: usize = 336;
+pub const PDF_COLORS_LAST: usize = 338;
+pub const PDF_HIGHLIGHT: usize = 339;
+pub const PDF_UNHIGHLIGHT: usize = 340;
+pub const PDF_SELECT_ALL: usize = 341;
+/// The next ones follow the order of `PDF_ZOOMS`.
+pub const PDF_ZOOM_FIRST: usize = 350;
+pub const PDF_ZOOM_LAST: usize = 358;
+pub const PDF_ZOOMS: [u32; 9] = [50, 75, 100, 125, 150, 200, 300, 400, 800];
+/// Options of a list in a form.
+pub const PDF_OPTION_FIRST: usize = 1000;
+pub const PDF_OPTION_LAST: usize = 1999;
 pub const SLIDES_SECONDS: [u32; 5] = [2, 3, 5, 10, 30];

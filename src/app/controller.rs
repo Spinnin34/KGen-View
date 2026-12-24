@@ -15,9 +15,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{
-            FILETIME, GlobalFree, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM,
-        },
+        Foundation::{FILETIME, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM},
         Graphics::{
             Direct2D::{
                 Common::{
@@ -170,6 +168,7 @@ const WM_PDF_DONE: u32 = WM_APP + 19;
 const WM_REMOTE_CATALOG_DONE: u32 = WM_APP + 16;
 const WM_OPEN_APPLICATION_MENU: u32 = WM_APP + 17;
 const MENU_AT_CURSOR: usize = usize::MAX - 1;
+const PDF_MENU: usize = usize::MAX - 2;
 const TIMER_RESIZE: usize = 71;
 const TIMER_VIEW: usize = 5;
 const WM_THUMBNAILS: u32 = WM_APP + 21;

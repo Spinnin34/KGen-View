@@ -1,4 +1,4 @@
-use super::super::pdf::TIMER_PDF_SCROLL;
+use super::super::pdf::{TIMER_PDF_CLOCK, TIMER_PDF_SCROLL};
 use super::super::video::TIMER_VIDEO_PANEL;
 use super::*;
 use crate::platform::playback::{WM_PLAYBACK, WM_PLAYBACK_CLOSED};
@@ -10,14 +10,15 @@ use crate::ui::video::{
 use windows::Win32::UI::{
     Controls::WM_MOUSELEAVE,
     Input::KeyboardAndMouse::{
-        GetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_F2, VK_F10, VK_RETURN,
-        VK_TAB, VK_UP,
+        GetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_F2, VK_F10, VK_MENU,
+        VK_RETURN, VK_TAB, VK_UP,
     },
     WindowsAndMessaging::{
         ENDSESSION_CLOSEAPP, GetCursorPos, HMENU, HTCLIENT, SC_KEYMENU, SW_RESTORE, SetCursor,
-        ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_ENDSESSION,
-        WM_INITMENUPOPUP, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOVE,
-        WM_QUERYENDSESSION, WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+        ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CHAR,
+        WM_ENDSESSION, WM_INITMENUPOPUP, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+        WM_MOUSEHWHEEL, WM_MOVE, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND,
+        WM_SYSKEYDOWN, WM_XBUTTONUP,
     },
 };
 
@@ -186,7 +187,7 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_SETCURSOR
             if loword(lparam.0 as usize) == HTCLIENT as u16
                 && wparam.0 == hwnd.0 as usize
-                && state.image_cursor() =>
+                && (state.image_cursor() || state.pdf_cursor()) =>
         {
             LRESULT(1)
         }
@@ -257,8 +258,23 @@ pub(super) unsafe extern "system" fn window_proc(
                 unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
             }
         }
+        WM_SYSKEYDOWN if lparam.0 & (1 << 29) != 0 && state.pdf_is_active() => {
+            if let Some(direction) = arrow_direction(wparam.0 as u32) {
+                state.pdf_history(direction > 0);
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            }
+        }
+        WM_CHAR if state.pdf_is_active() => {
+            state.pdf_char(wparam.0 as u16);
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
-            if wparam.0 == VK_DELETE.0 as usize && lparam.0 & (1 << 30) != 0 {
+            if !state.pdf_is_active()
+                && wparam.0 == VK_DELETE.0 as usize
+                && lparam.0 & (1 << 30) != 0
+            {
                 return LRESULT(0);
             }
             if wparam.0 == VK_F10.0 as usize {
@@ -303,15 +319,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             if state.pdf_is_active() {
-                if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
-                    state.pdf_zoom(if delta > 0 { 1.15 } else { 1.0 / 1.15 });
-                } else {
-                    let mut point = point_from_lparam(lparam);
-                    unsafe {
-                        let _ = ScreenToClient(hwnd, &mut point);
-                    }
-                    state.pdf_scroll_at(point, -(delta as f32) * 1.15);
-                }
+                state.pdf_wheel(client, delta, false);
                 return LRESULT(0);
             }
             if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
@@ -329,6 +337,22 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_MOUSEHWHEEL if state.pdf_is_active() => {
+            let mut client = point_from_lparam(lparam);
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut client);
+            }
+            state.pdf_wheel(client, hiword(wparam.0) as i16, true);
+            LRESULT(0)
+        }
+        WM_XBUTTONUP if state.pdf_is_active() => {
+            state.pdf_history(hiword(wparam.0) == 2);
+            LRESULT(1)
+        }
+        WM_RBUTTONUP if state.pdf_is_active() => {
+            state.pdf_context_menu(point_from_lparam(lparam));
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let point = point_from_lparam(lparam);
             if state.video_canvas_click(point) {
@@ -342,11 +366,8 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             let layout = state.chrome_layout();
-            if (state.pdf_is_active() && state.pdf_toolbar_press(point))
-                || state.pdf_selection_begin(point)
-            {
+            if state.pdf_press(point, message == WM_LBUTTONDBLCLK) {
                 unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
                     SetCapture(hwnd);
                 }
             } else if state.chrome.menu.press(&layout, point).is_some()
@@ -386,12 +407,18 @@ pub(super) unsafe extern "system" fn window_proc(
             let gallery_changed = state.gallery_hover(point);
             state.move_loupe(point);
             state.hover_color(point);
-            let pdf_changed = state.pdf_is_active() && state.pdf_toolbar_hover(point);
-            if state.pdf_selection_move(point) {
-                unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+            if state.pdf_is_active() {
+                if state.pdf_hover(point) {
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
+                unsafe {
+                    let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        ..Default::default()
+                    });
+                }
             }
             let layout = state.chrome_layout();
             let was_hovered =
@@ -399,12 +426,7 @@ pub(super) unsafe extern "system" fn window_proc(
             let menu_changed = state.chrome.menu.update_hover(&layout, point);
             let toolbar_changed =
                 !state.pdf_is_active() && state.chrome.toolbar.update_hover(&layout, point);
-            if menu_changed
-                || toolbar_changed
-                || pdf_changed
-                || gallery_changed
-                || state.loupe.is_some()
-            {
+            if menu_changed || toolbar_changed || gallery_changed || state.loupe.is_some() {
                 unsafe {
                     if !was_hovered {
                         let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -446,21 +468,11 @@ pub(super) unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             let point = point_from_lparam(lparam);
-            if state.pdf_is_active() && state.pdf_toolbar_release(point) {
+            if state.pdf_release(point) {
                 unsafe {
                     if GetCapture() == hwnd {
                         let _ = ReleaseCapture();
                     }
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-                return LRESULT(0);
-            }
-            if state.pdf_selection_end(point) {
-                unsafe {
-                    if GetCapture() == hwnd {
-                        let _ = ReleaseCapture();
-                    }
-                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
@@ -469,12 +481,6 @@ pub(super) unsafe extern "system" fn window_proc(
             let toolbar_interaction = state.chrome.toolbar.pressed.is_some();
             let menu_index = state.chrome.menu.release(&layout, point);
             let command = state.chrome.toolbar.release(&layout, point);
-            if !menu_interaction && !toolbar_interaction && state.pdf_click(point) {
-                unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-                return LRESULT(0);
-            }
             if !menu_interaction && !toolbar_interaction && state.selection_start.is_some() {
                 state.selection_end = Some(point);
                 state.finish_selection();
@@ -494,25 +500,19 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            let pdf_changed =
-                state.pdf_is_active() && state.pdf_toolbar_hover(POINT { x: -1, y: -1 });
+            state.pdf_leave();
             let outside = POINT { x: -1, y: -1 };
             let gallery_changed = state.gallery_hover(outside);
             state.move_loupe(outside);
             let menu = state.chrome.menu.hovered.take();
             let toolbar = state.chrome.toolbar.hovered.take();
-            if menu.is_some()
-                || toolbar.is_some()
-                || pdf_changed
-                || gallery_changed
-                || state.loupe.is_some()
-            {
+            if menu.is_some() || toolbar.is_some() || gallery_changed || state.loupe.is_some() {
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            state.pdf_selection_cancel();
+            state.pdf_cancel_grab();
             state.compare_release();
             let menu = state.chrome.menu.pressed.take();
             let toolbar = state.chrome.toolbar.pressed.take();
@@ -528,6 +528,7 @@ pub(super) unsafe extern "system" fn window_proc(
             if state.video().is_some() {
                 return LRESULT(0);
             }
+            state.pdf_pan(point_from_lparam(lparam));
             state.middle_start = Some(point_from_lparam(lparam));
             unsafe {
                 SetCapture(hwnd);
@@ -535,6 +536,7 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MBUTTONUP => {
+            state.pdf_release(point_from_lparam(lparam));
             state.middle_start = None;
             unsafe {
                 if GetCapture() == hwnd
@@ -774,6 +776,8 @@ pub(super) unsafe extern "system" fn window_proc(
                 state.fade_tick();
             } else if wparam.0 == TIMER_PDF_SCROLL {
                 state.pdf_scroll_tick();
+            } else if wparam.0 == TIMER_PDF_CLOCK {
+                state.pdf_clock();
             } else if wparam.0 == TIMER_VIDEO_PANEL {
                 state.video_tick();
             } else if wparam.0 == TIMER_VIDEO_PREFERENCES {
@@ -842,6 +846,10 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_QUERYENDSESSION if lparam.0 & ENDSESSION_CLOSEAPP as isize != 0 => {
             let can_close = !state.file_busy
+                && !state
+                    .pdf
+                    .as_ref()
+                    .is_some_and(|view| view.saving || view.modified())
                 && state
                     .document
                     .as_ref()
@@ -901,6 +909,23 @@ unsafe fn track_application_menu(hwnd: HWND, pointer: *mut AppState, index: usiz
         if state.active_menu.is_some() || unsafe { GetForegroundWindow() } != hwnd {
             return;
         }
+        if index == PDF_MENU {
+            let Some((entries, anchor)) = state.take_pdf_popup() else {
+                return;
+            };
+            let dark = state.settings.is_dark();
+            match ThemedMenu::list(hwnd, dark, &entries, anchor) {
+                Ok(mut menu) => {
+                    let handle = menu.begin(OVERFLOW_MENU_INDEX);
+                    state.active_menu = Some(menu);
+                    return unsafe { show_menu(hwnd, pointer, handle, anchor) };
+                }
+                Err(error) => {
+                    eprintln!("KGen View could not create the menu: {error}");
+                    return;
+                }
+            }
+        }
         let (handle_index, active_index, anchor) = if index == MENU_AT_CURSOR {
             let mut cursor = POINT::default();
             if unsafe { GetCursorPos(&mut cursor) }.is_err() {
@@ -949,7 +974,10 @@ unsafe fn track_application_menu(hwnd: HWND, pointer: *mut AppState, index: usiz
         state.chrome.menu.open = active_index;
         (handle, anchor)
     };
+    unsafe { show_menu(hwnd, pointer, handle, anchor) };
+}
 
+unsafe fn show_menu(hwnd: HWND, pointer: *mut AppState, handle: HMENU, anchor: RECT) {
     // The native menu runs a nested message loop. Keep it alive without
     // borrowing AppState across drawing callbacks and worker notifications.
     unsafe {
@@ -1003,59 +1031,9 @@ fn handle_key(state: &mut AppState, key: u32) {
     let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
     if state.pdf_is_active() {
-        if shift
-            && !ctrl
-            && (key == VK_LEFT.0 as u32 || key == VK_RIGHT.0 as u32)
-            && state.pdf_selection_extend(key == VK_RIGHT.0 as u32)
-        {
-            return;
-        }
-        if !ctrl && key == VK_TAB.0 as u32 {
-            return state.pdf_toolbar_focus(shift);
-        }
-        if !ctrl && key == VK_RETURN.0 as u32 && state.pdf_toolbar_activate_focus() {
-            return;
-        }
-        if ctrl {
-            match key {
-                0x46 => return state.pdf_search(),
-                0x42 => return state.pdf_bookmarks(),
-                0x53 if shift => return state.handle_command(cmd::SAVE_AS),
-                0x53 => return state.pdf_save(),
-                0x43 => return state.pdf_copy_text(),
-                0x4F => return state.open_dialog(),
-                0x47 => return state.pdf_go_to_dialog(),
-                0x50 => return state.handle_command(cmd::PDF_PRINT),
-                _ => {}
-            }
-        }
-        match key {
-            k if k == VK_LEFT.0 as u32 || k == VK_UP.0 as u32 || k == VK_PRIOR.0 as u32 => {
-                return state.pdf_navigate_page(-1);
-            }
-            k if k == VK_RIGHT.0 as u32 || k == VK_DOWN.0 as u32 || k == VK_NEXT.0 as u32 => {
-                return state.pdf_navigate_page(1);
-            }
-            k if k == VK_HOME.0 as u32 => return state.pdf_go_to_index(0),
-            k if k == VK_END.0 as u32 => return state.pdf_go_to_last(),
-            k if k == VK_F11.0 as u32 => return state.toggle_fullscreen(),
-            k if k == VK_F9.0 as u32 => return state.handle_command(cmd::RELOAD),
-            k if k == VK_ESCAPE.0 as u32 => {
-                if state.fullscreen {
-                    state.toggle_fullscreen();
-                }
-                return;
-            }
-            k if k == VK_ADD.0 as u32 || k == VK_OEM_PLUS.0 as u32 => return state.pdf_zoom(1.15),
-            k if k == VK_SUBTRACT.0 as u32 || k == VK_OEM_MINUS.0 as u32 => {
-                return state.pdf_zoom(1.0 / 1.15);
-            }
-            0x31 => return state.handle_command(cmd::ACTUAL),
-            0x46 => return state.handle_command(cmd::FIT),
-            0x49 => return state.pdf_info(),
-            0x50 => return state.handle_command(cmd::PDF_PRINT),
-            _ => return,
-        }
+        // AltGr arrives as Ctrl+Alt and writes characters.
+        let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+        return state.pdf_key(key, ctrl && !alt, shift);
     }
     if state.gallery_key(key, ctrl) || state.compare_key(key, ctrl) {
         return;

@@ -254,6 +254,7 @@ impl Drop for AppState {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
         self.remember_view();
+        self.remember_pdf_place();
         self.history.save();
         self.cancel_remote_open_request();
         if let Some(catalog) = &self.remote_catalog {

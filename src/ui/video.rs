@@ -373,7 +373,7 @@ fn speaker_icon(preferences: Preferences) -> Icon {
     }
 }
 
-pub(super) fn text_format(
+pub(crate) fn text_format(
     factory: &IDWriteFactory,
     name: PCWSTR,
     size: f32,

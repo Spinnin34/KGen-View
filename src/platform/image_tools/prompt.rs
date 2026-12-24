@@ -1,11 +1,13 @@
 //! A single line of text, with the same look as the other tools.
 use super::*;
+use windows::Win32::UI::Controls::EM_SETPASSWORDCHAR;
 
 pub(super) const CLIENT: (i32, i32) = (420, 104);
 pub(super) const FIELD: i32 = 1101;
 
 pub(super) struct Panel {
     initial: String,
+    secret: bool,
     pub(super) result: Option<String>,
 }
 
@@ -14,6 +16,9 @@ impl Panel {
         let field = d.input(hwnd, FIELD, &self.initial, [14, 16, 392, 26]);
         // Names, tags and PDF searches can be longer than a number field.
         send(field, EM_SETLIMITTEXT, 0);
+        if self.secret {
+            send(field, EM_SETPASSWORDCHAR, usize::from('\u{2022}' as u16));
+        }
         // Start with the current value selected, ready to be replaced.
         unsafe { SendMessageW(field, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
         d.divider(hwnd, 8, 56, 404);
@@ -50,9 +55,11 @@ pub fn prompt(
     dark: bool,
     title: &str,
     initial: &str,
+    secret: bool,
 ) -> Option<String> {
     let body = Body::Prompt(Panel {
         initial: initial.to_owned(),
+        secret,
         result: None,
     });
     let (hwnd, dialog, focus) = create(owner, language, dark, title, body, false)?;
@@ -102,7 +109,7 @@ mod tests {
                 }
                 Ok(())
             });
-            let answer = prompt(owner, Language::English, true, "Test", "page 3");
+            let answer = prompt(owner, Language::English, true, "Test", "page 3", false);
             assert_eq!(answer.as_deref(), expected);
             assert!(unsafe { IsWindowEnabled(owner) }.as_bool());
             typist.join().expect("typist thread")?;

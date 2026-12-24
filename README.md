@@ -29,8 +29,8 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Navegación circular por las imágenes en el orden de la vista de la carpeta en el Explorador de archivos. Si la vista no está disponible, las imágenes se ordenan por nombre de forma natural (`imagen2.png` antes de `imagen10.png`). Los vídeos usan su propia lista por nombre.
 - Reproducción de vídeos locales con sonido y controles flotantes, bucle, búsqueda por arrastre, velocidad y pantalla completa.
 - Apertura de archivos ZIP y CBZ: indexado rápido y extracción bajo demanda mientras se navega por las imágenes.
-- Visor PDF con desplazamiento continuo o páginas enfrentadas, miniaturas, marcadores, búsqueda, copia de texto, enlaces y metadatos.
-- Edición de campos de texto y casillas de formularios PDF, guardado y envío a impresoras de Windows.
+- Lector PDF con barra de iconos, desplazamiento continuo o doble página, miniaturas, índice, resultados de búsqueda, enlaces, resaltado y modos sepia y noche.
+- Formularios PDF que se rellenan sobre la propia página, extracción de páginas, copia de páginas como imagen, guardado e impresión.
 - Al abrir desde el Explorador una imagen dentro de un ZIP, carga el archivo completo y se sitúa en esa imagen.
 - Redimensionado automático de la ventana para aprovechar el espacio disponible.
 - Zoom con rueda, zoom libre, tamaño real, ajuste a ventana y ajuste al ancho.
@@ -112,11 +112,18 @@ Al encadenar saltos, la barra conserva el último destino y muestra «Buscando�
 
 ### PDF
 
-El lector PDF dispone de controles propios para navegar, buscar, cambiar el zoom y acceder a las herramientas del documento. Arrastra sobre el texto incorporado para seleccionarlo y pulsa `Ctrl + C` para copiarlo; sin selección se copia el texto de la página actual. Los PDF escaneados sin capa de texto no permiten seleccionar su contenido. La rueda desplaza el documento de forma gradual y permite recorrer los paneles de miniaturas e índice.
+La barra superior solo usa iconos; al detener el ratón sobre uno aparece su nombre y su atajo. En ventanas estrechas desaparecen primero los iconos menos usados. El panel lateral reúne las miniaturas, el índice, los resultados de búsqueda y la información del documento, y su ancho se puede cambiar arrastrando el borde.
 
-Los PDF se abren en una ventana maximizada. La barra superior agrupa las páginas, el zoom, la vista y las herramientas. Al pasar el ratón por un icono, la barra inferior indica su función. **F11** alterna la pantalla completa.
+- **Lectura:** ajuste al ancho o a la página, zoom de 10 a 1600 % con `Ctrl + rueda` sobre el punto del ratón, doble página con o sin portada, giro y colores originales, sepia o noche. Cada documento se abre por la última página leída.
+- **Búsqueda:** muestra las coincidencias sobre la página y en el panel lateral, con opciones de mayúsculas y palabras completas. Las tildes no importan.
+- **Texto:** arrastra para seleccionar, haz doble clic para elegir una palabra y usa la barra que aparece para copiar, resaltar o buscar. Sin selección, `Ctrl + C` copia la página actual. Los PDF escaneados sin capa de texto no permiten seleccionar su contenido.
+- **Formularios:** los campos de texto, las casillas, los botones de opción y las listas se rellenan sobre la página. `Tab` pasa al siguiente campo de texto y `Ctrl + Z` deshace los cambios.
+- **Enlaces:** los internos permiten volver con `Alt + ←`. Los que no usan HTTPS piden confirmación antes de abrirse.
+- **Más opciones:** extraer páginas a otro PDF, copiar una página como imagen o guardarla en PNG.
 
-El instalador y el ZIP portátil incluyen PDFium para Windows x64 junto con sus licencias y avisos de terceros. La copia portable necesita la carpeta `pdfium` junto a `KGenView.exe`. Los formularios de texto y casillas se pueden editar; los tipos de campo PDF más especializados se muestran como parte de la página, pero no se editan.
+Los PDF se abren en una ventana maximizada. **F11** alterna la pantalla completa, donde los controles aparecen al mover el ratón. Los cambios se escriben en el archivo solo al guardar.
+
+El instalador y el ZIP portátil incluyen PDFium para Windows x64 junto con sus licencias y avisos de terceros. La copia portable necesita la carpeta `pdfium` junto a `KGenView.exe`. Los tipos de campo más especializados, como las firmas, se muestran pero no se editan.
 
 Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo o dejarlo quieto queda una línea naranja con la posición del vídeo. La línea de tiempo muestra la posición con milisegundos junto al puntero. Al arrastrar, el vídeo muestra fotogramas de la posición elegida. También puedes pulsar una marca para saltar a un capítulo. En **Más opciones → Avance automático** puedes activar la reproducción del siguiente vídeo de la carpeta. Se detiene al terminar el último. Esta preferencia se guarda y es incompatible con **Repetir vídeo**. En **Más opciones → Sonidos de interfaz** puedes activar los sonidos del reproductor. La línea de tiempo y el volumen responden al iniciar, mover y soltar el control. La miniatura anterior permanece visible mientras se calcula la siguiente y el tiempo sigue al puntero. La preferencia se conserva entre sesiones. El lateral derecho muestra el volumen vertical de 0 a 200 %, con una marca en el 100 %. Usa la rueda en ese lateral para ajustar el volumen. Los botones **Más opciones**, **Velocidad** y **Pistas y capítulos** abren un panel del reproductor. Desde ahí puedes ajustar la velocidad, elegir el audio o los subtítulos, ir a un capítulo, avanzar un fotograma o volver al punto anterior tras un salto. Usa la rueda o las flechas para recorrer la lista y Escape para cerrarla. El ajuste automático adapta la ventana al tamaño y orientación del vídeo dentro del monitor. Alt + izquierda/derecha, la rueda sobre el vídeo, Inicio y Fin recorren el tipo de archivo abierto.
 
@@ -178,11 +185,19 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Acción | Atajo |
 |---|---|
 | Abrir archivo | `Ctrl + O` |
-| Buscar texto en el PDF | `Ctrl + F` |
+| Buscar en el PDF / resultado siguiente / anterior | `Ctrl + F` / `F3` / `Mayús + F3` |
 | Copiar selección o texto de la página PDF | `Ctrl + C` |
-| Guardar cambios PDF | `Ctrl + S` |
+| Guardar cambios PDF / guardar como | `Ctrl + S` / `Ctrl + Mayús + S` |
 | Imprimir PDF | `Ctrl + P` |
-| Página PDF anterior / siguiente | `←` / `→` o `RePág` / `AvPág` |
+| Página PDF anterior / siguiente | `←` / `→` |
+| Avanzar o retroceder una pantalla del PDF | `AvPág` o `Espacio` / `RePág` o `Mayús + Espacio` |
+| Ir a una página PDF | `Ctrl + G` |
+| Volver / avanzar tras seguir un enlace PDF | `Alt + ←` / `Alt + →` |
+| Panel lateral / miniaturas / información del PDF | `Ctrl + B` / `T` / `I` |
+| Ajustar el PDF al ancho / a la página | `W` / `F` |
+| Doble página / girar / color de la página PDF | `D` / `R` / `N` |
+| Resaltar texto del PDF | `H` |
+| Deshacer un cambio del PDF | `Ctrl + Z` |
 | Abrir el menú principal | `Alt` o `F10` |
 | Guardar como | `Ctrl + Shift + S` |
 | Retroceder / avanzar 10 segundos en vídeo | `←` / `→` |

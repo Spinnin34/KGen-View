@@ -46,6 +46,17 @@ impl ViewMemory {
     pub const ALL: [Self; 3] = [Self::None, Self::Image, Self::Session];
 }
 
+/// How the PDF reader was left. The numbers belong to the reader.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PdfPreferences {
+    pub zoom: u32,
+    pub facing: bool,
+    pub cover: bool,
+    pub colors: u32,
+    pub side: u32,
+    pub side_width: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub language: Language,
@@ -313,6 +324,31 @@ impl Default for Settings {
 
 impl Settings {
     /// Exports leave out camera data and location unless the user keeps them.
+    pub fn pdf_preferences() -> PdfPreferences {
+        let number = |name| read_dword(name).unwrap_or(0);
+        PdfPreferences {
+            zoom: number("PdfZoom"),
+            facing: number("PdfFacing") != 0,
+            cover: number("PdfCover") != 0,
+            colors: number("PdfColors"),
+            side: number("PdfSide"),
+            side_width: read_dword("PdfSideWidth").unwrap_or(236),
+        }
+    }
+
+    pub fn set_pdf_preferences(value: PdfPreferences) {
+        // Most changes of the view do not touch any preference.
+        if value == Self::pdf_preferences() {
+            return;
+        }
+        write_dword("PdfZoom", value.zoom);
+        write_dword("PdfFacing", u32::from(value.facing));
+        write_dword("PdfCover", u32::from(value.cover));
+        write_dword("PdfColors", value.colors);
+        write_dword("PdfSide", value.side);
+        write_dword("PdfSideWidth", value.side_width);
+    }
+
     pub fn strip_metadata() -> bool {
         read_dword("StripMetadata") != Some(0)
     }

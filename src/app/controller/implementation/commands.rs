@@ -1,7 +1,11 @@
 use super::culling::Destination;
 use super::*;
 use crate::platform::{menu::ViewerMenu, wallpaper::WallpaperMode};
-use crate::{settings::ViewMemory, ui::color_text::ColorFormat};
+use crate::{
+    pdf::PageColors,
+    settings::ViewMemory,
+    ui::{color_text::ColorFormat, pdf::Button},
+};
 
 fn remote_command_needs_original(id: usize) -> bool {
     matches!(
@@ -107,15 +111,33 @@ impl AppState {
             }
             cmd::PDF_SEARCH => self.pdf_search(),
             cmd::PDF_COPY_TEXT => self.pdf_copy_text(),
-            cmd::PDF_EDIT_FORM => self.pdf_edit_form(),
-            cmd::PDF_SINGLE_PAGE => self.pdf_set_facing(false),
-            cmd::PDF_DOUBLE_PAGE => self.pdf_set_facing(true),
-            cmd::PDF_GOTO_PAGE => self.pdf_go_to_dialog(),
-            cmd::PDF_BOOKMARKS => self.pdf_bookmarks(),
-            cmd::PDF_THUMBNAILS => self.pdf_toggle_thumbnails(),
+            cmd::PDF_EDIT_FORM => self.pdf_next_field(true),
+            cmd::PDF_SINGLE_PAGE => self.pdf_set_facing(false, false),
+            cmd::PDF_DOUBLE_PAGE => self.pdf_toggle_facing(),
+            cmd::PDF_COVER => self.pdf_toggle_cover(),
+            cmd::PDF_GOTO_PAGE => self.pdf_edit_page(),
+            cmd::PDF_BOOKMARKS => self.pdf_toggle_tab(Button::Outline),
+            cmd::PDF_THUMBNAILS => self.pdf_toggle_tab(Button::Pages),
+            cmd::PDF_COPY_IMAGE => self.pdf_copy_page_image(),
+            cmd::PDF_SAVE_IMAGE => self.pdf_save_page_image(),
+            cmd::PDF_EXTRACT => self.pdf_extract(),
+            cmd::PDF_BACK => self.pdf_history(false),
+            cmd::PDF_FORWARD => self.pdf_history(true),
+            cmd::PDF_COLORS_FIRST..=cmd::PDF_COLORS_LAST => {
+                self.pdf_set_colors(PageColors::ALL[id - cmd::PDF_COLORS_FIRST]);
+            }
+            cmd::PDF_HIGHLIGHT => self.pdf_highlight(),
+            cmd::PDF_UNHIGHLIGHT => self.pdf_unhighlight(),
+            cmd::PDF_SELECT_ALL => self.pdf_select_all(),
+            cmd::PDF_ZOOM_FIRST..=cmd::PDF_ZOOM_LAST => {
+                self.pdf_set_zoom(cmd::PDF_ZOOMS[id - cmd::PDF_ZOOM_FIRST]);
+            }
+            cmd::PDF_OPTION_FIRST..=cmd::PDF_OPTION_LAST => {
+                self.pdf_choose_option(id - cmd::PDF_OPTION_FIRST);
+            }
             cmd::PDF_PRINT => self.pdf_print(),
-            cmd::PDF_ROTATE_LEFT => self.pdf_rotate(-90),
-            cmd::PDF_ROTATE_RIGHT => self.pdf_rotate(90),
+            cmd::PDF_ROTATE_LEFT => self.pdf_rotate(-1),
+            cmd::PDF_ROTATE_RIGHT => self.pdf_rotate(1),
             cmd::CONVERT_IMAGE => self.convert_dialog(),
             cmd::BETA_ICONS => {
                 self.settings.beta_icons = !self.settings.beta_icons;
@@ -210,6 +232,7 @@ impl AppState {
             cmd::UPDATE => self.begin_update_install(),
             cmd::CHECK_UPDATE => self.begin_update_check(true),
             cmd::EXIT => self.request_leave(PendingAction::Exit),
+            cmd::UNDO if self.pdf_is_active() => self.pdf_undo(),
             cmd::UNDO => self.edit(|doc| {
                 doc.undo();
             }),
@@ -226,8 +249,8 @@ impl AppState {
             cmd::CANVAS_SIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Canvas),
             cmd::RESIZE => self.open_size_tool(crate::platform::image_tools::SizeTool::Resize),
             cmd::DELETE => self.delete_current(),
-            cmd::ROTATE_LEFT if self.pdf_is_active() => self.pdf_rotate(-90),
-            cmd::ROTATE_RIGHT if self.pdf_is_active() => self.pdf_rotate(90),
+            cmd::ROTATE_LEFT if self.pdf_is_active() => self.pdf_rotate(-1),
+            cmd::ROTATE_RIGHT if self.pdf_is_active() => self.pdf_rotate(1),
             cmd::ROTATE_LEFT => self.edit(ImageDocument::rotate_left),
             cmd::ROTATE_RIGHT => self.edit(ImageDocument::rotate_right),
             cmd::FLIP_H => self.edit(ImageDocument::flip_horizontal),
@@ -341,7 +364,7 @@ impl AppState {
                     self.request_leave(PendingAction::Load(path));
                 }
             }
-            cmd::INFO if self.pdf_is_active() => self.pdf_info(),
+            cmd::INFO if self.pdf_is_active() => self.pdf_toggle_tab(Button::Info),
             cmd::INFO => self.info(),
             cmd::OPEN_FOLDER => self.open_folder(),
             cmd::COPY_PATH => self.copy_path(),

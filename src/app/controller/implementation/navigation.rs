@@ -284,7 +284,7 @@ impl AppState {
             return;
         }
         if self.pdf.is_some() {
-            self.update_pdf_status(None);
+            self.update_pdf_status();
             return;
         }
         self.update_status(None);
@@ -417,7 +417,7 @@ impl AppState {
                 }
             },
         );
-        let title = if self.pdf.as_ref().is_some_and(|view| view.dirty) {
+        let title = if self.pdf.as_ref().is_some_and(|view| view.modified()) {
             format!("* {title}")
         } else {
             title
@@ -545,6 +545,7 @@ impl AppState {
     }
     pub(super) fn request_leave(&mut self, action: PendingAction) {
         self.cancel_wheel_navigation();
+        self.pdf_commit_field();
         let is_remote_result = matches!(&action, PendingAction::AcceptRemoteResult);
         if self.pdf.as_ref().is_some_and(|view| view.saving) {
             self.pending_action = Some(action);
@@ -558,7 +559,7 @@ impl AppState {
             .document
             .as_ref()
             .is_some_and(|doc| doc.dirty || doc.metadata_dirty)
-            && !self.pdf.as_ref().is_some_and(|view| view.dirty)
+            && !self.pdf.as_ref().is_some_and(|view| view.modified())
         {
             self.perform_action(action);
             return;
@@ -573,7 +574,7 @@ impl AppState {
                 MB_YESNOCANCEL | MB_ICONQUESTION,
             )
         };
-        if self.pdf.as_ref().is_some_and(|view| view.dirty) {
+        if self.pdf.as_ref().is_some_and(|view| view.modified()) {
             match answer.0 {
                 6 => {
                     self.pending_action = Some(action);

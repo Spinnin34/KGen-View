@@ -30,7 +30,7 @@ impl AppState {
             navigation_direction: 1,
             alive: alive.clone(),
             loader: DecodeService::new(alive.clone()),
-            pdf_service: PdfService::new(alive.clone()),
+            pdf_service: PdfService::new(),
             file_service: FileService::new(),
             resize_window: HWND::default(),
             resize_source: None,
