@@ -1,6 +1,9 @@
 //! Images of the pages: what to ask PDFium for and what to keep in graphics memory.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use windows::Win32::Graphics::{
     Direct2D::{
@@ -24,6 +27,9 @@ const BASE_PIXELS: f32 = 1_200_000.0;
 /// Images waiting to be used and images on the graphics card.
 const CACHE_BYTES: usize = 96 * MIB;
 const GPU_BYTES: usize = 44 * MIB;
+
+/// Time that a page takes to appear.
+const FADE_TIME: Duration = Duration::from_millis(170);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Layer {
@@ -50,12 +56,18 @@ struct Raster {
     bitmap: Option<(ID2D1Bitmap, Reservation)>,
     bytes: usize,
     used: u64,
+    /// It came to a place that was empty.
+    appeared: Option<Instant>,
 }
 
 #[derive(Default)]
 pub(super) struct Rasters {
+    /// New images appear little by little.
+    fade: bool,
     items: HashMap<(Layer, usize), Raster>,
     clock: u64,
+    /// Images that were missing in the last frame.
+    missing: HashSet<(Layer, usize)>,
 }
 
 /// Size of the image of a whole page. Very large pages get a smaller one.
@@ -106,6 +118,13 @@ pub(super) fn visible_region(page: PxRect, view: PxRect, spare: f32) -> Option<R
 }
 
 impl Rasters {
+    pub fn new(fade: bool) -> Self {
+        Self {
+            fade,
+            ..Default::default()
+        }
+    }
+
     /// Images that only exist on the lost device have to be drawn again.
     pub fn device_lost(&mut self) {
         self.items.retain(|_, raster| {
@@ -118,6 +137,25 @@ impl Rasters {
         self.items
             .get(&(Layer::of(request), request.page))
             .is_some_and(|raster| raster.request == *request)
+    }
+
+    /// There is some image of this page, even if a better one is on its way.
+    pub fn any(&self, layer: Layer, page: usize, quarters: u16) -> bool {
+        self.items
+            .get(&(layer, page))
+            .is_some_and(|raster| raster.request.quarters == quarters)
+    }
+
+    /// How much of this image can be seen in this frame.
+    pub fn opacity(&self, layer: Layer, page: usize, quarters: u16) -> f32 {
+        self.items
+            .get(&(layer, page))
+            .filter(|raster| raster.request.quarters == quarters)
+            .map_or(0.0, |raster| {
+                raster.appeared.map_or(1.0, |start| {
+                    (start.elapsed().as_secs_f32() / FADE_TIME.as_secs_f32()).min(1.0)
+                })
+            })
     }
 
     /// A detail that already covers this part, or the one to ask for.
@@ -161,14 +199,17 @@ impl Rasters {
             return Err("PDFium devolvió una página con datos incompletos.".into());
         }
         self.clock += 1;
+        let key = (Layer::of(&request), request.page);
+        let appeared = (self.missing.remove(&key) && self.fade).then(Instant::now);
         self.items.insert(
-            (Layer::of(&request), request.page),
+            key,
             Raster {
                 request,
                 pixels: Some(pixels),
                 bitmap: None,
                 bytes,
                 used: self.clock,
+                appeared,
             },
         );
         while self
@@ -197,6 +238,7 @@ impl Rasters {
 
     /// Images drawn from now on are in use until the next frame.
     pub fn begin_frame(&mut self) {
+        self.missing.clear();
         self.clock += 1;
     }
 
@@ -247,6 +289,7 @@ impl Rasters {
     }
 
     /// Draws the newest image of this page over `area`, also while a better one is on its way.
+    /// Returns how much of what is behind it cannot be seen.
     pub fn draw(
         &mut self,
         target: &ID2D1HwndRenderTarget,
@@ -254,7 +297,8 @@ impl Rasters {
         page: usize,
         area: PxRect,
         quarters: u16,
-    ) -> bool {
+    ) -> f32 {
+        let opacity = self.opacity(layer, page, quarters);
         let key = (layer, page);
         let clock = self.clock;
         let Some(raster) = self
@@ -262,17 +306,18 @@ impl Rasters {
             .get_mut(&key)
             .filter(|raster| raster.request.quarters == quarters)
         else {
-            return false;
+            self.missing.insert(key);
+            return 0.0;
         };
         raster.used = clock;
         if raster.bitmap.is_none() && self.upload(key, target).is_none() {
-            return false;
+            return 0.0;
         }
         let Some(raster) = self.items.get(&key) else {
-            return false;
+            return 0.0;
         };
         let Some((bitmap, _)) = &raster.bitmap else {
-            return false;
+            return 0.0;
         };
         let size = raster.request.size;
         let (x, y) = (
@@ -292,7 +337,7 @@ impl Rasters {
             target.DrawBitmap(
                 bitmap,
                 Some(&place.as_d2d()),
-                1.0,
+                opacity,
                 if exact {
                     D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
                 } else {
@@ -301,7 +346,7 @@ impl Rasters {
                 None,
             );
         }
-        true
+        opacity
     }
 }
 
@@ -357,7 +402,7 @@ mod tests {
 
     #[test]
     fn the_cache_forgets_the_oldest_pages() {
-        let mut cache = Rasters::default();
+        let mut cache = Rasters::new(true);
         let size = (2000, 2000);
         for page in 0..10 {
             cache
@@ -371,6 +416,12 @@ mod tests {
             .map(|raster| raster.bytes)
             .sum::<usize>();
         assert!(kept <= CACHE_BYTES);
+        // Only what the reader was waiting for appears little by little.
+        let key = (Layer::Page, 9);
+        assert!(cache.items[&key].appeared.is_none());
+        cache.missing.insert(key);
+        cache.insert(request(9, size), pixels(2000, 2000)).unwrap();
+        assert!(cache.items[&key].appeared.is_some() && cache.missing.is_empty());
         assert!(cache.insert(request(1, size), pixels(3, 0)).is_err());
         assert!(!cache.has(&RasterRequest {
             revision: 1,

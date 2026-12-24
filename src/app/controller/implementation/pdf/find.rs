@@ -2,16 +2,12 @@
 
 use std::ops::Range;
 
-use crate::{
-    pdf::{PdfMatch, SearchOptions},
-    ui::line_edit::EditBox,
-};
+use crate::{pdf::PdfMatch, ui::line_edit::EditBox};
 
 #[derive(Default)]
 pub(super) struct Find {
     pub open: bool,
     pub edit: EditBox,
-    pub options: SearchOptions,
     pub id: u32,
     /// In reading order.
     pub matches: Vec<PdfMatch>,

@@ -1,7 +1,10 @@
 //! Drawing of the PDF reader, and what it needs from the worker.
 
+use std::cell::Cell;
+
 use super::{
     input::scrollbar,
+    motion::Part,
     raster::{Layer, page_raster},
     *,
 };
@@ -31,6 +34,9 @@ use windows::Win32::Graphics::{
 
 /// Memory for the pages on screen and the ones before and after them.
 const AHEAD_BYTES: usize = 72 * crate::resources::MIB;
+
+/// Small pictures ready at each side of the pages on screen.
+const PICTURES: usize = 12;
 
 /// Text that can use several lines.
 fn paragraph(
@@ -81,10 +87,14 @@ struct Ink<'a> {
     colors: MenuPalette,
     scale: f32,
     spanish: bool,
+    dark: bool,
+    /// Of everything drawn from now on.
+    opacity: Cell<f32>,
 }
 
 impl Ink<'_> {
     fn set(&self, value: u32, alpha: f32) {
+        let alpha = alpha * self.opacity.get();
         unsafe { self.brush.SetColor(&color(value, alpha)) };
     }
 
@@ -175,8 +185,6 @@ impl PdfView {
             Button::Facing => self.geometry.facing(),
             Button::Highlight => self.marker,
             Button::Colors => self.colors != PageColors::Original,
-            Button::MatchCase => self.find.options.match_case,
-            Button::WholeWords => self.find.options.whole_words,
             Button::Pages | Button::Outline | Button::Results | Button::Info => {
                 self.side.tab == Some(button)
             }
@@ -189,8 +197,6 @@ impl PdfView {
             Button::Open | Button::Update | Button::Fullscreen | Button::LeaveFullscreen => true,
             _ if !self.ready() => false,
             Button::Save => self.modified() && !self.saving,
-            Button::Previous => self.geometry.current() > 0,
-            Button::Next => self.geometry.neighbor(true) > self.geometry.current(),
             Button::FindPrevious | Button::FindNext => !self.find.matches.is_empty(),
             _ => true,
         }
@@ -227,11 +233,22 @@ impl PdfView {
             page,
             revision: self.revision(page),
         };
+        let picture = |page| {
+            let size = self.side.picture(page)?;
+            Some(Wanted::Raster(self.page_request(page, size, true)))
+        };
         let visible = self.geometry.visible(false);
         for page in visible.clone() {
             let Some((request, full, complete)) = whole(page) else {
                 continue;
             };
+            // A small picture arrives much sooner than the page.
+            let quarters = request.quarters;
+            if !self.rasters.any(Layer::Page, page, quarters)
+                && !self.rasters.any(Layer::Thumbnail, page, quarters)
+            {
+                first.extend(picture(page));
+            }
             bytes += request.size.0 as usize * request.size.1 as usize * 4;
             first.push(Wanted::Raster(request));
             if !complete
@@ -250,11 +267,7 @@ impl PdfView {
             && let Some(side) = &regions.side
         {
             for page in self.side.visible(side.body, 0, regions.scale) {
-                if let Some(rect) = self.side.rect(page, side.body, regions.scale) {
-                    let (width, height) = size(rect);
-                    let request = self.page_request(page, (width as u32, height as u32), true);
-                    first.push(Wanted::Raster(request));
-                }
+                first.extend(picture(page));
             }
         }
         for page in self.geometry.visible(true) {
@@ -270,6 +283,10 @@ impl PdfView {
             later.push(details(page));
         }
         first.extend(later);
+        // Pages that can come soon have at least a small picture.
+        let near = visible.start.saturating_sub(PICTURES)
+            ..(visible.end + PICTURES).min(self.info.pages.len());
+        first.extend(near.filter_map(picture));
         first.retain(|wanted| {
             !self.failed.contains(wanted)
                 && match wanted {
@@ -283,8 +300,21 @@ impl PdfView {
         first
     }
 
+    fn draw_image(
+        &mut self,
+        target: &ID2D1HwndRenderTarget,
+        layer: Layer,
+        page: usize,
+        area: PxRect,
+    ) {
+        let quarters = self.geometry.quarters();
+        let opacity = self.rasters.draw(target, layer, page, area, quarters);
+        self.motion.moving |= opacity > 0.0 && opacity < 1.0;
+    }
+
     fn draw_page(&mut self, target: &ID2D1HwndRenderTarget, ink: &Ink<'_>, page: usize) {
-        let Some(area) = self.geometry.screen(page) else {
+        let (Some(area), Some(end)) = (self.geometry.shown(page), self.geometry.screen(page))
+        else {
             return;
         };
         let edge = ink.scale.max(1.0).round();
@@ -296,22 +326,24 @@ impl PdfView {
         }
         ink.fill(area, self.colors.paper(), 1.0);
         let quarters = self.geometry.quarters();
-        self.rasters.draw(target, Layer::Page, page, area, quarters);
-        let whole = page_raster(area.right - area.left, area.bottom - area.top).1;
+        if self.rasters.opacity(Layer::Page, page, quarters) < 1.0 {
+            self.draw_image(target, Layer::Thumbnail, page, area);
+        }
+        self.draw_image(target, Layer::Page, page, area);
+        let whole = page_raster(end.right - end.left, end.bottom - end.top).1;
         if !whole {
-            self.rasters
-                .draw(target, Layer::Detail, page, area, quarters);
+            self.draw_image(target, Layer::Detail, page, area);
         }
         // Marks over the page.
         let night = self.colors == PageColors::Night;
         for index in self.find.on_page(page) {
             let current = self.find.current == Some(index);
             for rect in &self.find.matches[index].rects {
-                if let Some(rect) = self.geometry.place(page, rect) {
+                if let Some(rect) = self.geometry.mark(page, rect) {
                     let (value, alpha) = if current {
-                        (0xff7a1a, 0.55)
+                        (0xffb800, 0.62)
                     } else {
-                        (0xffd23c, if night { 0.35 } else { 0.42 })
+                        (0xffd84d, if night { 0.28 } else { 0.34 })
                     };
                     ink.round(rect.inset(-ink.scale), 2.0, value, alpha);
                 }
@@ -321,7 +353,7 @@ impl PdfView {
             return;
         };
         for (index, field) in details.fields.iter().enumerate() {
-            if let Some(rect) = self.geometry.place(page, &field.rect) {
+            if let Some(rect) = self.geometry.mark(page, &field.rect) {
                 let hover = self.hover == Some(Hit::Field(page, index));
                 ink.round(rect, 2.0, 0x3a7bff, if hover { 0.22 } else { 0.10 });
             }
@@ -329,13 +361,13 @@ impl PdfView {
         if let Some(Hit::Link(at, link)) = &self.hover
             && *at == page
             && let Some(link) = details.links.get(*link)
-            && let Some(rect) = self.geometry.place(page, &link.rect)
+            && let Some(rect) = self.geometry.mark(page, &link.rect)
         {
             ink.round(rect.inset(-ink.scale), 3.0, 0x3a7bff, 0.16);
         }
         if let Some(selection) = &self.selection {
             for rect in selection.boxes(page, &details.chars) {
-                if let Some(rect) = self.geometry.place(page, &rect) {
+                if let Some(rect) = self.geometry.mark(page, &rect) {
                     ink.fill(rect, 0x2f7cf6, if night { 0.45 } else { 0.30 });
                 }
             }
@@ -349,7 +381,7 @@ impl PdfView {
             return;
         };
         let field = &editor.field;
-        let Some(place) = self.geometry.place(field.page, &field.rect) else {
+        let Some(place) = self.geometry.mark(field.page, &field.rect) else {
             return;
         };
         let height = place.bottom - place.top;
@@ -436,95 +468,46 @@ impl PdfView {
             } else {
                 Hit::Button(button)
             };
-            let hover = self.hover.as_ref() == Some(&hit);
-            let pressed = hover && self.pressed.as_ref() == Some(&hit);
-            let active = self.is_active(button);
             let enabled = self.is_enabled(button);
+            let over = enabled && self.hover.as_ref() == Some(&hit);
+            let pressed = over && self.pressed.as_ref() == Some(&hit);
+            let focused = self.focus == Some(button) && hit != Hit::CloseSide;
+            let hover = self.motion.level(Part::Hover(hit), over);
+            let active = self
+                .motion
+                .level(Part::Active(button), self.is_active(button));
+            let icon = self.icon(button);
+            let tint = icon.tint(ink.dark).unwrap_or(ink.colors.text);
             let body = rect.inset(ink.scale);
-            if active {
-                ink.round(body, 7.0, ink.colors.selected, 1.0);
+            if active > 0.0 {
+                ink.round(body, 8.0, tint, 0.17 * active);
             }
-            if enabled && (hover || pressed) && button != Button::Page {
-                let alpha = if active { 0.5 } else { 1.0 };
-                ink.round(body, 7.0, ink.colors.hover, alpha);
-                if pressed {
-                    ink.round(body, 7.0, ink.colors.border, 0.6);
-                }
+            if hover > 0.0 {
+                let strength = if pressed { 0.17 } else { 0.09 };
+                ink.round(body, 8.0, ink.colors.text, strength * hover);
             }
-            let accent = matches!(button, Button::Update) || button == Button::Save && enabled;
-            let value = if active {
-                ink.colors.selected_text
-            } else if accent {
-                ink.colors.accent
-            } else {
-                ink.colors.text
-            };
-            match button {
-                Button::Page => self.draw_page_number(ink, bar, rect, hover),
-                Button::Zoom => {
-                    let label = if self.ready() {
-                        format!("{:.0} %", self.geometry.zoom() * 100.0)
-                    } else {
-                        "–".into()
-                    };
-                    ink.text(&ink.fonts.value, &label, rect, value);
-                }
-                _ => {
-                    if let Some(icons) = &self.icons {
-                        ink.set(value, if enabled { 1.0 } else { 0.32 });
-                        icons.draw(ink.target, &ink.brush, button, rect);
-                    }
-                }
+            if let Some(icons) = &self.icons {
+                ink.set(tint, if enabled { 1.0 } else { 0.28 });
+                icons.draw(ink.target, &ink.brush, icon, rect);
             }
-            if self.focus == Some(button) && hit != Hit::CloseSide {
-                ink.outline(body, 7.0, ink.colors.accent, 1.6);
+            if focused {
+                ink.outline(body, 8.0, ink.colors.accent, 1.6);
             }
+        }
+    }
+
+    /// The button of the colors shows what it will do.
+    fn icon(&self, button: Button) -> Button {
+        if button == Button::Colors && self.colors == PageColors::Night {
+            Button::Day
+        } else {
+            button
         }
     }
 
     /// The close button of the side panel is not the one of the search.
     fn side_close(&self, bar: &Bar) -> bool {
         bar.rect(Button::Pages).is_some()
-    }
-
-    /// The number that can be edited and the number of pages.
-    fn draw_page_number(&mut self, ink: &Ink<'_>, bar: &Bar, rect: PxRect, hover: bool) {
-        let scale = ink.scale;
-        let field = PxRect::new(
-            rect.left,
-            rect.top + 4.0 * scale,
-            rect.left + bar.page_field,
-            rect.bottom - 4.0 * scale,
-        );
-        let typing = self.typing == Typing::Page;
-        ink.round(field, 6.0, ink.colors.hover, if hover { 1.0 } else { 0.7 });
-        if typing {
-            ink.outline(field, 6.0, ink.colors.accent, 1.4);
-            let caret = self.caret_visible();
-            let style = EditStyle {
-                format: &ink.fonts.outline,
-                text: ink.colors.text,
-                accent: ink.colors.accent,
-                hint: "",
-                hint_color: ink.colors.muted,
-                scale,
-            };
-            let mut inside = field;
-            inside.left += 8.0 * scale;
-            inside.right -= 6.0 * scale;
-            self.page_edit
-                .draw(ink.target, &ink.brush, inside, &style, caret);
-        } else {
-            let label = if self.ready() {
-                (self.geometry.current() + 1).to_string()
-            } else {
-                "–".into()
-            };
-            ink.text(&ink.fonts.value, &label, field, ink.colors.text);
-        }
-        let rest = PxRect::new(field.right, rect.top, rect.right, rect.bottom);
-        let total = format!("/ {}", self.info.pages.len());
-        ink.text(&ink.fonts.value, &total, rest, ink.colors.muted);
     }
 
     fn draw_side(
@@ -586,26 +569,21 @@ impl PdfView {
         side: &SideRegions,
     ) {
         let current = self.geometry.current();
-        let quarters = self.geometry.quarters();
+        self.draw_mark(ink, side, Some(current));
         for page in self.side.visible(side.body, 0, ink.scale) {
             let Some(rect) = self.side.rect(page, side.body, ink.scale) else {
                 continue;
             };
-            let hover = self.hover == Some(Hit::SideItem(page));
-            if page == current {
-                ink.round(rect.inset(-4.0 * ink.scale), 5.0, ink.colors.accent, 1.0);
-            } else {
-                let (value, alpha) = if hover {
-                    (ink.colors.muted, 0.55)
-                } else {
-                    (ink.colors.border, 1.0)
-                };
-                let spread = if hover { 3.0 } else { 1.0 };
-                ink.round(rect.inset(-spread * ink.scale), spread + 1.0, value, alpha);
+            let over = self.hover == Some(Hit::SideItem(page)) && page != current;
+            let hover = self.motion.level(Part::Hover(Hit::SideItem(page)), over);
+            if hover > 0.0 {
+                let around = rect.inset(-3.0 * hover * ink.scale);
+                ink.round(around, 4.0, ink.colors.muted, 0.55 * hover);
             }
+            let edge = rect.inset(-ink.scale);
+            ink.round(edge, 2.0, ink.colors.border, 1.0);
             ink.fill(rect, self.colors.paper(), 1.0);
-            self.rasters
-                .draw(target, Layer::Thumbnail, page, rect, quarters);
+            self.draw_image(target, Layer::Thumbnail, page, rect);
             let label = Side::thumb_label(rect, side.body, ink.scale);
             let (format, value) = if page == current {
                 (&ink.fonts.label, ink.colors.selected_text)
@@ -613,6 +591,20 @@ impl PdfView {
                 (&ink.fonts.value, ink.colors.muted)
             };
             ink.text(format, &(page + 1).to_string(), label, value);
+        }
+    }
+
+    /// Shows which item is the current one and follows it when it changes.
+    fn draw_mark(&mut self, ink: &Ink<'_>, side: &SideRegions, item: Option<usize>) {
+        let seconds = self.motion.seconds;
+        let Some((rect, moving)) = self.side.mark(item, side.body, ink.scale, seconds) else {
+            return;
+        };
+        self.motion.moving |= moving;
+        if self.side.tab == Some(Button::Pages) {
+            ink.round(rect.inset(-3.0 * ink.scale), 5.0, ink.colors.accent, 1.0);
+        } else {
+            ink.round(rect.inset(ink.scale), 6.0, ink.colors.selected, 1.0);
         }
     }
 
@@ -627,7 +619,7 @@ impl PdfView {
         }
     }
 
-    fn draw_outline(&self, ink: &Ink<'_>, side: &SideRegions) {
+    fn draw_outline(&mut self, ink: &Ink<'_>, side: &SideRegions) {
         if self.info.bookmarks.is_empty() {
             let text = if ink.spanish {
                 "Este documento no tiene índice"
@@ -639,6 +631,7 @@ impl PdfView {
         let current = self
             .side
             .current_row(self.geometry.current(), &self.info.bookmarks);
+        self.draw_mark(ink, side, current);
         for row in self.side.visible(side.body, 0, ink.scale) {
             let (Some(rect), Some(at)) = (
                 self.side.rect(row, side.body, ink.scale),
@@ -648,11 +641,8 @@ impl PdfView {
             };
             let bookmark = &self.info.bookmarks[at];
             let body = rect.inset(ink.scale);
-            if current == Some(row) {
-                ink.round(body, 6.0, ink.colors.selected, 1.0);
-            } else if matches!(&self.hover, Some(Hit::SideItem(item)) if *item == row)
-                || self.hover == Some(Hit::Fold(at))
-            {
+            let over = [Hit::SideItem(row), Hit::Fold(at)];
+            if current != Some(row) && self.hover.as_ref().is_some_and(|hit| over.contains(hit)) {
                 ink.round(body, 6.0, ink.colors.hover, 1.0);
             }
             let left = rect.left + Side::indent(bookmark.depth, ink.scale);
@@ -660,7 +650,7 @@ impl PdfView {
                 && let Some(icons) = &self.icons
             {
                 let button = if self.side.is_closed(at) {
-                    Button::Next
+                    Button::Arrow
                 } else {
                     Button::FindNext
                 };
@@ -711,7 +701,7 @@ impl PdfView {
         }
     }
 
-    fn draw_results(&self, ink: &Ink<'_>, side: &SideRegions) {
+    fn draw_results(&mut self, ink: &Ink<'_>, side: &SideRegions) {
         if self.find.matches.is_empty() {
             let empty = self.find.edit.line.text().trim().is_empty() || !self.find.open;
             let text = match (empty, self.find.done, ink.spanish) {
@@ -732,6 +722,7 @@ impl PdfView {
             };
             return self.empty_side(ink, side, &text);
         }
+        self.draw_mark(ink, side, self.find.current);
         for row in self
             .side
             .visible(side.body, self.find.matches.len(), ink.scale)
@@ -746,9 +737,7 @@ impl PdfView {
         let scale = ink.scale;
         let current = self.find.current == Some(row);
         let body = rect.inset(scale);
-        if current {
-            ink.round(body, 6.0, ink.colors.selected, 1.0);
-        } else if self.hover == Some(Hit::SideItem(row)) {
+        if !current && self.hover == Some(Hit::SideItem(row)) {
             ink.round(body, 6.0, ink.colors.hover, 1.0);
         }
         let page = (found.page + 1).to_string();
@@ -866,11 +855,7 @@ impl PdfView {
                 area.bottom,
             );
             let none = self.find.matches.is_empty();
-            let value = if none {
-                ink.colors.accent
-            } else {
-                ink.colors.muted
-            };
+            let value = if none { 0xe5626b } else { ink.colors.muted };
             ink.text(&ink.fonts.outline, &label, place, value);
             area.right -= width + 8.0 * ink.scale;
         }
@@ -887,9 +872,28 @@ impl PdfView {
             hint_color: ink.colors.muted,
             scale: ink.scale,
         };
-        self.find
-            .edit
-            .draw(ink.target, &ink.brush, area, &style, caret);
+        // The text has its own colors, so it waits until the bar is almost there.
+        if ink.opacity.get() > 0.5 {
+            self.find
+                .edit
+                .draw(ink.target, &ink.brush, area, &style, caret);
+        }
+    }
+
+    /// The search comes from behind the toolbar and goes back there.
+    fn draw_find_bar(&mut self, ink: &Ink<'_>, regions: &Regions) {
+        let level = self.motion.level(Part::Find, regions.find.is_some());
+        let find = regions.find.clone().or_else(|| {
+            (level > 0.0)
+                .then(|| Bar::find(regions.canvas, ink.scale))
+                .flatten()
+        });
+        if let Some((bar, text)) = find {
+            let dy = (level - 1.0) * 24.0 * ink.scale;
+            ink.opacity.set(level);
+            self.draw_find(ink, &bar.moved(0.0, dy), text.moved(0.0, dy));
+            ink.opacity.set(1.0);
+        }
     }
 
     /// Name and shortcut of the button under the mouse.
@@ -919,7 +923,7 @@ impl PdfView {
         let (name, shortcut) = if self.hover == Some(Hit::CloseSide) {
             (Button::Close.label(ink.spanish).0, "Ctrl+B")
         } else {
-            button.label(ink.spanish)
+            self.icon(button).label(ink.spanish)
         };
         let format = &ink.fonts.outline;
         let name_width = text_width(format, name);
@@ -944,6 +948,22 @@ impl PdfView {
     }
 }
 
+/// The reader keeps the orange of the application for its own icon.
+fn reader_palette(dark: bool) -> MenuPalette {
+    let colors = MenuPalette::for_dark(dark);
+    let (accent, selected) = if dark {
+        (0x5bb2ff, 0x2c3440)
+    } else {
+        (0x1f6fd1, 0xe2ecf8)
+    };
+    MenuPalette {
+        accent,
+        selected,
+        selected_text: colors.text,
+        ..colors
+    }
+}
+
 fn packed(value: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) -> u32 {
     let part = |channel: f32| (channel * 255.0).round() as u32;
     part(value.r) << 16 | part(value.g) << 8 | part(value.b)
@@ -952,6 +972,7 @@ fn packed(value: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) -> u3
 impl AppState {
     /// Draws the reader. Returns whether every page on screen has its image.
     pub(in super::super) fn draw_pdf(&mut self, target: &ID2D1HwndRenderTarget) -> bool {
+        self.pdf_next_frame();
         let Some(regions) = self.pdf_regions() else {
             return false;
         };
@@ -972,9 +993,11 @@ impl AppState {
             target: &render,
             brush,
             fonts: &fonts,
-            colors: MenuPalette::for_dark(dark),
+            colors: reader_palette(dark),
             scale,
             spanish: self.spanish(),
+            dark,
+            opacity: Cell::new(1.0),
         };
         let layout = self.chrome_layout();
         let window = PxRect::new(
@@ -1001,9 +1024,27 @@ impl AppState {
         }
         view.rasters.begin_frame();
         let mut complete = false;
-        ink.clip(regions.canvas);
+        let shown = view.motion.level(Part::Side, regions.side.is_some());
+        // While it leaves, the panel is no longer one of the regions.
+        let leaving = view.side.leaving.filter(|_| shown > 0.0);
+        view.side.leaving = leaving;
+        let side = regions
+            .side
+            .as_ref()
+            .map(|side| side.moved(0.0))
+            .or_else(|| {
+                leaving?;
+                let window = layout.image;
+                Some(SideRegions::new(window, view.side.width, scale))
+            })
+            .map(|side| side.moved((shown - 1.0) * (side.area.right - side.area.left)));
+        let mut canvas = regions.canvas;
+        if let Some(side) = &side {
+            canvas.left = side.area.right.max(layout.image.left);
+        }
+        ink.clip(canvas);
         if view.ready() {
-            for page in view.geometry.visible(false) {
+            for page in view.geometry.drawn() {
                 view.draw_page(target, &ink, page);
             }
             view.draw_field(&ink);
@@ -1016,9 +1057,13 @@ impl AppState {
             };
             ink.text(&fonts.value, text, regions.canvas, ink.colors.muted);
         }
+        view.draw_find_bar(&ink, &regions);
         ink.end_clip();
-        if let Some(side) = &regions.side {
+        if let Some(side) = &side {
+            let tab = view.side.tab;
+            view.side.tab = tab.or(leaving);
             view.draw_side(target, &ink, side, packed(palette.chrome));
+            view.side.tab = tab;
         }
         let bar = regions.toolbar.area;
         if bar.bottom > bar.top {
@@ -1031,30 +1076,57 @@ impl AppState {
             );
             view.draw_bar(&ink, &regions.toolbar);
         }
+        let level = view
+            .motion
+            .level(Part::Selection, regions.selection.is_some());
         if let Some(bar) = &regions.selection {
+            ink.opacity.set(level);
+            let bar = bar.moved(0.0, (1.0 - level) * 8.0 * scale);
             ink.surface(bar.area, 9.0);
-            view.draw_bar(&ink, bar);
+            view.draw_bar(&ink, &bar);
         }
-        if let Some((bar, text)) = &regions.find {
-            view.draw_find(&ink, bar, *text);
-        }
-        if let Some(bar) = &regions.floating {
+        let level = view
+            .motion
+            .level(Part::Floating, regions.floating.is_some());
+        let floating = regions.floating.clone().or_else(|| {
+            (level > 0.0 && self.fullscreen)
+                .then(|| Bar::floating(regions.canvas, scale))
+                .flatten()
+        });
+        if let Some(bar) = &floating {
+            ink.opacity.set(level);
+            let bar = bar.moved(0.0, (1.0 - level) * 16.0 * scale);
             ink.surface(bar.area, 11.0);
-            view.draw_bar(&ink, bar);
+            view.draw_bar(&ink, &bar);
         }
-        if let Some((text, _)) = &view.notice {
-            let size = overlay::pill_size(&fonts.value, text, scale);
-            let size = (size.0 + 8.0 * scale, 32.0 * scale);
+        if let Some((text, since)) = &view.notice {
+            let age = since.elapsed();
+            let part = |time: Duration| time.as_secs_f32() / NOTICE_FADE.as_secs_f32();
+            let level = part(age)
+                .min(part(NOTICE_TIME.saturating_sub(age)))
+                .clamp(0.0, 1.0);
+            view.motion.moving |= level > 0.0 && level < 1.0;
+            ink.opacity.set(level);
+            let width = text_width(&fonts.value, text) + 32.0 * scale;
             let middle = (regions.canvas.left + regions.canvas.right) / 2.0;
             let bottom = regions
                 .floating
                 .as_ref()
-                .map_or(regions.canvas.bottom, |bar| bar.area.top);
-            let top = bottom - size.1 - 20.0 * scale;
-            let place = overlay::place(size, middle, top, overlay::Anchor::Center);
-            overlay::pill(&render, &fonts.value, text, place);
+                .map_or(regions.canvas.bottom, |bar| bar.area.top)
+                - 20.0 * scale;
+            let place = PxRect::new(
+                (middle - width / 2.0).round(),
+                (bottom - 34.0 * scale).round(),
+                (middle + width / 2.0).round(),
+                bottom.round(),
+            );
+            ink.surface(place, 17.0);
+            ink.text(&fonts.value, text, place, ink.colors.text);
         }
-        if view.hint && view.pressed.is_none() {
+        let hint = view.hint && view.pressed.is_none();
+        let level = view.motion.level(Part::Hint, hint);
+        if hint {
+            ink.opacity.set(level);
             view.draw_hint(&ink, &regions, window);
         }
         if view.ready() {

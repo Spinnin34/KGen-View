@@ -29,7 +29,7 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Navegación circular por las imágenes en el orden de la vista de la carpeta en el Explorador de archivos. Si la vista no está disponible, las imágenes se ordenan por nombre de forma natural (`imagen2.png` antes de `imagen10.png`). Los vídeos usan su propia lista por nombre.
 - Reproducción de vídeos locales con sonido y controles flotantes, bucle, búsqueda por arrastre, velocidad y pantalla completa.
 - Apertura de archivos ZIP y CBZ: indexado rápido y extracción bajo demanda mientras se navega por las imágenes.
-- Lector PDF con barra de iconos, desplazamiento continuo o doble página, miniaturas, índice, resultados de búsqueda, enlaces, resaltado y modos sepia y noche.
+- Lector PDF con barra de iconos, desplazamiento continuo o doble página, miniaturas, índice, resultados de búsqueda, enlaces, resaltado y modo noche.
 - Formularios PDF que se rellenan sobre la propia página, extracción de páginas, copia de páginas como imagen, guardado e impresión.
 - Al abrir desde el Explorador una imagen dentro de un ZIP, carga el archivo completo y se sitúa en esa imagen.
 - Redimensionado automático de la ventana para aprovechar el espacio disponible.
@@ -112,10 +112,10 @@ Al encadenar saltos, la barra conserva el último destino y muestra «Buscando�
 
 ### PDF
 
-La barra superior solo usa iconos; al detener el ratón sobre uno aparece su nombre y su atajo. En ventanas estrechas desaparecen primero los iconos menos usados. El panel lateral reúne las miniaturas, el índice, los resultados de búsqueda y la información del documento, y su ancho se puede cambiar arrastrando el borde.
+La barra superior solo usa iconos, repartidos a los dos lados; al detener el ratón sobre uno aparece su nombre y su atajo. En ventanas estrechas desaparecen primero los iconos menos usados. El panel lateral reúne las miniaturas, el índice, los resultados de búsqueda y la información del documento, y su ancho se puede cambiar arrastrando el borde.
 
-- **Lectura:** ajuste al ancho o a la página, zoom de 10 a 1600 % con `Ctrl + rueda` sobre el punto del ratón, doble página con o sin portada, giro y colores originales, sepia o noche. Cada documento se abre por la última página leída.
-- **Búsqueda:** muestra las coincidencias sobre la página y en el panel lateral, con opciones de mayúsculas y palabras completas. Las tildes no importan.
+- **Lectura:** ajuste al ancho o a la página, zoom de 10 a 1600 % con `Ctrl + rueda` sobre el punto del ratón, doble página con o sin portada, giro y modo noche. El desplazamiento y los cambios de vista son animados, salvo que Windows tenga las animaciones desactivadas. Cada documento se abre por la última página leída.
+- **Búsqueda:** muestra las coincidencias sobre la página y en el panel lateral. Las mayúsculas y las tildes no importan.
 - **Texto:** arrastra para seleccionar, haz doble clic para elegir una palabra y usa la barra que aparece para copiar, resaltar o buscar. Sin selección, `Ctrl + C` copia la página actual. Los PDF escaneados sin capa de texto no permiten seleccionar su contenido.
 - **Formularios:** los campos de texto, las casillas, los botones de opción y las listas se rellenan sobre la página. `Tab` pasa al siguiente campo de texto y `Ctrl + Z` deshace los cambios.
 - **Enlaces:** los internos permiten volver con `Alt + ←`. Los que no usan HTTPS piden confirmación antes de abrirse.
@@ -195,7 +195,7 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Volver / avanzar tras seguir un enlace PDF | `Alt + ←` / `Alt + →` |
 | Panel lateral / miniaturas / información del PDF | `Ctrl + B` / `T` / `I` |
 | Ajustar el PDF al ancho / a la página | `W` / `F` |
-| Doble página / girar / color de la página PDF | `D` / `R` / `N` |
+| Doble página / girar / modo noche del PDF | `D` / `R` / `N` |
 | Resaltar texto del PDF | `H` |
 | Deshacer un cambio del PDF | `Ctrl + Z` |
 | Abrir el menú principal | `Alt` o `F10` |

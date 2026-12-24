@@ -5,6 +5,7 @@ mod events;
 mod find;
 mod geometry;
 mod input;
+mod motion;
 mod paint;
 mod raster;
 mod selection;
@@ -29,20 +30,24 @@ use crate::{
 use find::Find;
 use geometry::Geometry;
 use input::{Grab, Hit};
+use motion::{Motion, Spring};
 use raster::Rasters;
 use selection::Selection;
 use side::Side;
 
-/// Movement of the page.
+/// Selection that goes past the edge.
 pub(super) const TIMER_PDF_SCROLL: usize = 11;
 /// Everything that appears or goes away after a while.
 pub(super) const TIMER_PDF_CLOCK: usize = 13;
 const CLOCK_MS: u32 = 90;
 const HINT_DELAY: Duration = Duration::from_millis(450);
 const NOTICE_TIME: Duration = Duration::from_millis(2600);
+const NOTICE_FADE: Duration = Duration::from_millis(180);
 const BAR_TIME: Duration = Duration::from_millis(2200);
 const CARET_TIME: u128 = 530;
 const MAX_HISTORY: usize = 100;
+/// Saved by the versions that also had a sepia mode.
+const NIGHT_PREFERENCE: u32 = 2;
 
 /// How to go back from an edit.
 #[derive(Clone, Debug)]
@@ -70,7 +75,6 @@ struct PendingEdit {
 enum Typing {
     #[default]
     Nothing,
-    Page,
     Find,
     Field,
 }
@@ -82,10 +86,10 @@ struct FieldEditor {
 
 /// Smooth movement towards a place.
 struct Glide {
-    to: (f64, f64),
+    x: Spring,
+    y: Spring,
     /// The page stays marked until the end.
     page: Option<usize>,
-    last: Instant,
 }
 
 pub(crate) struct PdfView {
@@ -105,11 +109,11 @@ pub(crate) struct PdfView {
     /// Selecting text also highlights it.
     marker: bool,
     typing: Typing,
-    page_edit: EditBox,
     field_edit: Option<FieldEditor>,
     /// List field whose menu is open.
     choosing: Option<PdfField>,
     glide: Option<Glide>,
+    motion: Motion,
     grab: Option<Grab>,
     hover: Option<Hit>,
     pressed: Option<Hit>,
@@ -148,9 +152,38 @@ struct SideRegions {
     body: PxRect,
 }
 
+impl SideRegions {
+    /// The panel at the left of the window. `width` is in DIP.
+    fn new(window: PxRect, width: f32, scale: f32) -> Self {
+        let room = (window.right - window.left) * 0.6;
+        let right = window.left + (width * scale).min(room).round();
+        let area = PxRect::new(window.left, window.top, right, window.bottom);
+        let tabs = PxRect::new(
+            area.left,
+            area.top,
+            area.right - scale,
+            (area.top + 44.0 * scale).min(area.bottom),
+        );
+        Self {
+            area,
+            tabs: Bar::tabs(tabs, scale),
+            body: PxRect::new(area.left, tabs.bottom, tabs.right, area.bottom),
+        }
+    }
+
+    fn moved(&self, dx: f32) -> Self {
+        Self {
+            area: self.area.moved(dx, 0.0),
+            tabs: self.tabs.moved(dx, 0.0),
+            body: self.body.moved(dx, 0.0),
+        }
+    }
+}
+
 impl PdfView {
     fn loading(path: PathBuf, generation: u64) -> Self {
         let preferences = Settings::pdf_preferences();
+        let animations = crate::ui::screenshot::animations_enabled();
         Self {
             info: PdfOpenInfo {
                 path,
@@ -170,11 +203,12 @@ impl PdfView {
                 preferences.facing,
                 preferences.cover,
             ),
-            colors: PageColors::ALL
-                .get(preferences.colors as usize)
-                .copied()
-                .unwrap_or_default(),
-            rasters: Rasters::default(),
+            colors: if preferences.colors == NIGHT_PREFERENCE {
+                PageColors::Night
+            } else {
+                PageColors::Original
+            },
+            rasters: Rasters::new(animations),
             icons: None,
             details: HashMap::new(),
             revisions: HashMap::new(),
@@ -192,10 +226,10 @@ impl PdfView {
             selection: None,
             marker: false,
             typing: Typing::Nothing,
-            page_edit: EditBox::default(),
             field_edit: None,
             choosing: None,
             glide: None,
+            motion: Motion::new(animations),
             grab: None,
             hover: None,
             pressed: None,
@@ -248,7 +282,10 @@ impl PdfView {
             },
             facing: self.geometry.facing(),
             cover: self.geometry.cover(),
-            colors: self.colors as u32,
+            colors: match self.colors {
+                PageColors::Original => 0,
+                PageColors::Night => NIGHT_PREFERENCE,
+            },
             side: match self.side.tab {
                 Some(Button::Pages) => 1,
                 Some(Button::Outline) => 2,
@@ -262,7 +299,6 @@ impl PdfView {
     fn typed(&mut self) -> Option<&mut EditBox> {
         match self.typing {
             Typing::Nothing => None,
-            Typing::Page => Some(&mut self.page_edit),
             Typing::Find => Some(&mut self.find.edit),
             Typing::Field => self.field_edit.as_mut().map(|editor| &mut editor.edit),
         }
@@ -306,45 +342,29 @@ impl AppState {
         let fullscreen = self.fullscreen;
         let view = self.pdf.as_mut()?;
         let scale = layout.scale;
-        let pages = view.info.pages.len();
+        let ready = view.ready();
         let mut canvas = layout.image;
-        let side = view.side.tab.filter(|_| pages > 0).map(|_| {
-            let room = (canvas.right - canvas.left) * 0.6;
-            let width = (view.side.width * scale).min(room).round();
-            let area = PxRect::new(canvas.left, canvas.top, canvas.left + width, canvas.bottom);
-            canvas.left = area.right;
-            let tabs = PxRect::new(
-                area.left,
-                area.top,
-                area.right - scale,
-                (area.top + 44.0 * scale).min(area.bottom),
-            );
-            SideRegions {
-                area,
-                tabs: Bar::tabs(tabs, scale),
-                body: PxRect::new(area.left, tabs.bottom, tabs.right, area.bottom),
-            }
+        let side = SideRegions::new(canvas, view.side.width, scale);
+        view.side.arrange(side.body, scale, &view.geometry);
+        let side = view.side.tab.filter(|_| ready).map(|_| {
+            canvas.left = side.area.right;
+            side
         });
         view.geometry.set_viewport(canvas, scale);
         if let Some(side) = &side {
-            if view.side.tab == Some(Button::Pages) {
-                view.side.arrange(side.body, scale, &view.geometry);
-            }
             // The limits change with the window and with the results.
             let height = f64::from(side.body.bottom - side.body.top);
-            view.side
-                .scroll_to(view.side.scroll(), height, view.find.matches.len(), scale);
+            view.side.limit(height, view.find.matches.len(), scale);
         }
-        let ready = view.ready();
         let selecting = matches!(view.grab, Some(Grab::Select { .. }));
         Some(Regions {
             scale,
-            toolbar: Bar::toolbar(layout.toolbar, scale, pages, update),
+            toolbar: Bar::toolbar(layout.toolbar, scale, update),
             find: (view.find.open && ready)
                 .then(|| Bar::find(canvas, scale))
                 .flatten(),
             floating: (fullscreen && ready && view.bar_since.is_some())
-                .then(|| Bar::floating(canvas, scale, pages))
+                .then(|| Bar::floating(canvas, scale))
                 .flatten(),
             selection: view
                 .selection_area()
@@ -393,13 +413,17 @@ impl AppState {
             if let Some(since) = view.bar_since
                 && since.elapsed() > BAR_TIME
                 && !over_bar
-                && view.typing != Typing::Page
             {
                 view.bar_since = None;
                 changed = true;
             }
             let typing = view.typing != Typing::Nothing;
             changed |= typing;
+            // The message goes away little by little.
+            changed |= view
+                .notice
+                .as_ref()
+                .is_some_and(|(_, since)| since.elapsed() + NOTICE_FADE * 2 > NOTICE_TIME);
             busy = typing
                 || view.notice.is_some()
                 || view.bar_since.is_some()
@@ -452,21 +476,12 @@ impl AppState {
             Button::Sidebar => self.pdf_toggle_side(),
             Button::Open => self.open_dialog(),
             Button::Search => self.pdf_search(),
-            Button::Previous => self.pdf_navigate_page(-1),
-            Button::Next => self.pdf_navigate_page(1),
-            Button::Page => self.pdf_edit_page(),
-            Button::ZoomOut => self.pdf_zoom(false),
-            Button::ZoomIn => self.pdf_zoom(true),
-            Button::Zoom => self.pdf_zoom_menu(),
             Button::FitWidth => self.pdf_set_zoom_mode(PdfZoomMode::FitWidth),
             Button::FitPage => self.pdf_set_zoom_mode(PdfZoomMode::FitPage),
             Button::Facing => self.pdf_toggle_facing(),
             Button::Rotate => self.pdf_rotate(1),
             Button::Highlight => self.pdf_highlight(),
-            Button::Colors => {
-                let next = self.pdf.as_ref().map(|view| view.colors.next());
-                self.pdf_set_colors(next.unwrap_or_default());
-            }
+            Button::Colors | Button::Day => self.pdf_toggle_night(),
             Button::Print => self.pdf_print(),
             Button::Save => self.pdf_save(),
             Button::Fullscreen | Button::LeaveFullscreen => self.toggle_fullscreen(),
@@ -481,22 +496,13 @@ impl AppState {
             Button::Pages | Button::Outline | Button::Results | Button::Info => {
                 self.pdf_show_side(Some(button));
             }
-            Button::MatchCase | Button::WholeWords => {
-                if let Some(view) = self.pdf.as_mut() {
-                    let options = &mut view.find.options;
-                    if button == Button::MatchCase {
-                        options.match_case = !options.match_case;
-                    } else {
-                        options.whole_words = !options.whole_words;
-                    }
-                }
-                self.pdf_start_search();
-            }
             Button::FindPrevious => self.pdf_find_step(false),
             Button::FindNext => self.pdf_find_step(true),
             // The side panel and the search bar close where they are.
             Button::Close => self.pdf_close_search(),
             Button::Copy => self.pdf_copy_text(),
+            // Only a drawing.
+            Button::Arrow => {}
         }
         self.invalidate();
     }
@@ -505,14 +511,18 @@ impl AppState {
 
     fn pdf_glide(&mut self, to: (f64, f64), page: Option<usize>) {
         if let Some(view) = self.pdf.as_mut() {
-            view.glide = Some(Glide {
-                to,
-                page,
-                last: Instant::now(),
-            });
-            unsafe {
-                SetTimer(Some(self.hwnd), TIMER_PDF_SCROLL, 8, None);
+            if let Some(glide) = &mut view.glide {
+                // Keep the speed.
+                (glide.x.to, glide.y.to, glide.page) = (to.0, to.1, page);
+            } else {
+                let from = view.geometry.scroll();
+                view.glide = Some(Glide {
+                    x: Spring::new(from.0, to.0),
+                    y: Spring::new(from.1, to.1),
+                    page,
+                });
             }
+            self.invalidate();
         }
     }
 
@@ -525,7 +535,7 @@ impl AppState {
             let from = view
                 .glide
                 .as_ref()
-                .map_or(view.geometry.scroll(), |glide| glide.to);
+                .map_or(view.geometry.scroll(), |glide| (glide.x.to, glide.y.to));
             let ((width, height), (view_width, view_height)) = view.geometry.extent();
             let to = (
                 (from.0 + dx).clamp(0.0, (width - view_width).max(0.0)),
@@ -535,49 +545,46 @@ impl AppState {
         }
     }
 
+    /// Continues the selection past the edge of the window.
     pub(super) fn pdf_scroll_tick(&mut self) {
-        let selecting = self.pdf_select_beyond();
-        let mut done = !selecting;
-        if let Some(view) = self.pdf.as_mut()
-            && let Some(glide) = view.glide.as_mut()
-        {
-            let elapsed = glide.last.elapsed().as_secs_f64().min(0.05);
-            glide.last = Instant::now();
-            let part = 1.0 - (-elapsed * 17.0).exp();
-            let from = view.geometry.scroll();
-            let (dx, dy) = (glide.to.0 - from.0, glide.to.1 - from.1);
-            let page = glide.page;
-            let arrived = dx.abs().max(dy.abs()) < 1.5;
-            // Positions are whole pixels, so always move at least one.
-            let step = |distance: f64| {
-                let moved = distance * part;
-                if moved.abs() < 1.0 {
-                    distance.clamp(-1.0, 1.0)
-                } else {
-                    moved
-                }
-            };
-            let next = if arrived {
-                glide.to
-            } else {
-                (from.0 + step(dx), from.1 + step(dy))
-            };
-            view.geometry.scroll_to(next.0, next.1);
-            if let Some(page) = page {
-                view.geometry.set_current(page);
-            }
-            if arrived || view.geometry.scroll() == from {
-                view.glide = None;
-            } else {
-                done = false;
-            }
-        }
-        if done {
+        if self.pdf_select_beyond() {
+            self.pdf_page_changed();
+        } else {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_PDF_SCROLL);
             }
         }
-        self.pdf_page_changed();
+    }
+
+    /// Starts a frame: everything that moves takes its next place.
+    fn pdf_next_frame(&mut self) {
+        let Some(view) = self.pdf.as_mut() else {
+            return;
+        };
+        let seconds = view.motion.begin_frame();
+        let mut moving = view.geometry.morphing() | view.side.step(seconds);
+        let mut scrolled = false;
+        if let Some(glide) = view.glide.as_mut() {
+            let going = glide.x.step(seconds) | glide.y.step(seconds);
+            view.geometry.scroll_to(glide.x.at, glide.y.at);
+            if let Some(page) = glide.page {
+                view.geometry.set_current(page);
+            }
+            if !going {
+                view.glide = None;
+            }
+            moving |= going;
+            scrolled = true;
+        }
+        view.motion.moving = moving;
+        if scrolled {
+            self.pdf_page_changed();
+        }
+    }
+
+    /// The reader needs another frame.
+    pub(super) fn pdf_is_moving(&self) -> bool {
+        self.pdf.as_ref().is_some_and(|view| view.motion.moving)
     }
 
     /// Follows the page in the side panel and refreshes the window.
@@ -620,12 +627,14 @@ impl AppState {
         let page = page.min(view.info.pages.len() - 1);
         let to = view.geometry.position(page, y);
         let (_, (_, height)) = view.geometry.extent();
-        if (to.1 - view.geometry.scroll().1).abs() < height * 2.5 {
-            self.pdf_glide(to, Some(page));
-        } else {
+        let distance = to.1 - view.geometry.scroll().1;
+        if distance.abs() > height * 2.5 {
+            // From far away only the arrival can be seen.
             view.glide = None;
-            view.geometry.jump(page, y);
+            view.geometry
+                .scroll_to(to.0, to.1 - distance.signum() * height * 0.6);
         }
+        self.pdf_glide(to, Some(page));
         self.pdf_page_changed();
     }
 
@@ -696,9 +705,19 @@ impl AppState {
         }
         if let Some(view) = self.pdf.as_mut().filter(|view| view.ready()) {
             view.glide = None;
+            let before = view.motion.enabled.then(|| view.geometry.clone());
+            let zoom = view.geometry.zoom();
             change(&mut view.geometry);
+            if let Some(before) = before {
+                view.geometry.morph(&before);
+            }
             view.save_preferences();
+            let now = view.geometry.zoom();
             self.pdf_page_changed();
+            // The status bar shows it the rest of the time.
+            if self.fullscreen && (now - zoom).abs() > 0.004 {
+                self.pdf_notice(format!("{:.0} %", now * 100.0));
+            }
         }
     }
 
@@ -713,10 +732,6 @@ impl AppState {
                 Some((point.x as f32, point.y as f32)),
             );
         });
-    }
-
-    pub(super) fn pdf_set_zoom(&mut self, percent: u32) {
-        self.pdf_arrange(|geometry| geometry.set_zoom(percent as f32 / 100.0, None));
     }
 
     pub(super) fn pdf_set_zoom_mode(&mut self, mode: PdfZoomMode) {
@@ -745,19 +760,15 @@ impl AppState {
         }
     }
 
-    pub(super) fn pdf_set_colors(&mut self, colors: PageColors) {
-        let spanish = self.spanish();
+    pub(super) fn pdf_toggle_night(&mut self) {
         if let Some(view) = self.pdf.as_mut() {
-            view.colors = colors;
+            view.colors = match view.colors {
+                PageColors::Original => PageColors::Night,
+                PageColors::Night => PageColors::Original,
+            };
             view.save_preferences();
+            self.invalidate();
         }
-        self.pdf_notice(match (colors, spanish) {
-            (PageColors::Original, true) => "Colores originales",
-            (PageColors::Original, false) => "Original colors",
-            (PageColors::Sepia, _) => "Sepia",
-            (PageColors::Night, true) => "Modo noche",
-            (PageColors::Night, false) => "Night mode",
-        });
     }
 
     pub(super) fn pdf_resize(&mut self) {
@@ -773,12 +784,18 @@ impl AppState {
 
     pub(super) fn pdf_show_side(&mut self, tab: Option<Button>) {
         if let Some(view) = self.pdf.as_mut().filter(|view| view.ready()) {
-            view.side.tab = tab;
+            let before = view.motion.enabled.then(|| view.geometry.clone());
+            view.side.set_tab(tab);
             view.glide = None;
             if let Some(tab) = tab.filter(|tab| *tab != Button::Results) {
                 view.side.last = tab;
             }
             view.save_preferences();
+            // The pages make room for the panel.
+            self.pdf_regions();
+            if let (Some(before), Some(view)) = (before, self.pdf.as_mut()) {
+                view.geometry.morph(&before);
+            }
             self.pdf_page_changed();
         }
     }
@@ -830,13 +847,8 @@ impl AppState {
             if query.is_empty() {
                 self.pdf_service.cancel_search(view.generation);
             } else {
-                self.pdf_service.search(
-                    view.generation,
-                    id,
-                    query,
-                    view.find.options,
-                    view.geometry.current(),
-                );
+                self.pdf_service
+                    .search(view.generation, id, query, view.geometry.current());
             }
         }
         self.invalidate();
@@ -852,7 +864,7 @@ impl AppState {
                 view.typing = Typing::Nothing;
             }
             if view.side.tab == Some(Button::Results) {
-                view.side.tab = Some(view.side.last);
+                view.side.set_tab(Some(view.side.last));
             }
             self.invalidate();
         }
@@ -932,57 +944,40 @@ impl AppState {
             let shift = f64::from((place.left + place.right - canvas.left - canvas.right) / 2.0);
             let scroll = view.geometry.scroll();
             if let Some(glide) = view.glide.as_mut() {
-                glide.to.0 = scroll.0 + shift;
+                glide.x.to = scroll.0 + shift;
             } else {
                 view.geometry.scroll_to(scroll.0 + shift, scroll.1);
             }
         }
     }
 
-    // Page number
-
-    pub(super) fn pdf_edit_page(&mut self) {
-        let Some(regions) = self.pdf_regions() else {
+    /// Asks for the number of a page.
+    pub(super) fn pdf_ask_page(&mut self) {
+        let spanish = self.spanish();
+        let Some(view) = self.pdf.as_ref().filter(|view| view.ready()) else {
             return;
         };
-        let bar = regions.floating.as_ref().unwrap_or(&regions.toolbar);
-        let visible = bar.rect(Button::Page).is_some();
-        if let Some(view) = self.pdf.as_mut().filter(|view| view.ready()) {
-            if visible {
-                let page = view.geometry.current() + 1;
-                view.page_edit = EditBox::new(&page.to_string(), false);
-                self.pdf_type(Typing::Page);
-            } else if self.fullscreen {
-                // Show the bar first.
-                view.bar_since = Some(Instant::now());
-                view.page_edit = EditBox::new(&(view.geometry.current() + 1).to_string(), false);
-                self.pdf_type(Typing::Page);
-            }
-        }
-    }
-
-    fn pdf_accept_page(&mut self) {
-        let Some(view) = self.pdf.as_mut() else {
-            return;
-        };
-        view.typing = Typing::Nothing;
         let count = view.info.pages.len();
-        let page = view.page_edit.line.text().trim().parse::<usize>();
-        match page {
+        let current = (view.geometry.current() + 1).to_string();
+        let title = if spanish {
+            format!("Ir a la página (1-{count})")
+        } else {
+            format!("Go to page (1-{count})")
+        };
+        let Some(answer) = crate::platform::text_prompt::prompt(self.hwnd, &title, &current) else {
+            return;
+        };
+        match answer.trim().parse::<usize>() {
             Ok(page) if (1..=count).contains(&page) => self.pdf_visit(PdfTarget {
                 page: page - 1,
                 y: None,
             }),
-            _ => {
-                let text = if self.spanish() {
-                    format!("Escribe un número del 1 al {count}")
-                } else {
-                    format!("Enter a number from 1 to {count}")
-                };
-                self.pdf_notice(text);
-            }
+            _ => self.pdf_notice(if spanish {
+                format!("Escribe un número del 1 al {count}")
+            } else {
+                format!("Enter a number from 1 to {count}")
+            }),
         }
-        self.invalidate();
     }
 
     // Menus
@@ -1039,44 +1034,6 @@ impl AppState {
             .as_ref()
             .and_then(|bar| bar.rect(button))
             .or_else(|| regions.toolbar.rect(button))
-    }
-
-    fn pdf_zoom_menu(&mut self) {
-        let Some(area) = self.pdf_button_area(Button::Zoom) else {
-            return;
-        };
-        let spanish = self.spanish();
-        let Some(view) = self.pdf.as_ref() else {
-            return;
-        };
-        let mode = view.geometry.mode();
-        let zoom = (view.geometry.zoom() * 100.0).round() as u32;
-        let mut entries: Vec<_> = cmd::PDF_ZOOMS
-            .iter()
-            .enumerate()
-            .map(|(index, percent)| {
-                MenuEntry::item(cmd::PDF_ZOOM_FIRST + index, format!("{percent} %"))
-                    .checked(*percent == zoom)
-            })
-            .collect();
-        entries.push(MenuEntry::Separator);
-        let pick = |a: &'static str, b: &'static str| if spanish { a } else { b };
-        entries.push(
-            MenuEntry::item(
-                cmd::FIT_WIDTH,
-                pick("Ajustar al ancho\tW", "Fit to width\tW"),
-            )
-            .checked(mode == PdfZoomMode::FitWidth),
-        );
-        entries.push(
-            MenuEntry::item(cmd::FIT, pick("Ajustar a la página\tF", "Fit the page\tF"))
-                .checked(mode == PdfZoomMode::FitPage),
-        );
-        entries.push(
-            MenuEntry::item(cmd::ACTUAL, pick("Tamaño real\t1", "Actual size\t1"))
-                .checked(mode == PdfZoomMode::Actual),
-        );
-        self.pdf_popup(entries, area);
     }
 
     fn pdf_more_menu(&mut self) {
@@ -1148,20 +1105,8 @@ impl AppState {
                 cmd::PDF_ROTATE_LEFT,
                 pick("Girar a la izquierda\tMayús+R", "Rotate left\tShift+R"),
             ),
-            MenuEntry::Group(
-                pick("Color de la página", "Page color").to_owned(),
-                [
-                    (PageColors::Original, pick("Original", "Original")),
-                    (PageColors::Sepia, "Sepia"),
-                    (PageColors::Night, pick("Noche", "Night")),
-                ]
-                .into_iter()
-                .map(|(colors, name)| {
-                    MenuEntry::item(cmd::PDF_COLORS_FIRST + colors as usize, name)
-                        .checked(view.colors == colors)
-                })
-                .collect(),
-            ),
+            MenuEntry::item(cmd::PDF_NIGHT, pick("Modo noche\tN", "Night mode\tN"))
+                .checked(view.colors == PageColors::Night),
             MenuEntry::Separator,
             MenuEntry::item(
                 cmd::FULLSCREEN,

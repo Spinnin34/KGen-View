@@ -12,7 +12,7 @@ mod worker;
 pub(crate) use forms::FieldEdit;
 pub(crate) use geometry::{PageRect, line_rects, rotate_point, unrotate_point};
 pub(crate) use print::{PrintSettings, PrinterDc};
-pub(crate) use search::{SearchOptions, Snippet};
+pub(crate) use search::Snippet;
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -142,22 +142,14 @@ pub(crate) struct PdfOpenInfo {
 pub(crate) enum PageColors {
     #[default]
     Original,
-    Sepia,
     Night,
 }
 
 impl PageColors {
-    pub const ALL: [Self; 3] = [Self::Original, Self::Sepia, Self::Night];
-
-    pub fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
-    }
-
     /// Color of blank paper.
     pub fn paper(self) -> u32 {
         match self {
             Self::Original => 0xffffff,
-            Self::Sepia => 0xf6ecd9,
             Self::Night => 0x1b1b1e,
         }
     }
@@ -167,15 +159,6 @@ impl PageColors {
         match self {
             Self::Original => {
                 for pixel in bgra.as_chunks_mut::<4>().0 {
-                    pixel[3] = 255;
-                }
-            }
-            Self::Sepia => {
-                for pixel in bgra.as_chunks_mut::<4>().0 {
-                    for channel in 0..3 {
-                        let value = u16::from(pixel[channel]) * u16::from(paper[channel]);
-                        pixel[channel] = (value / 255) as u8;
-                    }
                     pixel[3] = 255;
                 }
             }
@@ -277,7 +260,6 @@ enum PdfCommand {
     Search {
         search: u32,
         query: String,
-        options: SearchOptions,
         start_page: usize,
     },
     CancelSearch,
@@ -437,20 +419,12 @@ impl PdfService {
         }
     }
 
-    pub fn search(
-        &self,
-        generation: u64,
-        search: u32,
-        query: String,
-        options: SearchOptions,
-        start_page: usize,
-    ) {
+    pub fn search(&self, generation: u64, search: u32, query: String, start_page: usize) {
         self.send(
             generation,
             PdfCommand::Search {
                 search,
                 query,
-                options,
                 start_page,
             },
         );
@@ -577,7 +551,7 @@ mod tests {
 
     #[test]
     fn page_colors_keep_the_paper_and_the_ink_apart() {
-        for colors in PageColors::ALL {
+        for colors in [PageColors::Original, PageColors::Night] {
             let mut pixels = [255, 255, 255, 0, 0, 0, 0, 0];
             colors.apply(&mut pixels);
             let paper = colors.paper().to_le_bytes();
@@ -589,6 +563,5 @@ mod tests {
         let mut red = [0, 0, 200, 255];
         PageColors::Night.apply(&mut red);
         assert!(red[2] > red[0] + 100 && red[0].abs_diff(red[1]) < 4);
-        assert_eq!(PageColors::Night.next(), PageColors::Original);
     }
 }

@@ -1,11 +1,5 @@
 //! Text search inside one page. Accents, ligatures, line breaks and soft hyphens do not matter.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SearchOptions {
-    pub match_case: bool,
-    pub whole_words: bool,
-}
-
 /// Text around a match, and the match itself as UTF-16 positions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Snippet {
@@ -16,11 +10,10 @@ pub(crate) struct Snippet {
 
 pub(super) struct Needle {
     chars: Vec<char>,
-    options: SearchOptions,
 }
 
 /// Writes the letters that a character stands for, without accents.
-fn fold(value: char, match_case: bool, mut push: impl FnMut(char)) {
+fn fold(value: char, push: impl FnMut(char)) {
     let ligature = match value {
         '\u{fb00}' => "ff",
         '\u{fb01}' => "fi",
@@ -59,11 +52,7 @@ fn fold(value: char, match_case: bool, mut push: impl FnMut(char)) {
         '\u{2010}' | '\u{2011}' | '\u{2013}' | '\u{2014}' => '-',
         other => other,
     };
-    if match_case {
-        push(base);
-    } else {
-        base.to_lowercase().for_each(push);
-    }
+    base.to_lowercase().for_each(push);
 }
 
 /// PDFium marks a hyphen that only splits a word at the end of a line.
@@ -72,7 +61,7 @@ fn is_soft_hyphen(value: char) -> bool {
 }
 
 /// Folded letters with the index of the character they come from.
-fn normalize(chars: &[char], match_case: bool) -> Vec<(char, usize)> {
+fn normalize(chars: &[char]) -> Vec<(char, usize)> {
     let mut folded: Vec<(char, usize)> = Vec::with_capacity(chars.len());
     let mut joining = false;
     for (index, &value) in chars.iter().enumerate() {
@@ -84,25 +73,25 @@ fn normalize(chars: &[char], match_case: bool) -> Vec<(char, usize)> {
             }
         } else if !value.is_control() {
             joining = false;
-            fold(value, match_case, |value| folded.push((value, index)));
+            fold(value, |value| folded.push((value, index)));
         }
     }
     folded
 }
 
 impl Needle {
-    pub fn new(query: &str, options: SearchOptions) -> Option<Self> {
+    pub fn new(query: &str) -> Option<Self> {
         let query: Vec<char> = query.trim().chars().collect();
-        let chars: Vec<char> = normalize(&query, options.match_case)
+        let chars: Vec<char> = normalize(&query)
             .into_iter()
             .map(|(value, _)| value)
             .collect();
-        (!chars.is_empty()).then_some(Self { chars, options })
+        (!chars.is_empty()).then_some(Self { chars })
     }
 
     /// First and last character of each match.
     pub fn find(&self, page: &[char]) -> Vec<(usize, usize)> {
-        let text = normalize(page, self.options.match_case);
+        let text = normalize(page);
         let length = self.chars.len();
         let mut found = Vec::new();
         let mut start = 0;
@@ -113,10 +102,7 @@ impl Needle {
                 .zip(&text[start..])
                 .all(|(wanted, (value, _))| wanted == value);
             let end = start + length;
-            let word = |index: usize| text.get(index).is_some_and(|(c, _)| c.is_alphanumeric());
-            if matches
-                && !(self.options.whole_words && ((start > 0 && word(start - 1)) || word(end)))
-            {
+            if matches {
                 found.push((text[start].1, text[end - 1].1));
                 start = end;
             } else {
@@ -166,9 +152,9 @@ pub(super) fn snippet(page: &[char], (first, last): (usize, usize)) -> Snippet {
 mod tests {
     use super::*;
 
-    fn find(page: &str, query: &str, options: SearchOptions) -> Vec<String> {
+    fn find(page: &str, query: &str) -> Vec<String> {
         let page: Vec<char> = page.chars().collect();
-        Needle::new(query, options).map_or_else(Vec::new, |needle| {
+        Needle::new(query).map_or_else(Vec::new, |needle| {
             needle
                 .find(&page)
                 .into_iter()
@@ -179,27 +165,13 @@ mod tests {
 
     #[test]
     fn accents_case_and_line_breaks_are_ignored() {
-        let any = SearchOptions::default();
-        assert_eq!(find("La Edición\r\nedicion", "edición", any).len(), 2);
-        assert_eq!(find("uno\r\n  dos", "uno dos", any), ["uno\r\n  dos"]);
-        assert_eq!(find("compu\u{2}\r\ntadora", "computadora", any).len(), 1);
-        assert_eq!(find("e\u{fb03}caz", "eficaz", any).len(), 0);
-        assert_eq!(find("e\u{fb01}caz", "eficaz", any).len(), 1);
-        assert!(find("texto", "   ", any).is_empty());
-    }
-
-    #[test]
-    fn options_limit_the_matches() {
-        let case = SearchOptions {
-            match_case: true,
-            ..Default::default()
-        };
-        assert_eq!(find("Sol sol SOL", "sol", case), ["sol"]);
-        let words = SearchOptions {
-            whole_words: true,
-            ..Default::default()
-        };
-        assert_eq!(find("sol, solar girasol (Sol)", "sol", words).len(), 2);
+        assert_eq!(find("La Edición\r\nedicion", "edición").len(), 2);
+        assert_eq!(find("uno\r\n  dos", "uno dos"), ["uno\r\n  dos"]);
+        assert_eq!(find("compu\u{2}\r\ntadora", "computadora").len(), 1);
+        assert_eq!(find("e\u{fb03}caz", "eficaz").len(), 0);
+        assert_eq!(find("e\u{fb01}caz", "eficaz").len(), 1);
+        assert_eq!(find("Sol, solar SOL", "sol").len(), 3);
+        assert!(find("texto", "   ").is_empty());
     }
 
     #[test]
@@ -207,9 +179,7 @@ mod tests {
         let page: Vec<char> = "Un párrafo largo con\r\nla palabra clave dentro"
             .chars()
             .collect();
-        let hit = Needle::new("clave", SearchOptions::default())
-            .unwrap()
-            .find(&page)[0];
+        let hit = Needle::new("clave").unwrap().find(&page)[0];
         let snippet = snippet(&page, hit);
         let units: Vec<u16> = snippet.text.encode_utf16().collect();
         let range = snippet.start as usize..(snippet.start + snippet.length) as usize;

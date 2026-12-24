@@ -274,7 +274,7 @@ pub(super) fn vertical_blur(pixels: &mut [u8], width: usize, radius: usize) {
     }
 }
 
-pub(super) fn animations_enabled() -> bool {
+pub(crate) fn animations_enabled() -> bool {
     let mut enabled = 1i32;
     let _ = unsafe {
         SystemParametersInfoW(

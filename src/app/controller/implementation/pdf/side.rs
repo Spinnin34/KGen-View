@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, ops::Range};
 
-use super::geometry::Geometry;
+use super::{geometry::Geometry, motion::Spring};
 use crate::{
     pdf::PdfBookmark,
     ui::{layout::PxRect, pdf::Button},
@@ -30,7 +30,12 @@ pub(super) struct Side {
     pub last: Button,
     /// In DIP.
     pub width: f32,
+    /// Tab that is leaving the window with the panel.
+    pub leaving: Option<Button>,
     scroll: [f64; 4],
+    glide: Option<Spring>,
+    /// Frame of the current item, which moves with it.
+    mark: Option<(Button, PxRect)>,
     closed: HashSet<usize>,
     /// Bookmarks whose parents are open.
     rows: Vec<usize>,
@@ -55,7 +60,10 @@ impl Side {
             tab,
             last: tab.unwrap_or(Button::Pages),
             width: width.clamp(MIN_WIDTH, MAX_WIDTH),
+            leaving: None,
             scroll: [0.0; 4],
+            glide: None,
+            mark: None,
             closed: HashSet::new(),
             rows: Vec::new(),
             thumbs: Vec::new(),
@@ -158,11 +166,116 @@ impl Side {
         self.tab.map_or(0.0, |tab| self.scroll[index(tab)])
     }
 
+    pub fn set_tab(&mut self, tab: Option<Button>) {
+        self.leaving = self.tab.filter(|_| tab.is_none());
+        self.tab = tab;
+        self.glide = None;
+        self.mark = None;
+    }
+
     pub fn scroll_to(&mut self, value: f64, view: f64, results: usize, scale: f32) {
         if let Some(tab) = self.tab {
             let limit = (self.extent(results, scale) - view).max(0.0);
             self.scroll[index(tab)] = value.clamp(0.0, limit).round();
+            self.glide = None;
         }
+    }
+
+    /// Keeps the content inside when the panel or the list change.
+    pub fn limit(&mut self, view: f64, results: usize, scale: f32) {
+        if let Some(tab) = self.tab {
+            let limit = (self.extent(results, scale) - view).max(0.0);
+            let scroll = &mut self.scroll[index(tab)];
+            *scroll = scroll.min(limit).round();
+            if let Some(glide) = &mut self.glide {
+                glide.to = glide.to.min(limit);
+            }
+        }
+    }
+
+    /// Place where the content will be when it stops.
+    pub fn goal(&self) -> f64 {
+        self.glide.map_or(self.scroll(), |glide| glide.to)
+    }
+
+    /// Goes to a place smoothly. From far away only the last part can be seen.
+    pub fn glide_to(&mut self, value: f64, view: f64, results: usize, scale: f32) {
+        let to = value
+            .min(self.extent(results, scale) - view)
+            .max(0.0)
+            .round();
+        let mut at = self.scroll();
+        if (to - at).abs() > view * 4.0 {
+            at = to - (to - at).signum() * view;
+            self.glide = None;
+        }
+        match &mut self.glide {
+            Some(glide) => glide.to = to,
+            None => self.glide = Some(Spring::new(at, to)),
+        }
+    }
+
+    /// Returns whether the content is still moving.
+    pub fn step(&mut self, seconds: f64) -> bool {
+        let (Some(tab), Some(glide)) = (self.tab, &mut self.glide) else {
+            return false;
+        };
+        let moving = glide.step(seconds);
+        self.scroll[index(tab)] = glide.at.round();
+        if !moving {
+            self.glide = None;
+        }
+        moving
+    }
+
+    /// Frame of the current item on its way to it, and whether it is still moving.
+    pub fn mark(
+        &mut self,
+        item: Option<usize>,
+        body: PxRect,
+        scale: f32,
+        seconds: f64,
+    ) -> Option<(PxRect, bool)> {
+        let Some((tab, rect)) = self
+            .tab
+            .zip(item.and_then(|item| self.rect(item, body, scale)))
+        else {
+            self.mark = None;
+            return None;
+        };
+        // It belongs to the content, so scrolling does not leave it behind.
+        let down = self.scroll() as f32 - body.top;
+        let to = rect.moved(-body.left, down);
+        let from = match self.mark {
+            Some((known, from))
+                if known == tab && (from.top - to.top).abs() < body.bottom - body.top =>
+            {
+                from
+            }
+            _ => to,
+        };
+        let part = 1.0 - (-seconds * 18.0).exp() as f32;
+        let step = |from: f32, to: f32| {
+            if (to - from).abs() < 0.5 {
+                to
+            } else {
+                from + (to - from) * part
+            }
+        };
+        let now = PxRect::new(
+            step(from.left, to.left),
+            step(from.top, to.top),
+            step(from.right, to.right),
+            step(from.bottom, to.bottom),
+        );
+        self.mark = Some((tab, now));
+        Some((now.moved(body.left, -down), now != to))
+    }
+
+    /// Size of the small picture of a page.
+    pub fn picture(&self, page: usize) -> Option<(u32, u32)> {
+        let (width, height) = self.thumbs.get(page)?.size;
+        Some((width as u32, height as u32))
     }
 
     /// Height of everything in the open tab.
@@ -294,7 +407,7 @@ impl Side {
         } else {
             return;
         };
-        self.scroll_to(
+        self.glide_to(
             self.scroll() + f64::from(move_by),
             f64::from(body.bottom - body.top),
             results,
@@ -362,6 +475,7 @@ mod tests {
             assert!(rect.left >= body.left && rect.right <= body.right);
         }
         side.reveal(70, body, 0, 1.0);
+        while side.step(1.0 / 60.0) {}
         let rect = side.rect(70, body, 1.0).unwrap();
         assert!(rect.top >= body.top && rect.bottom < body.bottom);
         assert_eq!(
@@ -370,9 +484,17 @@ mod tests {
         );
         side.scroll_to(f64::MAX, 600.0, 0, 1.0);
         assert_eq!(side.visible(body, 0, 1.0).end, 100);
+        // The frame moves to the next page and then stays there.
+        let (first, _) = side.mark(Some(98), body, 1.0, 0.016).unwrap();
+        assert_eq!(side.rect(98, body, 1.0), Some(first));
+        let (next, moving) = side.mark(Some(99), body, 1.0, 0.016).unwrap();
+        assert!(moving && next.top > first.top);
+        assert!(next.top < side.rect(99, body, 1.0).unwrap().top);
+        assert_eq!(side.mark(None, body, 1.0, 0.016), None);
         // Results have rows of the same height.
         side.tab = Some(Button::Results);
         side.reveal(500, body, 1000, 1.0);
+        while side.step(1.0 / 60.0) {}
         assert!(side.visible(body, 1000, 1.0).contains(&500));
         side.scroll_to(f64::MAX, 600.0, 1000, 1.0);
         assert_eq!(side.visible(body, 1000, 1.0).end, 1000);

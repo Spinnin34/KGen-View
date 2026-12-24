@@ -507,6 +507,10 @@ impl AppState {
             }
             self.chrome.reset_render_resources();
         } else {
+            // The screen sets the pace of the movement.
+            if self.pdf_is_moving() {
+                self.invalidate();
+            }
             if fast_preview_drawn {
                 if let Some(started) = self.fast_preview_started.take() {
                     crate::diagnostics::elapsed("fast_preview_visible", started.elapsed());

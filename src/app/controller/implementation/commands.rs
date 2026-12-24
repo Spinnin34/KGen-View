@@ -2,7 +2,6 @@ use super::culling::Destination;
 use super::*;
 use crate::platform::{menu::ViewerMenu, wallpaper::WallpaperMode};
 use crate::{
-    pdf::PageColors,
     settings::ViewMemory,
     ui::{color_text::ColorFormat, pdf::Button},
 };
@@ -115,7 +114,7 @@ impl AppState {
             cmd::PDF_SINGLE_PAGE => self.pdf_set_facing(false, false),
             cmd::PDF_DOUBLE_PAGE => self.pdf_toggle_facing(),
             cmd::PDF_COVER => self.pdf_toggle_cover(),
-            cmd::PDF_GOTO_PAGE => self.pdf_edit_page(),
+            cmd::PDF_GOTO_PAGE => self.pdf_ask_page(),
             cmd::PDF_BOOKMARKS => self.pdf_toggle_tab(Button::Outline),
             cmd::PDF_THUMBNAILS => self.pdf_toggle_tab(Button::Pages),
             cmd::PDF_COPY_IMAGE => self.pdf_copy_page_image(),
@@ -123,15 +122,10 @@ impl AppState {
             cmd::PDF_EXTRACT => self.pdf_extract(),
             cmd::PDF_BACK => self.pdf_history(false),
             cmd::PDF_FORWARD => self.pdf_history(true),
-            cmd::PDF_COLORS_FIRST..=cmd::PDF_COLORS_LAST => {
-                self.pdf_set_colors(PageColors::ALL[id - cmd::PDF_COLORS_FIRST]);
-            }
+            cmd::PDF_NIGHT => self.pdf_toggle_night(),
             cmd::PDF_HIGHLIGHT => self.pdf_highlight(),
             cmd::PDF_UNHIGHLIGHT => self.pdf_unhighlight(),
             cmd::PDF_SELECT_ALL => self.pdf_select_all(),
-            cmd::PDF_ZOOM_FIRST..=cmd::PDF_ZOOM_LAST => {
-                self.pdf_set_zoom(cmd::PDF_ZOOMS[id - cmd::PDF_ZOOM_FIRST]);
-            }
             cmd::PDF_OPTION_FIRST..=cmd::PDF_OPTION_LAST => {
                 self.pdf_choose_option(id - cmd::PDF_OPTION_FIRST);
             }

@@ -42,7 +42,6 @@ pub enum MenuEntry {
         checked: bool,
     },
     Separator,
-    Group(String, Vec<MenuEntry>),
 }
 
 impl MenuEntry {
@@ -154,10 +153,7 @@ impl ThemedMenu {
         entries: &[MenuEntry],
         anchor: RECT,
     ) -> Result<Self, WinError> {
-        let cascades = entries
-            .iter()
-            .any(|entry| matches!(entry, MenuEntry::Group(..)));
-        let mut menu = Self::empty(hwnd, dark, ViewerMenu::default(), cascades, anchor)?;
+        let mut menu = Self::empty(hwnd, dark, ViewerMenu::default(), false, anchor)?;
         menu.add(menu.root.0, entries)?;
         menu.finish()?;
         Ok(menu)
@@ -170,10 +166,6 @@ impl ThemedMenu {
                     self.toggle(parent, *id, label, *checked)?;
                 }
                 MenuEntry::Separator => self.separator(parent)?,
-                MenuEntry::Group(label, entries) => {
-                    let popup = self.popup(parent, label)?;
-                    self.add(popup, entries)?;
-                }
             }
         }
         Ok(())

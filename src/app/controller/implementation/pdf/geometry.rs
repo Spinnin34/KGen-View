@@ -1,5 +1,8 @@
 //! Places of the pages on screen: rows, zoom, scrolling and conversions to page coordinates.
 
+use std::time::Instant;
+
+use super::motion::{MOVE_TIME, ease};
 use crate::{
     pdf::{PageRect, PageSize, rotate_point, unrotate_point},
     ui::layout::PxRect,
@@ -55,6 +58,15 @@ struct Anchor {
     screen: (f32, f32),
 }
 
+/// Pages on their way from the place they had before the last change.
+#[derive(Clone)]
+struct Morph {
+    first: usize,
+    from: Vec<PxRect>,
+    start: Instant,
+}
+
+#[derive(Clone)]
 pub(super) struct Geometry {
     sizes: Vec<(f32, f32)>,
     quarters: u16,
@@ -69,6 +81,7 @@ pub(super) struct Geometry {
     extent: (f64, f64),
     scroll: (f64, f64),
     current: usize,
+    morph: Option<Morph>,
 }
 
 impl Geometry {
@@ -87,6 +100,7 @@ impl Geometry {
             extent: (0.0, 0.0),
             scroll: (0.0, 0.0),
             current: 0,
+            morph: None,
         }
     }
 
@@ -97,6 +111,7 @@ impl Geometry {
             .collect();
         self.scroll = (0.0, 0.0);
         self.current = 0;
+        self.morph = None;
         self.arrange();
     }
 
@@ -494,6 +509,81 @@ impl Geometry {
         self.rows.get(target).map_or(0, |row| row.first)
     }
 
+    /// Moves the pages from where they were in `before`.
+    pub fn morph(&mut self, before: &Self) {
+        const MAX_PAGES: usize = 64;
+        let new = self.visible(true);
+        let old = before.drawn();
+        let mut range = new.clone();
+        if let (Some(&first), Some(&last)) = (old.first(), old.last()) {
+            let both = range.start.min(first)..range.end.max(last + 1);
+            if both.len() <= MAX_PAGES {
+                range = both;
+            }
+        }
+        let from: Vec<_> = range
+            .clone()
+            .filter_map(|page| before.shown(page).or_else(|| self.screen(page)))
+            .collect();
+        let same = range
+            .clone()
+            .zip(&from)
+            .all(|(page, from)| self.screen(page).as_ref() == Some(from));
+        self.morph = (!same).then(|| Morph {
+            first: range.start,
+            from,
+            start: Instant::now(),
+        });
+    }
+
+    /// Returns whether the pages are still changing their place.
+    pub fn morphing(&mut self) -> bool {
+        if self
+            .morph
+            .as_ref()
+            .is_some_and(|morph| morph.start.elapsed() >= MOVE_TIME)
+        {
+            self.morph = None;
+        }
+        self.morph.is_some()
+    }
+
+    /// Where a page is drawn now. It ends in `screen`.
+    pub fn shown(&self, page: usize) -> Option<PxRect> {
+        let to = self.screen(page)?;
+        let Some(morph) = &self.morph else {
+            return Some(to);
+        };
+        let Some(from) = page
+            .checked_sub(morph.first)
+            .and_then(|index| morph.from.get(index))
+        else {
+            return Some(to);
+        };
+        let part = ease(morph.start, MOVE_TIME);
+        let between = |from: f32, to: f32| from + (to - from) * part;
+        Some(PxRect::new(
+            between(from.left, to.left),
+            between(from.top, to.top),
+            between(from.right, to.right),
+            between(from.bottom, to.bottom),
+        ))
+    }
+
+    /// Pages to draw in this frame.
+    pub fn drawn(&self) -> Vec<usize> {
+        let Some(morph) = &self.morph else {
+            return self.visible(false).collect();
+        };
+        (morph.first..morph.first + morph.from.len())
+            .filter(|page| {
+                self.shown(*page).is_some_and(|rect| {
+                    rect.bottom > self.viewport.top && rect.top < self.viewport.bottom
+                })
+            })
+            .collect()
+    }
+
     /// Where a page is on screen.
     pub fn screen(&self, page: usize) -> Option<PxRect> {
         let area = self.pages.get(page)?;
@@ -538,9 +628,17 @@ impl Geometry {
 
     /// Place on screen of a rectangle of the page.
     pub fn place(&self, page: usize, rect: &PageRect) -> Option<PxRect> {
-        let area = self.screen(page)?;
+        self.inside(self.screen(page)?, page, rect)
+    }
+
+    /// Where a rectangle of the page is drawn now.
+    pub fn mark(&self, page: usize, rect: &PageRect) -> Option<PxRect> {
+        self.inside(self.shown(page)?, page, rect)
+    }
+
+    fn inside(&self, area: PxRect, page: usize, rect: &PageRect) -> Option<PxRect> {
         let turned = rect.rotated(*self.sizes.get(page)?, self.quarters);
-        let scale = self.scale(page);
+        let scale = (area.right - area.left) / self.page_size(page)?.0;
         Some(PxRect::new(
             area.left + turned.left * scale,
             area.top + turned.top * scale,
@@ -636,6 +734,26 @@ mod tests {
         assert!(view.zoom_step(true) > 0.9 && view.zoom_step(false) < 0.9);
         view.set_zoom(1000.0, None);
         assert_eq!(view.zoom_step(true), MAX_ZOOM);
+    }
+
+    #[test]
+    fn pages_travel_from_their_old_place_to_the_new_one() {
+        let mut view = sample(PdfZoomMode::FitPage, false, false);
+        view.jump(1, None);
+        let before = view.clone();
+        view.morph(&before);
+        assert!(view.morph.is_none());
+        view.set_zoom(3.0, None);
+        view.morph(&before);
+        let (old, new) = (before.screen(1).unwrap(), view.screen(1).unwrap());
+        let now = view.shown(1).unwrap();
+        assert!(now.left <= old.left && now.left >= new.left);
+        assert!(view.drawn().contains(&1) && view.morphing());
+        if let Some(morph) = &mut view.morph {
+            morph.start -= MOVE_TIME;
+        }
+        assert_eq!(view.shown(1), Some(new));
+        assert!(!view.morphing());
     }
 
     #[test]

@@ -48,6 +48,15 @@ impl PxRect {
         )
     }
 
+    pub fn moved(self, dx: f32, dy: f32) -> Self {
+        Self::new(
+            self.left + dx,
+            self.top + dy,
+            self.right + dx,
+            self.bottom + dy,
+        )
+    }
+
     pub(super) fn scaled(self, scale: f32) -> Self {
         Self::new(
             self.left * scale,

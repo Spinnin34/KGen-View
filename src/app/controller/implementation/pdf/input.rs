@@ -296,16 +296,10 @@ impl AppState {
         let keeps = match (&hit, view.typing) {
             (Hit::FieldText, Typing::Field) => true,
             (_, Typing::Field) => false,
-            (Hit::Button(Button::Page), Typing::Page) => true,
-            (_, Typing::Page) => false,
             _ => true,
         };
         if !keeps {
-            if view.typing == Typing::Field {
-                self.pdf_commit_field();
-            } else {
-                view.typing = Typing::Nothing;
-            }
+            self.pdf_commit_field();
         }
         let Some(view) = self.pdf.as_mut() else {
             return true;
@@ -331,10 +325,6 @@ impl AppState {
                         edit.point(point, shift);
                     }
                 }
-                Some(Grab::Edit)
-            }
-            Hit::Button(Button::Page) if view.typing == Typing::Page => {
-                view.page_edit.point(point, shift);
                 Some(Grab::Edit)
             }
             Hit::SideEdge => Some(Grab::SideEdge),
@@ -793,9 +783,9 @@ impl AppState {
             && side.area.contains(point)
         {
             let results = view.find.matches.len();
-            let to = view.side.scroll() - f64::from(turns * 96.0 * scale);
+            let to = view.side.goal() - f64::from(turns * 110.0 * scale);
             let height = f64::from(side.body.bottom - side.body.top);
-            view.side.scroll_to(to, height, results, scale);
+            view.side.glide_to(to, height, results, scale);
             view.hover = None;
             self.invalidate();
         } else if ctrl {
@@ -824,13 +814,11 @@ impl AppState {
         let Some(view) = self.pdf.as_ref() else {
             return false;
         };
-        let typing = view.typing == Typing::Page;
         let shape = match (&view.grab, hit) {
             (Some(Grab::Pan { moved: true, .. }), _) => IDC_SIZEALL,
             (Some(Grab::Select { .. } | Grab::Edit), _) => IDC_IBEAM,
             (Some(Grab::SideEdge), _) | (None, Some(Hit::SideEdge)) => IDC_SIZEWE,
             (_, Some(Hit::Text(_) | Hit::FindText | Hit::FieldText)) => IDC_IBEAM,
-            (_, Some(Hit::Button(Button::Page))) if typing => IDC_IBEAM,
             (_, Some(Hit::Field(page, field))) => {
                 let text = view
                     .details(page)
@@ -979,7 +967,6 @@ impl AppState {
         if is(VK_RETURN) {
             match typing {
                 Typing::Find => self.pdf_find_step(!shift),
-                Typing::Page => self.pdf_accept_page(),
                 _ => {
                     let multiline = view.field_edit.as_ref().is_some_and(|editor| {
                         editor.field.kind == PdfFieldKind::Text { multiline: true }
@@ -1062,7 +1049,7 @@ impl AppState {
                 0x42 => self.pdf_toggle_side(),
                 0x43 => self.pdf_copy_text(),
                 0x46 => self.pdf_search(),
-                0x47 => self.pdf_edit_page(),
+                0x47 => self.pdf_ask_page(),
                 0x4F => self.open_dialog(),
                 0x50 => self.pdf_print(),
                 0x53 if shift => {
@@ -1085,7 +1072,7 @@ impl AppState {
             0x46 => self.pdf_set_zoom_mode(PdfZoomMode::FitPage),
             0x48 => self.pdf_highlight(),
             0x49 => self.pdf_toggle_tab(Button::Info),
-            0x4E => self.pdf_button(Button::Colors),
+            0x4E => self.pdf_toggle_night(),
             0x50 => self.pdf_print(),
             0x52 => self.pdf_rotate(if shift { -1 } else { 1 }),
             0x54 => self.pdf_toggle_tab(Button::Pages),

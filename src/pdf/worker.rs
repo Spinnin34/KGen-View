@@ -153,10 +153,9 @@ impl Worker<'_> {
             PdfCommand::Search {
                 search,
                 query,
-                options,
                 start_page,
             } => {
-                self.search = Needle::new(&query, options)
+                self.search = Needle::new(&query)
                     .filter(|_| query.len() <= MAX_QUERY_BYTES)
                     .map(|needle| SearchJob {
                         generation,

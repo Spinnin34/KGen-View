@@ -1,5 +1,4 @@
 //! These tests need PDFium (`scripts/prepare-pdf-runtime.ps1`) and do nothing without it.
-use super::super::SearchOptions;
 use super::*;
 
 const YES: &str = "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 24 >>\nstream\n0 0 0 rg 4 4 12 12 re f \nendstream";
@@ -234,7 +233,6 @@ fn search_ignores_accents_and_finds_every_page() {
         PdfCommand::Search {
             search: 7,
             query: "EDICION".into(),
-            options: SearchOptions::default(),
             start_page: 1,
         },
     );
