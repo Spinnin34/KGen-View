@@ -35,7 +35,7 @@ impl AppState {
                 })
             }
             Err(error) => {
-                self.schedule_update_check(UPDATE_CHECK_RETRY_MS);
+                self.schedule_update_retry();
                 if manual {
                     self.update_status(None);
                     self.show_error(&error);
@@ -44,6 +44,13 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// Without a connection every attempt waits twice as long as the last one.
+    fn schedule_update_retry(&mut self) {
+        let delay = self.update_retry_ms;
+        self.update_retry_ms = delay.saturating_mul(2).min(UPDATE_CHECK_INTERVAL_MS);
+        self.schedule_update_check(delay);
     }
 
     fn schedule_update_check(&self, interval_ms: u32) {
@@ -65,6 +72,7 @@ impl AppState {
                 }
                 match result {
                     Ok(update) => {
+                        self.update_retry_ms = UPDATE_CHECK_RETRY_MS;
                         self.schedule_update_check(UPDATE_CHECK_INTERVAL_MS);
                         let changed = self
                             .update_available
@@ -86,7 +94,7 @@ impl AppState {
                         }
                     }
                     Err(error) => {
-                        self.schedule_update_check(UPDATE_CHECK_RETRY_MS);
+                        self.schedule_update_retry();
                         if intent == UpdateCheck::Install && self.update_available.is_some() {
                             self.begin_update_install();
                         } else if intent != UpdateCheck::Automatic {
@@ -117,7 +125,7 @@ impl AppState {
                     Ok(None) => self.show_after_update(),
                     Err(error) => {
                         self.show_after_update();
-                        self.schedule_update_check(UPDATE_CHECK_RETRY_MS);
+                        self.schedule_update_retry();
                         self.show_error(&error);
                     }
                 }

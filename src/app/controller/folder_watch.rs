@@ -37,6 +37,19 @@ pub(super) struct FolderWatcher {
     folder: Option<PathBuf>,
 }
 
+const QUIET_TIME: Duration = Duration::from_millis(200);
+const MAX_QUIET_TIME: Duration = Duration::from_secs(2);
+
+/// How long changes are gathered before the folder is read again. A folder that
+/// something keeps writing to, such as a download, is read less and less often.
+fn gathering_time(last: Duration, since_published: Option<Duration>) -> Duration {
+    if since_published.is_some_and(|elapsed| elapsed < Duration::from_secs(1)) {
+        (last * 2).min(MAX_QUIET_TIME)
+    } else {
+        QUIET_TIME
+    }
+}
+
 struct Watch {
     directory: HANDLE,
     event: HANDLE,
@@ -165,6 +178,8 @@ impl FolderWatcher {
                     let mut watch: Option<Watch> = None;
                     let mut folder: Option<PathBuf> = None;
                     let mut dirty: Option<Instant> = None;
+                    let mut gathering = QUIET_TIME;
+                    let mut published: Option<Instant> = None;
                     let publish = |folder: PathBuf, supported: bool| {
                         if results.publish(FolderEvent { folder, supported }) {
                             let _ = unsafe {
@@ -184,9 +199,7 @@ impl FolderWatcher {
                         }
                         let timeout = dirty
                             .map(|started| {
-                                Duration::from_millis(200)
-                                    .saturating_sub(started.elapsed())
-                                    .as_millis() as u32
+                                gathering.saturating_sub(started.elapsed()).as_millis() as u32
                             })
                             .unwrap_or(INFINITE);
                         let event = unsafe { WaitForMultipleObjects(&handles, false, timeout) };
@@ -199,6 +212,7 @@ impl FolderWatcher {
                             if let Some(requested) = requested {
                                 watch = None;
                                 dirty = None;
+                                published = None;
                                 folder = requested;
                                 if let Some(path) = &folder {
                                     match Watch::open(path) {
@@ -219,13 +233,20 @@ impl FolderWatcher {
                                         publish(path.clone(), false);
                                     }
                                 }
-                                dirty.get_or_insert_with(Instant::now);
+                                if dirty.is_none() {
+                                    dirty = Some(Instant::now());
+                                    gathering = gathering_time(
+                                        gathering,
+                                        published.map(|published| published.elapsed()),
+                                    );
+                                }
                             }
                         } else if event == WAIT_TIMEOUT {
                             if dirty.take().is_some()
                                 && let Some(path) = &folder
                             {
                                 publish(path.clone(), watch.is_some());
+                                published = Some(Instant::now());
                             }
                         } else {
                             if let Some(path) = &folder {
@@ -285,6 +306,21 @@ impl Drop for FolderWatcher {
 mod tests {
     use super::*;
     use windows::Win32::System::Threading::WaitForSingleObject;
+
+    #[test]
+    fn constant_changes_are_read_less_often_until_the_folder_rests() {
+        let soon = Some(Duration::from_millis(50));
+        let mut wait = gathering_time(QUIET_TIME, None);
+        assert_eq!(wait, QUIET_TIME);
+        for expected in [400, 800, 1600, 2000, 2000] {
+            wait = gathering_time(wait, soon);
+            assert_eq!(wait, Duration::from_millis(expected));
+        }
+        assert_eq!(
+            gathering_time(wait, Some(Duration::from_secs(1))),
+            QUIET_TIME
+        );
+    }
     #[test]
     fn directory_notifications_rearm_and_pending_reads_cancel_cleanly() {
         let directory =

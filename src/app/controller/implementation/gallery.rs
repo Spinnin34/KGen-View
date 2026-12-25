@@ -31,6 +31,8 @@ const STRIP_CELL: f32 = 64.0;
 /// Enough for the visible part of a 4K window and its neighbours.
 const MAX_THUMBNAILS: usize = 320;
 const MAX_BITMAPS: usize = 220;
+/// Kept after closing the grid: enough to fill a 1080p window at once.
+const CLOSED_THUMBNAILS: usize = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GridStyle {
@@ -125,14 +127,24 @@ impl Gallery {
         self.service.shutdown();
     }
 
-    fn evict(&mut self) {
-        let clock = self.clock;
-        if self.thumbs.len() > MAX_THUMBNAILS {
+    pub(super) fn release_bitmaps(&mut self) {
+        for thumb in self.thumbs.values_mut() {
+            thumb.bitmap = None;
+        }
+    }
+
+    fn keep_recent(&mut self, count: usize) {
+        if self.thumbs.len() > count {
             let mut ages: Vec<_> = self.thumbs.values().map(|thumb| thumb.used).collect();
             ages.sort_unstable();
-            let limit = ages[ages.len() - MAX_THUMBNAILS].min(clock);
+            let limit = ages[ages.len() - count].min(self.clock);
             self.thumbs.retain(|_, thumb| thumb.used >= limit);
         }
+    }
+
+    fn evict(&mut self) {
+        let clock = self.clock;
+        self.keep_recent(MAX_THUMBNAILS);
         if self
             .thumbs
             .values()
@@ -406,6 +418,9 @@ impl AppState {
     pub(super) fn close_gallery(&mut self) {
         if std::mem::take(&mut self.gallery.open) {
             self.gallery.hovered = None;
+            self.gallery.keep_recent(CLOSED_THUMBNAILS);
+            // The filmstrip uploads again the few that it shows.
+            self.gallery.release_bitmaps();
             self.invalidate();
         }
     }
@@ -665,9 +680,7 @@ impl AppState {
         }
         if self.gallery.target_epoch != self.target_epoch {
             self.gallery.target_epoch = self.target_epoch;
-            for thumb in self.gallery.thumbs.values_mut() {
-                thumb.bitmap = None;
-            }
+            self.gallery.release_bitmaps();
         }
         self.gallery.clock += 1;
         let count = self.nav_len();

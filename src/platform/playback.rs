@@ -36,6 +36,9 @@ pub const MEDIA_ITEM_LIMIT: usize = 256;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(80);
 const OPEN_REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 const OPEN_REFRESH_LIMIT: Duration = Duration::from_secs(1);
+/// A paused or finished video only changes after a request, which wakes the thread.
+const REST_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+const REST_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -131,6 +134,20 @@ impl Default for Preferences {
     }
 }
 
+fn refresh_interval(busy: bool, status: Option<PlaybackStatus>, unchanged: Duration) -> Duration {
+    if busy {
+        OPEN_REFRESH_INTERVAL
+    } else if unchanged >= REST_AFTER
+        && status.is_some_and(|status| {
+            matches!(status.phase, Phase::Paused | Phase::Ended) && !status.buffering
+        })
+    {
+        REST_REFRESH_INTERVAL
+    } else {
+        REFRESH_INTERVAL
+    }
+}
+
 enum Request {
     Open {
         generation: u64,
@@ -173,15 +190,12 @@ impl Playback {
                 let mut audio_pending = false;
                 let mut details = None;
                 let mut opening_until = None;
+                let mut changed_at = Instant::now();
                 loop {
                     let request = if let Some(current) = &player {
-                        let interval = if current.seeks.busy()
-                            || opening_until.is_some_and(|deadline| Instant::now() < deadline)
-                        {
-                            OPEN_REFRESH_INTERVAL
-                        } else {
-                            REFRESH_INTERVAL
-                        };
+                        let busy = current.seeks.busy()
+                            || opening_until.is_some_and(|deadline| Instant::now() < deadline);
+                        let interval = refresh_interval(busy, previous, changed_at.elapsed());
                         match receiver.recv_timeout(interval) {
                             Ok(request) => Some(request),
                             Err(RecvTimeoutError::Timeout) => None,
@@ -191,6 +205,9 @@ impl Playback {
                         let Ok(request) = receiver.recv() else { break };
                         Some(request)
                     };
+                    if request.is_some() {
+                        changed_at = Instant::now();
+                    }
                     let mut snapshot = None;
                     match request {
                         Some(Request::Open {
@@ -292,6 +309,7 @@ impl Playback {
                         && inbox.publish((generation, status, details.clone()))
                     {
                         previous = Some(status);
+                        changed_at = Instant::now();
                         unsafe {
                             let _ = PostMessageW(Some(owner), WM_PLAYBACK, WPARAM(0), LPARAM(0));
                         }
@@ -1057,6 +1075,33 @@ pub fn report_failure(operation: &str, code: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_resting_video_is_polled_slowly() {
+        let status = |phase| Some(PlaybackStatus::new(phase));
+        let (soon, later) = (Duration::from_millis(80), REST_AFTER);
+        for phase in [Phase::Paused, Phase::Ended] {
+            assert_eq!(
+                refresh_interval(false, status(phase), later),
+                REST_REFRESH_INTERVAL
+            );
+            assert_eq!(
+                refresh_interval(false, status(phase), soon),
+                REFRESH_INTERVAL
+            );
+            assert_eq!(
+                refresh_interval(true, status(phase), later),
+                OPEN_REFRESH_INTERVAL
+            );
+        }
+        for phase in [Phase::Opening, Phase::Playing] {
+            assert_eq!(
+                refresh_interval(false, status(phase), later),
+                REFRESH_INTERVAL
+            );
+        }
+        assert_eq!(refresh_interval(false, None, later), REFRESH_INTERVAL);
+    }
 
     #[test]
     fn display_size_accounts_for_sample_aspect_and_rotation() {

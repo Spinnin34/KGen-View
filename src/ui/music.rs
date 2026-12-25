@@ -67,6 +67,10 @@ const EXTRA_WIDTH: f32 = 80.0;
 const EXTRA_HEIGHT: f32 = 118.0;
 const TOUCH: i32 = 5;
 const HIDE_DELAY: Duration = Duration::from_secs(3);
+const CORNER_MS: u32 = 100;
+/// While the bar is hidden and nobody moves the pointer.
+const RESTING_CORNER_MS: u32 = 250;
+const POINTER_REST: Duration = Duration::from_secs(2);
 
 // Players can send new metadata while still reporting Paused or Changing.
 // Keep the previous song until playback starts, ignoring artwork refreshes.
@@ -212,6 +216,8 @@ pub(crate) struct Bar {
     pressed: Option<usize>,
     drag: Option<Gesture>,
     corner_mode: bool,
+    corner_ms: u32,
+    pointer: (POINT, Instant),
     tucked: bool,
     hide_at: Option<Instant>,
     songs: SongChanges,
@@ -259,6 +265,8 @@ impl Bar {
             pressed: None,
             drag: None,
             corner_mode: Settings::music_corner(),
+            corner_ms: CORNER_MS,
+            pointer: (POINT::default(), Instant::now()),
             tucked: false,
             hide_at: None,
             songs: SongChanges::default(),
@@ -305,7 +313,22 @@ impl Bar {
         if unsafe { GetCursorPos(&mut point) }.is_err() {
             return Ok(());
         }
-        self.pointer_at(point)
+        if point != self.pointer.0 {
+            self.pointer = (point, Instant::now());
+        }
+        self.pointer_at(point)?;
+        let resting = self.tucked && self.pointer.1.elapsed() >= POINTER_REST;
+        let interval = if resting {
+            RESTING_CORNER_MS
+        } else {
+            CORNER_MS
+        };
+        if interval != self.corner_ms
+            && unsafe { SetTimer(Some(self.host), CORNER_TIMER, interval, None) } != 0
+        {
+            self.corner_ms = interval;
+        }
+        Ok(())
     }
 
     fn pointer_at(&mut self, point: POINT) -> Result<()> {
@@ -398,8 +421,9 @@ impl Bar {
         }
         if showing
             && self.corner_mode
-            && unsafe { SetTimer(Some(self.host), CORNER_TIMER, 100, None) } != 0
+            && unsafe { SetTimer(Some(self.host), CORNER_TIMER, CORNER_MS, None) } != 0
         {
+            self.corner_ms = CORNER_MS;
             self.finish(Transition::Tuck)
         } else if self.tucked || matches!(self.animation, Some((Transition::Tuck, _))) {
             Ok(())

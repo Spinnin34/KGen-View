@@ -135,6 +135,7 @@ pub(crate) struct PdfView {
     notice: Option<(String, Instant)>,
     bar_since: Option<Instant>,
     caret_since: Instant,
+    caret_shown: bool,
     pending: VecDeque<PendingEdit>,
     undo: Vec<Undo>,
     dirty: bool,
@@ -253,6 +254,7 @@ impl PdfView {
             notice: None,
             bar_since: None,
             caret_since: Instant::now(),
+            caret_shown: false,
             pending: VecDeque::new(),
             undo: Vec::new(),
             dirty: false,
@@ -435,7 +437,8 @@ impl AppState {
                 changed = true;
             }
             let typing = view.typing != Typing::Nothing;
-            changed |= typing;
+            let caret = typing && view.caret_visible();
+            changed |= caret != std::mem::replace(&mut view.caret_shown, caret);
             // The message goes away little by little.
             changed |= view
                 .notice

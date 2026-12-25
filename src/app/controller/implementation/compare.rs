@@ -63,6 +63,12 @@ pub(in crate::app::controller) struct Compare {
     view: Option<(Region, (u32, u32))>,
 }
 
+impl Compare {
+    pub(super) fn release_bitmap(&mut self) {
+        self.bitmap = None;
+    }
+}
+
 struct Drag {
     last: POINT,
     /// Keep the line under the same part of the grip when it is picked up.

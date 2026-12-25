@@ -391,6 +391,7 @@ struct AppState {
     update_available: Option<UpdateInfo>,
     update_check: Option<UpdateCheck>,
     update_last_check: Option<Instant>,
+    update_retry_ms: u32,
     update_download_busy: bool,
     install_on_exit: Option<updater::InstallOnExit>,
     chrome: Chrome,

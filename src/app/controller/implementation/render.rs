@@ -73,6 +73,28 @@ impl AppState {
         Ok(())
     }
 
+    /// Gives back everything that lives on the graphics card. The next frame
+    /// creates what it needs again.
+    pub(super) fn release_graphics(&mut self) {
+        self.end_fade();
+        self.bitmaps.clear();
+        self.overview = None;
+        self.fast_preview_bitmap = None;
+        self.gallery.release_bitmaps();
+        if let Some(compare) = &mut self.compare {
+            compare.release_bitmap();
+        }
+        if let Some(loupe) = &mut self.loupe {
+            loupe.release_bitmap();
+        }
+        self.comic.release_bitmap();
+        if let Some(view) = self.pdf.as_mut() {
+            view.device_lost();
+        }
+        self.chrome.reset_render_resources();
+        self.target = None;
+    }
+
     pub(super) unsafe fn ensure_bitmap(&mut self) -> Result<(), WinError> {
         if let Some((width, height, pixels)) = self.fast_preview.as_ref().map(|payload| {
             (

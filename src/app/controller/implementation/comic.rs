@@ -32,6 +32,12 @@ pub(in crate::app::controller) struct Comic {
 }
 
 impl Comic {
+    pub(super) fn release_bitmap(&mut self) {
+        if let Some(facing) = &mut self.facing {
+            facing.bitmap = None;
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             spread: Settings::comic_spread(),

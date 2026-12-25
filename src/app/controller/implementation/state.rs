@@ -100,6 +100,7 @@ impl AppState {
             update_available: None,
             update_check: None,
             update_last_check: None,
+            update_retry_ms: UPDATE_CHECK_RETRY_MS,
             update_download_busy: false,
             install_on_exit: None,
             chrome: Chrome::new(),

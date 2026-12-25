@@ -160,8 +160,14 @@ impl ProgressLine {
         Ok(())
     }
 
-    pub fn is_visible(&self) -> bool {
-        self.layer.visible
+    /// Time that the visible line takes to grow by one pixel.
+    pub fn pixel_ms(&self, duration_ms: i64, rate: f32) -> Option<u32> {
+        let (_, size, _) = self.previous.filter(|_| self.layer.visible)?;
+        Some(Self::pixel_time(size.cx, duration_ms, rate))
+    }
+
+    fn pixel_time(width: i32, duration_ms: i64, rate: f32) -> u32 {
+        (duration_ms.max(0) as f32 / width.max(1) as f32 / rate.max(0.1)) as u32
     }
 
     pub fn position_changed(&self, status: PlaybackStatus) -> bool {
@@ -349,6 +355,13 @@ impl VolumePainter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn longer_videos_move_the_thin_line_less_often() {
+        assert_eq!(ProgressLine::pixel_time(1000, 60_000, 1.0), 60);
+        assert_eq!(ProgressLine::pixel_time(1000, 60_000, 2.0), 30);
+        assert_eq!(ProgressLine::pixel_time(0, -1, 0.0), 0);
+    }
 
     #[test]
     fn only_the_two_edges_activate_their_controls() {

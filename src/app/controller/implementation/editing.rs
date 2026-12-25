@@ -125,10 +125,12 @@ impl AppState {
     }
 
     fn begin_resize(&mut self) {
+        // The keyframes of the overlay are 30 ms apart.
+        const RESIZE_FRAME_MS: u32 = 30;
         self.resize_finished = None;
         self.resize_started = Some(Instant::now());
         unsafe {
-            let _ = SetTimer(Some(self.hwnd), TIMER_RESIZE, 16, None);
+            let _ = SetTimer(Some(self.hwnd), TIMER_RESIZE, RESIZE_FRAME_MS, None);
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }

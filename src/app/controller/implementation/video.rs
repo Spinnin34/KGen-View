@@ -32,6 +32,10 @@ pub(super) const TIMER_VIDEO_PANEL: usize = 12;
 const ACTIVE_INTERVAL_MS: u32 = 15;
 const PROGRESS_INTERVAL_MS: u32 = 33;
 const IDLE_INTERVAL_MS: u32 = 70;
+/// Another window has the focus and covers the pointer.
+const BACKGROUND_INTERVAL_MS: u32 = 150;
+/// The controls follow the pointer closely until it has been still this long.
+const POINTER_REST: std::time::Duration = std::time::Duration::from_millis(300);
 const BUFFER_NOTICE_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 const HIDE_AFTER: std::time::Duration = std::time::Duration::from_millis(2400);
 
@@ -237,6 +241,46 @@ impl VideoPanel {
             && unsafe { SetTimer(Some(hwnd), TIMER_VIDEO_PANEL, interval, None) } != 0
         {
             self.timer_interval = interval;
+        }
+    }
+
+    /// How often the panel has to look at the pointer and the position.
+    fn pace(
+        &self,
+        status: PlaybackStatus,
+        activity: Option<Activity>,
+        rate: f32,
+        now: Instant,
+    ) -> u32 {
+        if !self.interactive {
+            return BACKGROUND_INTERVAL_MS;
+        }
+        let volume = self.volume.as_ref().filter(|volume| volume.layer.visible);
+        let playing = status.phase == Phase::Playing;
+        if self.layer.visible || volume.is_some() {
+            let following = now.duration_since(self.cursor_activity) < POINTER_REST
+                || activity.is_some()
+                || self.drag.is_some()
+                || self.pressed.is_some()
+                || self.seek_hover.is_some()
+                || (self.seek_emphasis > 0.0 && self.seek_emphasis < 1.0)
+                || self.menu.as_ref().is_some_and(VideoMenu::opened)
+                || volume.is_some_and(|volume| volume.pressed.is_some());
+            if following {
+                ACTIVE_INTERVAL_MS
+            } else if playing {
+                PROGRESS_INTERVAL_MS
+            } else {
+                IDLE_INTERVAL_MS
+            }
+        } else {
+            self.progress
+                .as_ref()
+                .filter(|_| playing)
+                .and_then(|progress| progress.pixel_ms(status.duration_ms, rate))
+                .map_or(IDLE_INTERVAL_MS, |ms| {
+                    ms.clamp(PROGRESS_INTERVAL_MS, IDLE_INTERVAL_MS)
+                })
         }
     }
 
@@ -926,23 +970,7 @@ impl AppState {
                 menu.close();
             }
         }
-        let controls_shown = panel.layer.visible
-            || panel
-                .volume
-                .as_ref()
-                .is_some_and(|volume| volume.layer.visible);
-        let interval = if controls_shown {
-            ACTIVE_INTERVAL_MS
-        } else if status.phase == Phase::Playing
-            && panel
-                .progress
-                .as_ref()
-                .is_some_and(ProgressLine::is_visible)
-        {
-            PROGRESS_INTERVAL_MS
-        } else {
-            IDLE_INTERVAL_MS
-        };
+        let interval = panel.pace(status, activity, view.preferences.rate, now);
         if !view.closing && !unsafe { IsIconic(self.hwnd).as_bool() } {
             panel.set_timer(self.hwnd, interval);
         } else {
@@ -1147,6 +1175,10 @@ impl AppState {
             && !volume_visible
             && now.duration_since(panel.cursor_activity) >= HIDE_AFTER;
         crate::ui::video::set_video_cursor_hidden(hide_cursor);
+        if !redraw {
+            let interval = panel.pace(status, activity, view.preferences.rate, now);
+            panel.set_timer(self.hwnd, interval);
+        }
         if let Some(value) = set_volume {
             self.set_video_volume(value, false);
         }

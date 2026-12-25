@@ -24,6 +24,23 @@ use windows::Win32::UI::{
 
 const KEYBOARD_MENU: usize = usize::MAX;
 const WM_STYLE_MENU_POPUP: u32 = WM_APP + 18;
+const CLOAKED_ANIMATION_MS: u32 = 500;
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_millis(UPDATE_CHECK_INTERVAL_MS as u64);
+
+/// The window is on another virtual desktop, where nothing it draws is seen.
+fn window_cloaked(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    let mut cloaked = 0u32;
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    result.is_ok() && cloaked != 0
+}
 
 pub(super) unsafe extern "system" fn window_proc(
     hwnd: HWND,
@@ -73,13 +90,7 @@ pub(super) unsafe extern "system" fn window_proc(
             if minimized {
                 state.cache.clear();
                 state.cache_bytes = 0;
-                state.bitmaps.clear();
-                state.fast_preview_bitmap = None;
-                state.target = None;
-                state.chrome.reset_render_resources();
-                if let Some(view) = state.pdf.as_mut() {
-                    view.device_lost();
-                }
+                state.release_graphics();
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_SLIDESHOW);
                     let _ = KillTimer(Some(hwnd), TIMER_AUTO_ADVANCE);
@@ -112,6 +123,9 @@ pub(super) unsafe extern "system" fn window_proc(
             state.layout_video();
             if minimized {
                 state.video_window_minimized();
+                state.trim_memory();
+            } else {
+                state.refresh_dirty_folder();
             }
             if let Some(target) = &state.target {
                 let width = loword(lparam.0 as usize) as u32;
@@ -120,13 +134,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     && height > 0
                     && unsafe { target.Resize(&D2D_SIZE_U { width, height }) }.is_err()
                 {
-                    state.target = None;
-                    state.bitmaps.clear();
-                    state.fast_preview_bitmap = None;
-                    state.chrome.reset_render_resources();
-                    if let Some(view) = state.pdf.as_mut() {
-                        view.device_lost();
-                    }
+                    state.release_graphics();
                 }
             }
             LRESULT(0)
@@ -170,7 +178,7 @@ pub(super) unsafe extern "system" fn window_proc(
             if active
                 && state
                     .update_last_check
-                    .is_some_and(|last| last.elapsed() >= Duration::from_secs(60))
+                    .is_some_and(|last| last.elapsed() >= UPDATE_CHECK_INTERVAL)
             {
                 state.begin_update_check(false);
             }
@@ -682,7 +690,8 @@ pub(super) unsafe extern "system" fn window_proc(
                 state.loader.invalidate_prefetch();
                 state.cache.clear();
                 state.cache_bytes = 0;
-                if state.load_started.is_some() {
+                if state.load_started.is_some() || unsafe { IsIconic(hwnd).as_bool() } {
+                    // Nobody sees the list now. It is read again when it is needed.
                     state.folder_dirty = true;
                 } else {
                     state
@@ -778,7 +787,12 @@ pub(super) unsafe extern "system" fn window_proc(
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             } else if wparam.0 == TIMER_ANIMATION {
-                state.change_frame(1);
+                if window_cloaked(hwnd) {
+                    // Keep the frame and look again later.
+                    unsafe { SetTimer(Some(hwnd), TIMER_ANIMATION, CLOAKED_ANIMATION_MS, None) };
+                } else {
+                    state.change_frame(1);
+                }
             } else if wparam.0 == TIMER_FADE {
                 state.fade_tick();
             } else if wparam.0 == TIMER_PDF_SCROLL {
@@ -847,7 +861,10 @@ pub(super) unsafe extern "system" fn window_proc(
                 state.present_startup_window();
             } else if wparam.0 == TIMER_UPDATE_CHECK {
                 state.accept_update_event();
-                state.begin_update_check(false);
+                // Coming back to the window makes the check that is skipped here.
+                if !unsafe { IsIconic(hwnd).as_bool() } {
+                    state.begin_update_check(false);
+                }
             }
             LRESULT(0)
         }

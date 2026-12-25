@@ -162,6 +162,12 @@ pub(in crate::app::controller) struct Loupe {
     waiting: bool,
 }
 
+impl Loupe {
+    pub(super) fn release_bitmap(&mut self) {
+        self.bitmap = None;
+    }
+}
+
 /// Apply each step to native pixels or the current view if already zoomed in.
 /// Clamping after multiplication would make several steps identical on large photos.
 fn lens_zoom(zoom: f32, factor: f32) -> f32 {

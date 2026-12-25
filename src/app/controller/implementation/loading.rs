@@ -601,6 +601,35 @@ impl AppState {
         }
     }
 
+    /// Reads the folder again if it changed while the window was minimized.
+    pub(super) fn refresh_dirty_folder(&mut self) {
+        if self.folder_dirty
+            && self.load_started.is_none()
+            && self.remote_catalog.is_none()
+            && let Some(path) = self.current_path()
+            && self.active_archive_member(path).is_none()
+        {
+            self.catalog_loader
+                .submit(self.generation, path.to_path_buf(), self.hwnd);
+            self.folder_dirty = false;
+        }
+    }
+
+    /// Lets Windows use the memory of a minimized window. Pages that are needed
+    /// again usually come back from memory without reading the disk.
+    pub(super) fn trim_memory(&self) {
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+        if self.video().is_some() || self.file_busy || self.load_started.is_some() {
+            return;
+        }
+        // Both limits at their maximum mean "empty the working set".
+        let trimmed =
+            unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+        if let Err(error) = trimmed {
+            eprintln!("KGen View could not trim its memory: {error}");
+        }
+    }
+
     pub(super) fn start_prefetch(&self) {
         if unsafe { IsIconic(self.hwnd).as_bool() } || self.remote_catalog.is_some() {
             return;
