@@ -250,7 +250,7 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 
 ## Instalación
 
-KGen comprueba GitHub al abrirse y cada cinco minutos mientras permanece abierto. Si falla la conexión, vuelve a intentarlo a los 30 segundos. También puedes usar **Opciones → Buscar actualizaciones**. Cada subida a `main` publica una beta y las etiquetas `vX.Y.Z` publican versiones estables. Si hay una versión nueva, pulsa el botón de descarga. En la copia instalada, KGen verifica el tamaño y el SHA-256 antes de abrir el instalador. En la versión portátil, el botón abre la publicación para descargar el ZIP.
+KGen comprueba GitHub al abrirse y cada cinco minutos mientras permanece abierto. Si falla la conexión, vuelve a intentarlo a los 30 segundos. También puedes usar **Opciones → Buscar actualizaciones**. Cada subida a `main` publica una beta y las etiquetas `vX.Y.Z` publican versiones estables. Si hay una versión nueva, pulsa el botón de descarga. Una ventana muestra las fases **Descargando**, **Instalando** e **Iniciando** hasta que se abre la versión nueva; cerrarla con Alt+F4 durante la descarga la cancela. Mientras tanto se ocultan las demás ventanas de KGen, salvo las que tengan cambios sin guardar; al terminar se vuelven a abrir con sus archivos y, si se cancela, reaparecen. La ventana muestra la descarga y la instalación a la mitad de su velocidad real, de modo que ambas duran el doble. En la copia instalada, KGen verifica el tamaño y el SHA-256 antes de abrir el instalador. En la versión portátil, el botón abre la publicación para descargar el ZIP.
 
 Activa **Opciones → Abrir KGen View al iniciar Windows** para abrir el visor al iniciar sesión en tu cuenta. Este ajuste es independiente de **Iniciar capturas con Windows**.
 
@@ -384,7 +384,7 @@ Un asistente conectado puede leer los archivos locales que le indiques y recibe 
 
 ## Consola
 
-`kgen-cli.exe` ofrece la caja de herramientas sin abrir ventanas. El instalador puede añadirla al PATH con la casilla **Poder usar kgen-cli desde cualquier carpeta**.
+`kgen-cli.exe` ofrece la caja de herramientas sin abrir ventanas, salvo `update-demo`. El instalador puede añadirla al PATH con la casilla **Poder usar kgen-cli desde cualquier carpeta**.
 
 ```powershell
 kgen-cli
@@ -395,7 +395,10 @@ kgen-cli image edit foto.jpg --operations "op=resize width=1600" --suffix=-web
 kgen-cli image ocr recibo.png
 kgen-cli pdf merge portada.pdf informe.pdf --output completo.pdf
 kgen-cli pdf fill formulario.pdf relleno.pdf "nombre=Ana López" acepto=true
+kgen-cli update-demo
 ```
+
+`update-demo` muestra la ventana de actualización sin descargar ni instalar nada. Cada fase dura 5 segundos; `kgen-cli update-demo 10` la alarga a 10.
 
 `--json` devuelve el resultado en JSON para usarlo en scripts. El código de salida es 0 si todo va bien, 1 si falla la operación y 2 si la orden no es correcta. La ayuda está en inglés.
 

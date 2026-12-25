@@ -507,6 +507,7 @@ impl AppState {
             PendingAction::Load(path) => self.start_load(path),
             PendingAction::Remote(url) => self.begin_remote_open(url),
             PendingAction::AcceptRemoteResult => self.apply_pending_remote_result(),
+            PendingAction::DownloadUpdate => self.download_update(),
             PendingAction::Install(installer) => self.install_after_close(installer),
             PendingAction::Close => {
                 if !self.close_video() {

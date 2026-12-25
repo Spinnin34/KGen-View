@@ -44,7 +44,14 @@ use windows::{
     core::PCWSTR,
 };
 
-use crate::{mailbox::Mailbox, platform::text::wide};
+use crate::{
+    i18n::Language,
+    mailbox::Mailbox,
+    platform::{
+        text::wide,
+        update_window::{Report, UpdateWindow},
+    },
+};
 
 const REPOSITORY: &str = "Spinnin34/KGen-View";
 const RELEASES_FEED: &str = "https://github.com/Spinnin34/KGen-View/releases.atom";
@@ -80,7 +87,8 @@ impl UpdateInfo {
 
 pub enum UpdateEvent {
     CheckComplete(Result<Option<UpdateInfo>, String>),
-    DownloadComplete(Result<VerifiedInstaller, String>),
+    /// Without an installer the user cancelled the download.
+    DownloadComplete(Result<Option<VerifiedInstaller>, String>),
 }
 
 pub fn is_installed_copy() -> bool {
@@ -102,6 +110,7 @@ pub fn start_check(
     thread::Builder::new()
         .name("kgen-update-check".into())
         .spawn(move || {
+            remove_old_downloads();
             publish_event(
                 target,
                 &alive,
@@ -161,6 +170,8 @@ fn restart_arguments(path: Option<&Path>, archive_member: Option<(&Path, &str)>)
 pub struct VerifiedInstaller {
     path: Option<PathBuf>,
     lock: Option<File>,
+    /// Dropping it without an installer closes the card.
+    window: Option<UpdateWindow>,
 }
 
 impl Drop for VerifiedInstaller {
@@ -197,9 +208,16 @@ impl VerifiedInstaller {
 impl InstallOnExit {
     pub fn launch(mut self) -> Result<(), String> {
         let executable = self.installer.path.as_ref().expect("verified installer");
+        let mut window = self.installer.window.take();
+        // The card shows the progress. Without it, the installer does.
+        let silent = if window.as_mut().is_some_and(UpdateWindow::is_open) {
+            "/VERYSILENT"
+        } else {
+            "/SILENT"
+        };
         let launch = Command::new(executable)
             .args([
-                "/SILENT",
+                silent,
                 "/SP-",
                 "/CLOSEAPPLICATIONS",
                 "/RESTARTAPPLICATIONS",
@@ -211,13 +229,19 @@ impl InstallOnExit {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        if let Err(error) = launch {
-            if let Ok(viewer) = std::env::current_exe() {
-                let _ = Command::new(viewer).args(&self.arguments).spawn();
+        let installer = match launch {
+            Ok(installer) => installer,
+            Err(error) => {
+                if let Ok(viewer) = std::env::current_exe() {
+                    let _ = Command::new(viewer).args(&self.arguments).spawn();
+                }
+                return Err(format!(
+                    "Windows no pudo iniciar el instalador de KGen View: {error}"
+                ));
             }
-            return Err(format!(
-                "Windows no pudo iniciar el instalador de KGen View: {error}"
-            ));
+        };
+        if let Some(window) = &mut window {
+            window.installing(installer.id());
         }
         self.installer.path = None;
         Ok(())
@@ -294,12 +318,13 @@ pub fn start_download(
     alive: Arc<AtomicBool>,
     events: Arc<Mailbox<UpdateEvent>>,
     update: UpdateInfo,
+    language: Language,
 ) -> Result<(), String> {
     let target = hwnd.0 as usize;
     thread::Builder::new()
         .name("kgen-update-download".into())
         .spawn(move || {
-            let result = download_and_verify(&update);
+            let result = download_and_verify(&update, target, language);
             publish_event(
                 target,
                 &alive,
@@ -572,13 +597,17 @@ fn valid_release_tag(tag: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-fn download_and_verify(update: &UpdateInfo) -> Result<VerifiedInstaller, String> {
+fn download_and_verify(
+    update: &UpdateInfo,
+    viewer: usize,
+    language: Language,
+) -> Result<Option<VerifiedInstaller>, String> {
     if !is_installed_copy() {
         return Err(
             "La actualización automática solo está disponible en la copia instalada.".into(),
         );
     }
-    let destination = new_download_path()?;
+    let destination = new_download_path("");
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -587,17 +616,40 @@ fn download_and_verify(update: &UpdateInfo) -> Result<VerifiedInstaller, String>
     let mut installer = VerifiedInstaller {
         path: Some(destination.clone()),
         lock: None,
+        window: UpdateWindow::open(new_download_path("-window"), viewer, language)
+            .inspect_err(|error| eprintln!("KGen View update window: {error}"))
+            .ok(),
     };
     let mut file = file;
+    let started = Instant::now();
+    let mut received = 0;
+    let mut cancelled = false;
     let downloaded = stream_https(
         &update.installer_url,
         update.installer_size.min(MAX_INSTALLER_BYTES),
         Instant::now() + DOWNLOAD_TIMEOUT,
         |chunk| {
             file.write_all(chunk)
-                .map_err(|error| format!("No se pudo guardar el instalador: {error}"))
+                .map_err(|error| format!("No se pudo guardar el instalador: {error}"))?;
+            received += chunk.len() as u64;
+            match installer.window.as_mut().map(|window| {
+                // The second half belongs to `linger`.
+                window.downloaded(received as f64 / update.installer_size as f64 / 2.0)
+            }) {
+                Some(Report::Cancelled) => {
+                    cancelled = true;
+                    return Err("Se canceló la descarga.".into());
+                }
+                Some(Report::Lost) => installer.window = None,
+                Some(Report::Shown) | None => {}
+            }
+            Ok(())
         },
-    )?;
+    );
+    if cancelled {
+        return Ok(None);
+    }
+    let downloaded = downloaded?;
     if downloaded != update.installer_size {
         return Err("La descarga está incompleta; el instalador no se ejecutará.".into());
     }
@@ -614,7 +666,24 @@ fn download_and_verify(update: &UpdateInfo) -> Result<VerifiedInstaller, String>
         .map_err(|error| format!("No se pudo abrir la descarga para verificarla: {error}"))?;
     verify_installer(&mut locked, update.installer_size, &update.installer_sha256)?;
     installer.lock = Some(locked);
-    Ok(installer)
+    Ok(linger(&mut installer, started.elapsed()).then_some(installer))
+}
+
+/// The card shows the download at half its speed, so that a quick one can be
+/// followed. The installer script does the same with its part. Returns false
+/// when the user cancels meanwhile.
+fn linger(installer: &mut VerifiedInstaller, download: Duration) -> bool {
+    let start = Instant::now();
+    while let Some(window) = &mut installer.window {
+        let part = (start.elapsed().as_secs_f64() / download.as_secs_f64().max(0.001)).min(1.0);
+        match window.downloaded(0.5 + part / 2.0) {
+            Report::Cancelled => return false,
+            Report::Lost => installer.window = None,
+            Report::Shown if part >= 1.0 => break,
+            Report::Shown => thread::sleep(Duration::from_millis(30)),
+        }
+    }
+    true
 }
 
 fn verify_installer(file: &mut File, size: u64, expected_hash: &str) -> Result<(), String> {
@@ -641,16 +710,50 @@ fn verify_installer(file: &mut File, size: u64, expected_hash: &str) -> Result<(
     Ok(())
 }
 
-fn new_download_path() -> Result<PathBuf, String> {
-    let temp = std::env::temp_dir();
+const DOWNLOAD_PREFIX: &str = "KGenView-update-";
+
+fn new_download_path(suffix: &str) -> PathBuf {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    Ok(temp.join(format!(
-        "KGenView-update-{}-{timestamp}.exe",
+    std::env::temp_dir().join(format!(
+        "{DOWNLOAD_PREFIX}{}-{timestamp}{suffix}.exe",
         std::process::id()
-    )))
+    ))
+}
+
+/// When a file of an earlier update was made. The name carries the date because
+/// a copy keeps the one of the original file.
+fn download_time(name: &str) -> Option<Duration> {
+    let name = name.strip_prefix(DOWNLOAD_PREFIX)?.strip_suffix(".exe")?;
+    let (process, timestamp) = name
+        .strip_suffix("-window")
+        .unwrap_or(name)
+        .split_once('-')?;
+    process.parse::<u32>().ok()?;
+    timestamp.parse().ok().map(Duration::from_nanos)
+}
+
+/// Neither the installer nor the card can delete themselves while they run.
+/// The files of the last day may belong to an update in another window.
+fn remove_old_downloads() {
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(download_time)
+            .is_some_and(|made| now.saturating_sub(made) > Duration::from_secs(24 * 60 * 60))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub(crate) fn engine_package(cached: &Path) -> Result<Vec<u8>, String> {
@@ -1067,6 +1170,20 @@ mod tests {
         })
         .to_string()
         .into_bytes()
+    }
+
+    #[test]
+    fn only_files_of_earlier_updates_are_cleaned() {
+        let made = Some(Duration::from_nanos(1_766_000_000_000_000_000));
+        for (name, expected) in [
+            ("KGenView-update-12-1766000000000000000.exe", made),
+            ("KGenView-update-12-1766000000000000000-window.exe", made),
+            ("KGenView-update-notes.exe", None),
+            ("KGenView-update-12-1766000000000000000.txt", None),
+            ("Other-12-1766000000000000000.exe", None),
+        ] {
+            assert_eq!(download_time(name), expected, "{name}");
+        }
     }
 
     #[test]

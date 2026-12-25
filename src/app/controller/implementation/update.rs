@@ -1,5 +1,5 @@
 use super::*;
-use windows::Win32::UI::WindowsAndMessaging::MB_YESNO;
+use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, MB_YESNO, SW_RESTORE};
 
 impl AppState {
     pub(super) fn begin_update_check(&mut self, manual: bool) {
@@ -106,13 +106,32 @@ impl AppState {
                 self.update_download_busy = false;
                 self.update_status(None);
                 match result {
-                    Ok(installer) => self.request_leave(PendingAction::Install(installer)),
+                    Ok(Some(installer)) => {
+                        // The changes were saved or given up before the download.
+                        if self.file_busy || self.pdf.as_ref().is_some_and(|view| view.saving) {
+                            self.request_leave(PendingAction::Install(installer));
+                        } else {
+                            self.install_after_close(installer);
+                        }
+                    }
+                    Ok(None) => self.show_after_update(),
                     Err(error) => {
+                        self.show_after_update();
                         self.schedule_update_check(UPDATE_CHECK_RETRY_MS);
                         self.show_error(&error);
                     }
                 }
             }
+        }
+    }
+
+    /// The card brings the window back, unless something ended it by force.
+    fn show_after_update(&self) {
+        unsafe {
+            if !IsWindowVisible(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.hwnd);
         }
     }
 
@@ -198,6 +217,14 @@ impl AppState {
             }
             return;
         }
+        // The download hides the window, so the changes come first.
+        self.request_leave(PendingAction::DownloadUpdate);
+    }
+
+    pub(super) fn download_update(&mut self) {
+        let Some(update) = self.update_available.clone() else {
+            return;
+        };
         self.update_download_busy = true;
         let message = format!(
             "{} {}",
@@ -210,6 +237,7 @@ impl AppState {
             self.alive.clone(),
             self.update_events.clone(),
             update,
+            self.lang(),
         ) {
             self.update_download_busy = false;
             self.update_status(None);

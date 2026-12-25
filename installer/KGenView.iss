@@ -104,7 +104,11 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--capture-stop"; Flags: runhidde
 var
   ReopenViewer: Boolean;
   ReopenParameters: String;
+  InstallStart: Cardinal;
+  Lingered: Boolean;
 
+function TickCount: Cardinal;
+  external 'GetTickCount@kernel32.dll stdcall setuponly';
 function OpenViewerProcess(Access: Cardinal; Inherit: Boolean; ProcessId: Cardinal): THandle;
   external 'OpenProcess@kernel32.dll stdcall setuponly';
 function WaitForViewer(Process: THandle; Milliseconds: Cardinal): Cardinal;
@@ -207,13 +211,57 @@ begin
   end;
 end;
 
+{ The viewer that started the update leaves a card open to show the progress.
+  See src/platform/update_window.rs: message WM_APP + 1, 0 = installing with
+  the progress in thousandths, 1 = the new version is starting. }
+function UpdateCard(Step, Progress: Integer): Boolean;
+var
+  Card: HWND;
+begin
+  Result := False;
+  if UpdateParameter('/KGENPARENTPID=') = '' then Exit;
+  Card := FindWindowByClassName('KGenView.Update.' + UpdateParameter('/KGENPARENTPID='));
+  Result := Card <> 0;
+  if Result then PostMessage(Card, $8001, Step, Progress);
+end;
+
+{ The card shows the installation at half its speed, like the download, so that
+  a quick one can be followed. The second half happens here, before Windows
+  opens the other viewers again. }
+procedure LingerOnCard;
+var
+  Start, Elapsed, Work: Cardinal;
+begin
+  if Lingered then Exit;
+  Lingered := True;
+  Start := TickCount;
+  Work := Start - InstallStart;
+  Elapsed := 0;
+  while Elapsed < Work do
+  begin
+    if not UpdateCard(0, 500 + Round(500.0 * Elapsed / Work)) then Exit;
+    Sleep(30);
+    Elapsed := TickCount - Start;
+  end;
+  UpdateCard(0, 1000);
+end;
+
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+begin
+  if (MaxProgress <= 0) or Lingered then Exit;
+  UpdateCard(0, Round(500.0 * CurProgress / MaxProgress));
+  if CurProgress >= MaxProgress then LingerOnCard;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Extensions: array[0..13] of String;
   I, ExitCode: Integer;
 begin
+  if CurStep = ssInstall then InstallStart := TickCount;
   if CurStep = ssPostInstall then
   begin
+    LingerOnCard;
     Extensions[0] := '.bmp'; Extensions[1] := '.dib'; Extensions[2] := '.jpg';
     Extensions[3] := '.jpeg'; Extensions[4] := '.jpe'; Extensions[5] := '.png';
     Extensions[6] := '.gif'; Extensions[7] := '.tif'; Extensions[8] := '.tiff';
@@ -224,6 +272,7 @@ begin
     RegDeleteValue(HKCU, 'Software\Classes\.jpeg\OpenWithProgids', 'KGenView.jpg');
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\KGenView.Image');
   end;
+  if CurStep = ssDone then UpdateCard(1, 0);
   if (CurStep = ssDone) and ReopenViewer then
     if not Exec(ExpandConstant('{app}\{#MyAppExeName}'), ReopenParameters,
       ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ExitCode) then

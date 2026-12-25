@@ -19,6 +19,7 @@ pub mod text;
 pub mod text_prompt;
 pub mod theme;
 pub mod tray;
+pub(crate) mod update_window;
 pub mod updater;
 pub mod video_preview;
 pub mod wallpaper;

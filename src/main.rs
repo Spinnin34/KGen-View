@@ -27,6 +27,16 @@ fn main() -> std::process::ExitCode {
             .collect();
         return cli::run(words);
     }
+    let arguments: Vec<_> = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    if let Some((first, rest)) = arguments.split_first()
+        && first == platform::update_window::ARGUMENT
+    {
+        // The viewer goes on without the card when it fails.
+        std::process::exit(platform::update_window::run(rest).unwrap_or(1));
+    }
     viewer();
     std::process::ExitCode::SUCCESS
 }

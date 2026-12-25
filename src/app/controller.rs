@@ -277,6 +277,7 @@ enum PendingAction {
     Load(PathBuf),
     Remote(String),
     AcceptRemoteResult,
+    DownloadUpdate,
     Install(updater::VerifiedInstaller),
     Close,
     Exit,

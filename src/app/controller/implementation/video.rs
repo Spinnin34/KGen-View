@@ -1351,6 +1351,16 @@ impl AppState {
         }
     }
 
+    /// Only an update hides the viewer. Nobody could stop the sound then.
+    pub(super) fn video_window_hidden(&mut self) {
+        if self
+            .video()
+            .is_some_and(|view| view.status.phase == Phase::Playing)
+        {
+            self.send_video_control(Control::TogglePause);
+        }
+    }
+
     pub(super) fn video_pause(&mut self) {
         if let Some(view) = self.video() {
             if view.failed() {

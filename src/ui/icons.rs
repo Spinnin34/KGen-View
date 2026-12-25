@@ -30,7 +30,7 @@ pub(super) fn cell_size(scale: f32) -> u32 {
     (48.0 * scale).ceil().clamp(48.0, 512.0) as u32
 }
 
-pub(super) fn render_icons(sources: &[&[u8]], size: u32) -> windows::core::Result<Vec<u8>> {
+pub(crate) fn render_icons(sources: &[&[u8]], size: u32) -> windows::core::Result<Vec<u8>> {
     use resvg::{
         tiny_skia::{Pixmap, Transform},
         usvg,

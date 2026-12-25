@@ -8,12 +8,17 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Mutex,
+    time::Duration,
 };
 
 use serde_json::{Map, Value, json};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-use crate::tools::{self, Context, Reply, Tool};
+use crate::{
+    platform::update_window,
+    settings::Settings,
+    tools::{self, Context, Reply, Tool},
+};
 
 const ONLY_THE_ASSISTANT: &str = "Creating PDF documents belongs to the AI assistant, through the MCP server.\n'kgen-cli connect' explains how to connect one.";
 
@@ -52,6 +57,7 @@ fn start(arguments: &[String]) -> Result<ExitCode, String> {
         Some("help") if words.len() == 1 => print(&overview()),
         Some("help") => print(&manual(find(&words[1..])?.0)),
         Some("connect") => print(&connection()?),
+        Some("update-demo") => update_demo(&words[1..])?,
         Some("--version" | "version") => {
             print(concat!("KGen View ", env!("CARGO_PKG_VERSION")));
         }
@@ -102,7 +108,7 @@ fn first_sentence(text: &str) -> &str {
 
 fn overview() -> String {
     let mut text = String::from(
-        "KGen View in the console. Nothing here opens a window.\n\nUsage: kgen-cli <command> [files] [--option value] [--json]\n\n",
+        "KGen View in the console. Only update-demo opens a window.\n\nUsage: kgen-cli <command> [files] [--option value] [--json]\n\n",
     );
     for tool in available() {
         let _ = writeln!(
@@ -113,7 +119,8 @@ fn overview() -> String {
         );
     }
     text.push_str(
-        "  connect            How to connect an AI assistant to KGen View.\n\n\
+        "  connect            How to connect an AI assistant to KGen View.\n  \
+        update-demo [secs] Show the update window without updating anything.\n\n\
         'kgen-cli help <command>' shows its options.\n\n\
         Examples:\n  \
         kgen-cli image convert *.png --format jpg --quality 85 --output-folder web\n  \
@@ -200,6 +207,21 @@ fn manual(tool: &Tool) -> String {
         );
     }
     text
+}
+
+/// The seconds are those of each phase.
+fn update_demo(words: &[&str]) -> Result<(), String> {
+    let seconds = match words {
+        [] => Some(5),
+        [seconds] => seconds
+            .parse()
+            .ok()
+            .filter(|seconds| (1..=120).contains(seconds)),
+        _ => None,
+    }
+    .ok_or("Usage: kgen-cli update-demo [seconds of each phase, from 1 to 120]")?;
+    let language = Settings::saved_language();
+    update_window::demo(language, Duration::from_secs(seconds)).map_err(|error| error.to_string())
 }
 
 fn connection() -> Result<String, String> {
