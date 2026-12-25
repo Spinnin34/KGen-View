@@ -190,11 +190,7 @@ impl AppState {
                     self.show_error(&error);
                 }
             }
-            cmd::RECORD_SCREEN => {
-                if let Err(error) = crate::platform::screenshot::open_recorder() {
-                    self.show_capture_error(&error);
-                }
-            }
+            cmd::RECORD_SCREEN => self.open_recorder(),
             cmd::RECORD_SETTINGS => {
                 if let Err(error) = crate::platform::image_tools::edit_recording_settings(
                     self.hwnd,
@@ -398,20 +394,6 @@ impl AppState {
         }
     }
 
-    fn toggle_capture(&mut self) {
-        if CaptureSettings::load().enabled {
-            CaptureSettings::set_enabled(false);
-            crate::platform::screenshot::stop_background();
-            return;
-        }
-
-        CaptureSettings::set_enabled(true);
-        if let Err(error) = crate::platform::screenshot::start_background() {
-            CaptureSettings::set_enabled(false);
-            self.show_capture_error(&error);
-        }
-    }
-
     fn change_capture_hotkey(&mut self) {
         let current = CaptureSettings::load().hotkey;
         let selected = crate::platform::image_tools::choose_hotkey(
@@ -434,15 +416,9 @@ impl AppState {
         }
 
         if preferences.enabled {
-            crate::platform::screenshot::stop_background();
-        }
-        CaptureSettings::set_hotkey(selected);
-        if preferences.enabled
-            && let Err(error) = crate::platform::screenshot::start_background()
-        {
-            CaptureSettings::set_hotkey(preferences.hotkey);
-            let _ = crate::platform::screenshot::start_background();
-            self.show_capture_error(&error);
+            self.restart_capture(selected, preferences.hotkey);
+        } else {
+            CaptureSettings::set_hotkey(selected);
         }
     }
 
@@ -468,7 +444,7 @@ impl AppState {
         CaptureSettings::set_start_with_windows(!preferences.start_with_windows);
     }
 
-    fn show_capture_error(&self, error: &str) {
+    pub(super) fn show_capture_error(&self, error: &str) {
         let error = wide(error);
         unsafe {
             let _ = MessageBoxW(

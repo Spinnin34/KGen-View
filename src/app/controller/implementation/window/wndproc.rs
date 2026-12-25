@@ -720,6 +720,10 @@ pub(super) unsafe extern "system" fn window_proc(
             state.accept_update_event();
             LRESULT(0)
         }
+        WM_BACKGROUND_DONE => {
+            state.accept_background_results();
+            LRESULT(0)
+        }
         WM_PDF_DONE => {
             state.accept_pdf_results();
             LRESULT(0)
@@ -748,7 +752,12 @@ pub(super) unsafe extern "system" fn window_proc(
             {
                 return LRESULT(0);
             }
-            if wparam.0 == TIMER_MOTION {
+            if wparam.0 == TIMER_REDRAW {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_REDRAW);
+                }
+                state.invalidate();
+            } else if wparam.0 == TIMER_MOTION {
                 state.advance_motion();
             } else if wparam.0 == TIMER_RESIZE {
                 if state

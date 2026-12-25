@@ -13,6 +13,9 @@ impl AppState {
         if self.video_notice(temporary) {
             return;
         }
+        if temporary.is_none() && self.pdf_is_active() {
+            return self.update_pdf_status();
+        }
         let library = self.library_status();
         self.status_model = if let Some(value) = temporary {
             StatusModel::message(value)

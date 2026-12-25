@@ -56,19 +56,20 @@ use windows::{
             WindowsAndMessaging::{
                 CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
                 DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GWLP_USERDATA,
-                GetClientRect, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-                HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, IsIconic, IsWindow,
-                IsZoomed, KillTimer, LoadCursorW, LoadIconW, MB_ICONERROR, MB_ICONINFORMATION,
-                MB_ICONQUESTION, MB_OK, MB_YESNO, MB_YESNOCANCEL, MSG, MessageBoxW, PostMessageW,
-                PostQuitMessage, RegisterClassExW, SW_RESTORE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-                SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-                ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
-                WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_DROPFILES,
-                WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-                WM_MBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
-                WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
-                WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+                GetClientRect, GetForegroundWindow, GetMessageW, GetWindowLongPtrW,
+                GetWindowPlacement, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
+                IDI_APPLICATION, IsIconic, IsWindow, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
+                MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MB_YESNOCANCEL,
+                MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SW_RESTORE,
+                SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+                SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
+                WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_COMMAND,
+                WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND,
+                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+                WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+                WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+                WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -177,6 +178,7 @@ const WM_AUX_RENDER: u32 = WM_APP + 22;
 const WM_TAGS: u32 = WM_APP + 23;
 const WM_DUPLICATES: u32 = WM_APP + 24;
 const WM_SLIDES: u32 = WM_APP + 25;
+const WM_BACKGROUND_DONE: u32 = WM_APP + 26;
 const WM_CONVERSION_CLOSED: u32 = crate::platform::conversion_dialog::WM_CONVERSION_CLOSED;
 const TIMER_ANIMATION: usize = 1;
 const TIMER_SLIDESHOW: usize = 2;
@@ -189,6 +191,7 @@ const TIMER_UPDATE_CHECK: usize = 9;
 const TIMER_REMOTE_ORIGINAL: usize = 10;
 const TIMER_MOTION: usize = 1742;
 const TIMER_FADE: usize = 72;
+const TIMER_REDRAW: usize = 73;
 const REMOTE_ORIGINAL_DELAY_MS: u32 = 420;
 const FOLDER_REFRESH_INTERVAL_MS: u32 = 5_000;
 const STARTUP_WINDOW_DELAY_MS: u32 = 700;
@@ -352,6 +355,8 @@ struct AppState {
     bitmap_size: (u32, u32),
     /// Changes with every render target, whose bitmaps cannot be reused.
     target_epoch: u64,
+    /// Frames in a row that Direct2D could not show.
+    failed_frames: u32,
     gallery: implementation::Gallery,
     library: implementation::Library,
     aux: aux_render::AuxRenderer,
@@ -404,6 +409,9 @@ struct AppState {
     fullscreen: bool,
     saved_rect: RECT,
     saved_style: WINDOW_STYLE,
+    /// Size of a maximized window once it is no longer maximized.
+    saved_placement: Option<WINDOWPLACEMENT>,
+    background: implementation::Background,
     slideshow: bool,
     slides: implementation::Slideshow,
     comic: implementation::Comic,

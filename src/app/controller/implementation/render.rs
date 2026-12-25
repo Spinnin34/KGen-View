@@ -332,6 +332,19 @@ impl AppState {
         })
     }
 
+    /// Windows believes that a failed frame was painted, so another one has to be
+    /// asked for. A graphics card that takes long to come back is not insisted on.
+    fn retry_frame(&mut self) {
+        const AT_ONCE: u32 = 3;
+        const WAIT_MS: u32 = 250;
+        self.failed_frames = self.failed_frames.saturating_add(1);
+        if self.failed_frames <= AT_ONCE {
+            self.invalidate();
+        } else {
+            unsafe { SetTimer(Some(self.hwnd), TIMER_REDRAW, WAIT_MS, None) };
+        }
+    }
+
     pub(super) unsafe fn paint(&mut self, hdc: windows::Win32::Graphics::Gdi::HDC) {
         if self.video().is_some() {
             use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, FillRect, GetStockObject, HBRUSH};
@@ -343,6 +356,7 @@ impl AppState {
             return;
         }
         if unsafe { self.ensure_target() }.is_err() {
+            self.retry_frame();
             return;
         }
         if let Err(error) = unsafe { self.ensure_bitmap() } {
@@ -506,7 +520,9 @@ impl AppState {
                 view.device_lost();
             }
             self.chrome.reset_render_resources();
+            self.retry_frame();
         } else {
+            self.failed_frames = 0;
             // The screen sets the pace of the movement.
             if self.pdf_is_moving() {
                 self.invalidate();

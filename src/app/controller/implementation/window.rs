@@ -283,6 +283,7 @@ pub fn fatal_error(message: &str) {
 impl Drop for AppState {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        super::background::finish_capture_work();
         self.remember_view();
         self.remember_pdf_place();
         self.history.save();

@@ -2,6 +2,7 @@
 use self::utils::*;
 use super::*;
 mod assistant;
+mod background;
 mod comic;
 mod commands;
 mod compare;
@@ -28,6 +29,7 @@ mod view;
 mod window;
 pub(super) use assistant::Assistant;
 pub(crate) use assistant::command_names;
+pub(super) use background::Background;
 pub(super) use comic::Comic;
 pub(super) use compare::Compare;
 pub(super) use culling::Mark;

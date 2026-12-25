@@ -545,12 +545,17 @@ impl AppState {
 
     pub(super) fn toggle_fullscreen(&mut self) {
         self.present_startup_window();
-        self.bitmaps.clear();
-        self.fast_preview_bitmap = None;
-        self.target = None;
-        self.chrome.reset_render_resources();
+        // The render target follows the new size in WM_SIZE. Its images are still
+        // good: making them again would leave the old frame on screen meanwhile.
         unsafe {
             if !self.fullscreen {
+                let mut placement = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                self.saved_placement = (IsZoomed(self.hwnd).as_bool()
+                    && GetWindowPlacement(self.hwnd, &mut placement).is_ok())
+                .then_some(placement);
                 let _ = GetWindowRect(self.hwnd, &mut self.saved_rect);
                 self.saved_style = WINDOW_STYLE(GetWindowLongPtrW(self.hwnd, GWL_STYLE) as u32);
                 self.fullscreen = true;
@@ -587,6 +592,10 @@ impl AppState {
                     self.saved_rect.bottom - self.saved_rect.top,
                     SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW,
                 );
+                if let Some(placement) = self.saved_placement.take() {
+                    // The full screen took the place of the size before maximizing.
+                    let _ = SetWindowPlacement(self.hwnd, &placement);
+                }
             }
         }
         self.set_zoom(ZoomMode::Fit);
