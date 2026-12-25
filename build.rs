@@ -27,7 +27,38 @@ fn main() {
         println!("cargo:rustc-env=KGEN_RELEASE_TAG={tag}");
     }
 
+    write_history();
     build_windows_resources();
+}
+
+/// The latest commits, for the window that shows what an update changed. The
+/// program also builds without Git, for instance from a downloaded copy.
+fn write_history() {
+    let git = |arguments: &[&str]| {
+        std::process::Command::new("git")
+            .args(arguments)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    if let Some(log) = git(&["rev-parse", "--git-path", "logs/HEAD"]) {
+        let log = PathBuf::from(log.trim());
+        if log.is_file() {
+            println!("cargo:rerun-if-changed={}", log.display());
+        }
+    }
+    let history = git(&[
+        "-c",
+        "i18n.logOutputEncoding=UTF-8",
+        "log",
+        "--no-merges",
+        "--max-count=100",
+        "--format=%H%x1f%B%x1e",
+    ])
+    .unwrap_or_default();
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out.join("history.txt"), history).expect("write history");
 }
 
 fn build_windows_resources() {

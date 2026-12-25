@@ -23,5 +23,6 @@ pub(crate) mod update_window;
 pub mod updater;
 pub mod video_preview;
 pub mod wallpaper;
+pub(crate) mod whats_new;
 
 pub(crate) mod sounds;

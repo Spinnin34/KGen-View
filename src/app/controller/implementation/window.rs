@@ -163,6 +163,9 @@ fn open(assistant: Option<crate::mcp::viewer::Inbox>) -> Result<(), WinError> {
         }
         state.begin_update_check(false);
     }
+    if !assisted {
+        crate::platform::whats_new::show_after_update();
+    }
     if !assisted
         && Settings::music_overlay()
         && let Err(error) = crate::platform::music::start()

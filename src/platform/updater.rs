@@ -85,6 +85,15 @@ impl UpdateInfo {
     }
 }
 
+/// The version of this program, with the number of its beta.
+pub fn current_version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match option_env!("KGEN_RELEASE_TAG").and_then(release_order) {
+        Some(ReleaseOrder::Beta(run, _)) => format!("{version} beta {run}"),
+        _ => version.to_owned(),
+    }
+}
+
 pub enum UpdateEvent {
     CheckComplete(Result<Option<UpdateInfo>, String>),
     /// Without an installer the user cancelled the download.

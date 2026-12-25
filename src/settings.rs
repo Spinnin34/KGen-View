@@ -480,6 +480,20 @@ impl Settings {
         set_startup_entry(VIEWER_STARTUP, enabled, VIEWER_STARTUP_ARGUMENT)
     }
 
+    /// The build that ran last, to know what an update changed.
+    pub fn last_build() -> Option<String> {
+        read_string("LastBuild")
+    }
+
+    pub fn set_last_build(build: &str) {
+        write_string("LastBuild", build);
+    }
+
+    /// Every viewer saves its settings when it closes.
+    pub fn used_before() -> bool {
+        read_dword("Language").is_some()
+    }
+
     pub fn saved_language() -> Language {
         match read_dword("Language") {
             Some(1) => Language::English,

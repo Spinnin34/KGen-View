@@ -74,7 +74,7 @@ use windows::{
 use crate::{
     app::VIEWER_WINDOW_CLASS,
     i18n::Language,
-    platform::text::wide,
+    platform::{text::wide, whats_new},
     ui::{
         icons::render_icons,
         layout::PxRect,
@@ -281,6 +281,8 @@ const LAYERS: [&[u8]; 7] = [
     include_bytes!("../../resources/update-window/big.svg"),
     include_bytes!("../../resources/update-window/lines.svg"),
 ];
+/// The finished logo, without the grey parts.
+pub(super) const COLOURED_LAYERS: [&[u8]; 3] = [LAYERS[3], LAYERS[4], LAYERS[5]];
 const COLOURED: [f32; LAYERS.len()] = [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0];
 const LOOP_SECONDS: f32 = 4.2;
 
@@ -617,7 +619,7 @@ fn failure(language: Language) -> &'static str {
     )
 }
 
-fn scale(hwnd: HWND) -> f32 {
+pub(super) fn scale(hwnd: HWND) -> f32 {
     unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0
 }
 
@@ -629,6 +631,9 @@ impl HiddenViewers {
     /// and opens them again with their files, and a cancelled update shows
     /// them as they were.
     fn hide(updating: HWND) -> Self {
+        if let Ok(news) = unsafe { FindWindowW(whats_new::CLASS, None) } {
+            let _ = unsafe { PostMessageW(Some(news), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
         let mut found: Vec<HWND> = Vec::new();
         let _ = unsafe { EnumWindows(Some(collect_viewers), LPARAM(&raw mut found as isize)) };
         // A window with unsaved changes has to stay where the user sees it.
@@ -766,7 +771,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     LRESULT(0)
 }
 
-fn place(hwnd: HWND, area: RECT) {
+pub(super) fn place(hwnd: HWND, area: RECT) {
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     let corners = DWMWCP_ROUND;
     // 0x00BBGGRR

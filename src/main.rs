@@ -37,6 +37,15 @@ fn main() -> std::process::ExitCode {
         // The viewer goes on without the card when it fails.
         std::process::exit(platform::update_window::run(rest).unwrap_or(1));
     }
+    if let [first, since] = arguments.as_slice()
+        && first == platform::whats_new::ARGUMENT
+    {
+        if let Err(error) = platform::whats_new::run(since) {
+            eprintln!("{error}");
+            return std::process::ExitCode::FAILURE;
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     viewer();
     std::process::ExitCode::SUCCESS
 }
