@@ -161,7 +161,7 @@ pub fn show_after_update() {
     let previous = Settings::last_build();
     if !taken && previous.as_deref() != Some(build) {
         // Versions without this window did not write down their build.
-        let since = previous.or_else(|| Settings::used_before().then(|| "1".to_owned()));
+        let since = previous.or_else(|| Settings::used_before().then(|| "3".to_owned()));
         Settings::set_last_build(build);
         if let Some(since) = since
             && let Err(error) = open(&since)
@@ -280,7 +280,11 @@ impl News {
                 layout.GetMetrics(&mut metrics)?;
                 layout
             };
-            let top = if blocks.is_empty() { 16.0 } else { bottom + gap };
+            let top = if blocks.is_empty() {
+                16.0
+            } else {
+                bottom + gap
+            };
             bottom = top + metrics.height;
             blocks.push(Block {
                 kind,
