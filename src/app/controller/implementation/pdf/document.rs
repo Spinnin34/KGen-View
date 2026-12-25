@@ -35,6 +35,8 @@ fn read_pages(text: &str, count: usize) -> Option<(usize, usize)> {
 
 impl AppState {
     pub(in super::super) fn start_pdf(&mut self, path: PathBuf, generation: u64) {
+        // PDFium starts while the window takes its place.
+        self.pdf_service.open(generation, path.clone(), None);
         if std::mem::take(&mut self.startup_window_pending) {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_STARTUP_WINDOW) };
         }
@@ -55,7 +57,6 @@ impl AppState {
         self.active_path = Some(path.clone());
         self.loading_path = Some(path.clone());
         self.pdf = Some(PdfView::loading(path.clone(), generation));
-        self.pdf_service.open(generation, path.clone(), None);
         updater::register_restart(Some(&path), None);
         self.update_title();
         self.update_pdf_status();

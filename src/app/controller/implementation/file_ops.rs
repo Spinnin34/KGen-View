@@ -344,7 +344,6 @@ impl AppState {
         self.bitmaps.clear();
         self.fast_preview = None;
         self.fast_preview_bitmap = None;
-        self.fast_preview_ack_pending = false;
         self.fast_preview_started = None;
         self.final_preview_started = None;
         self.final_preview_generation = None;

@@ -46,6 +46,7 @@ impl AppState {
 
     pub(super) unsafe fn ensure_target(&mut self) -> Result<(), WinError> {
         if self.target.is_none() {
+            let _span = crate::diagnostics::Span::new("target_create");
             let mut client = RECT::default();
             unsafe { GetClientRect(self.hwnd, &mut client)? };
             let hwnd_properties = D2D1_HWND_RENDER_TARGET_PROPERTIES {
@@ -493,6 +494,7 @@ impl AppState {
             ZoomMode::Actual => Some(cmd::ACTUAL),
             ZoomMode::Custom => None,
         };
+        let chrome_started = crate::diagnostics::enabled().then(Instant::now);
         if self.pdf.is_none() {
             unsafe {
                 if self.chrome.beta_icons != self.settings.beta_icons {
@@ -533,7 +535,14 @@ impl AppState {
         if let Some(fonts) = self.chrome.fonts(layout.scale) {
             crate::ui::status::draw(&target, &layout, &status, self.settings.is_dark(), &fonts);
         }
-        if unsafe { target.EndDraw(None, None) }.is_err() {
+        if let Some(started) = chrome_started {
+            crate::diagnostics::elapsed("paint_chrome", started.elapsed());
+        }
+        let presented = {
+            let _span = crate::diagnostics::Span::new("paint_present");
+            unsafe { target.EndDraw(None, None) }
+        };
+        if presented.is_err() {
             self.target = None;
             self.end_fade();
             self.bitmaps.clear();
@@ -549,17 +558,8 @@ impl AppState {
             if self.pdf_is_moving() {
                 self.invalidate();
             }
-            if fast_preview_drawn {
-                if let Some(started) = self.fast_preview_started.take() {
-                    crate::diagnostics::elapsed("fast_preview_visible", started.elapsed());
-                }
-                if self.fast_preview_ack_pending
-                    && let Some(preview) = self.fast_preview.as_ref()
-                {
-                    self.loader
-                        .ack_fast_preview(preview.generation, &preview.path);
-                    self.fast_preview_ack_pending = false;
-                }
+            if fast_preview_drawn && let Some(started) = self.fast_preview_started.take() {
+                crate::diagnostics::elapsed("fast_preview_visible", started.elapsed());
             }
             if document_drawn
                 && self.final_preview_generation == Some(self.generation)

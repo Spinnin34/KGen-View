@@ -687,9 +687,11 @@ pub(super) unsafe extern "system" fn window_proc(
                     // A file that was incomplete or in use can be ready now.
                     state.failed_paths.clear();
                 }
-                state.loader.invalidate_prefetch();
-                state.cache.clear();
-                state.cache_bytes = 0;
+                if !event.started {
+                    state.loader.invalidate_prefetch();
+                    state.cache.clear();
+                    state.cache_bytes = 0;
+                }
                 if state.load_started.is_some() || unsafe { IsIconic(hwnd).as_bool() } {
                     // Nobody sees the list now. It is read again when it is needed.
                     state.folder_dirty = true;

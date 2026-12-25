@@ -92,6 +92,7 @@ fn worker(shared: &Shared, document: Document) -> Worker<'_> {
         document: Some(document),
         password: None,
         search: None,
+        places: None,
         prints: VecDeque::new(),
         nights: HashMap::new(),
     }
@@ -145,6 +146,43 @@ fn the_outline_keeps_its_levels_and_places() {
         list,
         [("Uno", 0, place(0, None)), ("Dos", 1, place(2, Some(50.0)))]
     );
+}
+
+#[test]
+fn the_height_of_the_bookmarks_arrives_after_the_document() {
+    let Some(sample) = Sample::new("places") else {
+        return;
+    };
+    let shared = shared();
+    let mut worker = worker(&shared, sample.open().0);
+    let path = sample.0.clone();
+    worker.handle(
+        0,
+        PdfCommand::Open {
+            path,
+            password: None,
+        },
+    );
+    while worker.places.is_some() {
+        worker.places_step();
+    }
+    let mut events = super::super::lock(&shared.results);
+    let (
+        _,
+        PdfEvent::Opened {
+            result: Ok(info), ..
+        },
+    ) = events.remove(0)
+    else {
+        panic!("the document did not open");
+    };
+    let targets: Vec<_> = info.bookmarks.iter().map(|item| item.target).collect();
+    let page = |page| Some(PdfTarget { page, y: None });
+    assert_eq!(targets, [page(0), page(2)]);
+    let (_, PdfEvent::BookmarkPlaces(places)) = events.remove(0) else {
+        panic!("the places did not arrive");
+    };
+    assert_eq!(places, [None, Some(50.0)]);
 }
 
 #[test]

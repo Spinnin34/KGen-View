@@ -27,6 +27,8 @@ use windows::{
 pub(super) struct FolderEvent {
     pub folder: PathBuf,
     pub supported: bool,
+    /// The watch has just begun: files can have changed before it, but none is known to.
+    pub started: bool,
 }
 pub(super) struct FolderWatcher {
     pending: Arc<Mutex<Option<Option<PathBuf>>>>,
@@ -180,8 +182,12 @@ impl FolderWatcher {
                     let mut dirty: Option<Instant> = None;
                     let mut gathering = QUIET_TIME;
                     let mut published: Option<Instant> = None;
-                    let publish = |folder: PathBuf, supported: bool| {
-                        if results.publish(FolderEvent { folder, supported }) {
+                    let publish = |folder: PathBuf, supported: bool, started: bool| {
+                        if results.publish(FolderEvent {
+                            folder,
+                            supported,
+                            started,
+                        }) {
                             let _ = unsafe {
                                 PostMessageW(
                                     Some(HWND(hwnd as *mut _)),
@@ -218,9 +224,9 @@ impl FolderWatcher {
                                     match Watch::open(path) {
                                         Ok(opened) => {
                                             watch = Some(opened);
-                                            publish(path.clone(), true);
+                                            publish(path.clone(), true, true);
                                         }
-                                        Err(_) => publish(path.clone(), false),
+                                        Err(_) => publish(path.clone(), false, false),
                                     }
                                 }
                             }
@@ -230,7 +236,7 @@ impl FolderWatcher {
                                 if active.arm().is_err() {
                                     watch = None;
                                     if let Some(path) = &folder {
-                                        publish(path.clone(), false);
+                                        publish(path.clone(), false, false);
                                     }
                                 }
                                 if dirty.is_none() {
@@ -245,12 +251,12 @@ impl FolderWatcher {
                             if dirty.take().is_some()
                                 && let Some(path) = &folder
                             {
-                                publish(path.clone(), watch.is_some());
+                                publish(path.clone(), watch.is_some(), false);
                                 published = Some(Instant::now());
                             }
                         } else {
                             if let Some(path) = &folder {
-                                publish(path.clone(), false);
+                                publish(path.clone(), false, false);
                             }
                             break;
                         }

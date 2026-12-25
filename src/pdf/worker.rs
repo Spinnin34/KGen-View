@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, PoisonError,
-        mpsc::{Receiver, TryRecvError},
+        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
     },
     time::{Duration, Instant},
 };
@@ -48,6 +48,10 @@ const MAX_FIELD_BYTES: usize = 32_768;
 const MAX_BOOKMARKS: usize = 5000;
 const MAX_MATCHES: usize = 5000;
 const EXPORT_DPI: f32 = 200.0;
+/// How long the bookmarks wait for the first page to be asked for.
+const FIRST_PAGE_WAIT: Duration = Duration::from_millis(500);
+/// Long tasks go in steps of this length, so new orders do not wait.
+const STEP: Duration = Duration::from_millis(15);
 
 /// PDFium work outside the reader: the tools of the assistant and of the console.
 #[path = "ops.rs"]
@@ -56,6 +60,24 @@ pub(crate) mod ops;
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 
 type Document = PdfDocument<'static>;
+
+/// Bookmarks whose height in the page is not known yet. PDFium has to load each
+/// page for that, which takes seconds in a long book.
+struct PlacesJob {
+    generation: u64,
+    pending: VecDeque<Option<RawPlace>>,
+    places: Vec<Option<f32>>,
+    /// The first page goes before the bookmarks.
+    page_shown: bool,
+}
+
+/// A place in the coordinates of the file.
+#[derive(Clone, Copy)]
+struct RawPlace {
+    page: usize,
+    x: Option<f32>,
+    y: f32,
+}
 
 struct SearchJob {
     generation: u64,
@@ -72,15 +94,28 @@ pub(super) fn run(receiver: &Receiver<(u64, PdfCommand)>, shared: &Shared) {
         document: None,
         password: None,
         search: None,
+        places: None,
         prints: VecDeque::new(),
         nights: HashMap::new(),
     };
     loop {
         // Orders go first, then what is on screen, and the long tasks fill the gaps.
-        let command = if worker.idle() {
-            receiver.recv().map_err(|_| TryRecvError::Disconnected)
-        } else {
+        let command = if !worker.idle() {
             receiver.try_recv()
+        } else {
+            match &mut worker.places {
+                None => receiver.recv().map_err(|_| TryRecvError::Disconnected),
+                Some(job) if job.page_shown => receiver.try_recv(),
+                Some(job) => receiver
+                    .recv_timeout(FIRST_PAGE_WAIT)
+                    .map_err(|error| match error {
+                        RecvTimeoutError::Timeout => {
+                            job.page_shown = true;
+                            TryRecvError::Empty
+                        }
+                        RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
+                    }),
+            }
         };
         match command {
             Ok((_, PdfCommand::Stop)) | Err(TryRecvError::Disconnected) => break,
@@ -94,8 +129,10 @@ pub(super) fn run(receiver: &Receiver<(u64, PdfCommand)>, shared: &Shared) {
             worker.draw(wanted);
         } else if worker.search.is_some() {
             worker.search_step();
-        } else {
+        } else if !worker.prints.is_empty() {
             worker.print_step();
+        } else {
+            worker.places_step();
         }
     }
     while !worker.prints.is_empty() {
@@ -108,6 +145,7 @@ struct Worker<'a> {
     document: Option<Document>,
     password: Option<String>,
     search: Option<SearchJob>,
+    places: Option<PlacesJob>,
     prints: VecDeque<PrintJob>,
     /// How the pages change for the night mode.
     nights: HashMap<usize, NightPage>,
@@ -128,6 +166,7 @@ impl Worker<'_> {
 
     fn close(&mut self) {
         self.search = None;
+        self.places = None;
         self.nights.clear();
         // Pages that still have to be printed keep the document open.
         let document = self.document.take();
@@ -147,9 +186,15 @@ impl Worker<'_> {
         let event = match command {
             PdfCommand::Open { path, password } => {
                 self.close();
-                match open_document(&path, password.as_deref()) {
-                    Ok((document, info)) => {
+                match open_quickly(&path, password.as_deref()) {
+                    Ok((document, info, pending)) => {
                         self.document = Some(document);
+                        self.places = pending.iter().any(Option::is_some).then(|| PlacesJob {
+                            generation,
+                            places: Vec::with_capacity(pending.len()),
+                            pending: pending.into(),
+                            page_shown: false,
+                        });
                         self.password = password;
                         PdfEvent::Opened {
                             result: Ok(Box::new(info)),
@@ -313,6 +358,30 @@ impl Worker<'_> {
             },
         };
         self.shared.publish(generation, event);
+        if let Some(job) = &mut self.places
+            && let Wanted::Raster(_) = wanted
+        {
+            job.page_shown = true;
+        }
+    }
+
+    fn places_step(&mut self) {
+        let (Some(job), Some(document)) = (self.places.as_mut(), self.document.as_ref()) else {
+            self.places = None;
+            return;
+        };
+        let started = Instant::now();
+        while started.elapsed() < STEP {
+            let Some(raw) = job.pending.pop_front() else {
+                let (generation, places) = (job.generation, std::mem::take(&mut job.places));
+                self.places = None;
+                self.shared
+                    .publish(generation, PdfEvent::BookmarkPlaces(places));
+                return;
+            };
+            job.places
+                .push(raw.and_then(|raw| place_height(document, raw)));
+        }
     }
 
     fn search_step(&mut self) {
@@ -330,7 +399,7 @@ impl Worker<'_> {
             let found = page_matches(document, page, &job.needle).unwrap_or_default();
             job.found += found.len();
             matches.extend(found);
-            if started.elapsed() > Duration::from_millis(15) {
+            if started.elapsed() > STEP {
                 break;
             }
         }
@@ -417,10 +486,24 @@ fn engine() -> Result<&'static Pdfium, String> {
         .ok_or_else(|| "No se pudo inicializar el motor PDFium.".to_owned())
 }
 
+/// Opens the document with everything about it.
 fn open_document(
     path: &Path,
     password: Option<&str>,
 ) -> Result<(Document, PdfOpenInfo), (String, bool)> {
+    let (document, mut info, pending) = open_quickly(path, password)?;
+    for (bookmark, raw) in info.bookmarks.iter_mut().zip(pending) {
+        if let (Some(target), Some(raw)) = (&mut bookmark.target, raw) {
+            target.y = place_height(&document, raw);
+        }
+    }
+    Ok((document, info))
+}
+
+type OpenedQuickly = (Document, PdfOpenInfo, Vec<Option<RawPlace>>);
+
+/// Opens the document without the height of the bookmarks, which comes apart.
+fn open_quickly(path: &Path, password: Option<&str>) -> Result<OpenedQuickly, (String, bool)> {
     // This module writes its messages in Spanish.
     let explain = |error: &str| open_failure::explain(path, error, Language::Spanish);
     let file_size = fs::metadata(path)
@@ -472,18 +555,21 @@ fn open_document(
                 })
         })
         .collect();
+    let (bookmarks, places) = bookmarks(&document);
     let info = PdfOpenInfo {
         path: path.to_path_buf(),
         file_size,
         pages: page_sizes,
-        bookmarks: bookmarks(&document),
+        bookmarks,
         metadata: metadata(&document),
     };
-    Ok((document, info))
+    Ok((document, info, places))
 }
 
-fn bookmarks(document: &Document) -> Vec<PdfBookmark> {
+/// The bookmarks and, for each one, the place that is still in the coordinates of the file.
+fn bookmarks(document: &Document) -> (Vec<PdfBookmark>, Vec<Option<RawPlace>>) {
     let mut list = Vec::new();
+    let mut places = Vec::new();
     // Damaged documents can have cycles.
     let mut seen = HashSet::new();
     let mut pending: Vec<(Bookmark<'_>, usize)> = document
@@ -498,14 +584,15 @@ fn bookmarks(document: &Document) -> Vec<PdfBookmark> {
         }
         let target = bookmark
             .destination()
-            .and_then(|destination| target(document, &destination));
+            .and_then(|destination| raw_target(document, &destination));
+        places.push(target.and_then(|(_, place)| place));
         list.push(PdfBookmark {
             title: limit_string(
                 bookmark.title().unwrap_or_default().trim().to_owned(),
                 MAX_LABEL_BYTES,
             ),
             depth,
-            target,
+            target: target.map(|(page, _)| PdfTarget { page, y: None }),
         });
         if let Some(next) = bookmark.next_sibling() {
             pending.push((next, depth));
@@ -514,10 +601,22 @@ fn bookmarks(document: &Document) -> Vec<PdfBookmark> {
             pending.push((child, depth + 1));
         }
     }
-    list
+    (list, places)
 }
 
 fn target(document: &Document, destination: &PdfDestination<'_>) -> Option<PdfTarget> {
+    let (page, place) = raw_target(document, destination)?;
+    Some(PdfTarget {
+        page,
+        y: place.and_then(|place| place_height(document, place)),
+    })
+}
+
+/// The page of a destination and the place in it, without loading the page.
+fn raw_target(
+    document: &Document,
+    destination: &PdfDestination<'_>,
+) -> Option<(usize, Option<RawPlace>)> {
     let index = destination.page_index().ok()?;
     let page = usize::try_from(index).ok()?;
     if index >= document.pages().len() {
@@ -529,13 +628,20 @@ fn target(document: &Document, destination: &PdfDestination<'_>) -> Option<PdfTa
         | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(y) => (None, y),
         _ => (None, None),
     };
-    let y = y.and_then(|y| {
-        let page = document.pages().get(index).ok()?;
-        let space = page_space(&page);
-        let x = x.map_or(space.origin.0, |x| x.value);
-        Some(space.point(x, y.value).1.max(0.0))
+    let place = y.map(|y| RawPlace {
+        page,
+        x: x.map(|x| x.value),
+        y: y.value,
     });
-    Some(PdfTarget { page, y })
+    Some((page, place))
+}
+
+/// The height of a place in display space.
+fn place_height(document: &Document, place: RawPlace) -> Option<f32> {
+    let page = get_page(document, place.page).ok()?;
+    let space = page_space(&page);
+    let x = place.x.unwrap_or(space.origin.0);
+    Some(space.point(x, place.y).1.max(0.0))
 }
 
 fn metadata(document: &Document) -> PdfMetadata {

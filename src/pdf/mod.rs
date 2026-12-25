@@ -253,6 +253,8 @@ pub(crate) enum PdfEvent {
         result: Result<Box<PdfOpenInfo>, String>,
         needs_password: bool,
     },
+    /// The height of each bookmark in its page, once the document is on screen.
+    BookmarkPlaces(Vec<Option<f32>>),
     Rendered {
         request: RasterRequest,
         result: Result<Pixels, String>,

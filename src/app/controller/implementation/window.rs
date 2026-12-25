@@ -164,13 +164,20 @@ fn open(assistant: Option<crate::mcp::viewer::Inbox>) -> Result<(), WinError> {
         state.begin_update_check(false);
     }
     if !assisted {
-        crate::platform::whats_new::show_after_update();
-    }
-    if !assisted
-        && Settings::music_overlay()
-        && let Err(error) = crate::platform::music::start()
-    {
-        eprintln!("KGen View could not start the music overlay: {error}");
+        // Starting other processes must not delay the first image.
+        let starter = std::thread::Builder::new()
+            .name("kgen-companions".into())
+            .spawn(|| {
+                crate::platform::whats_new::show_after_update();
+                if Settings::music_overlay()
+                    && let Err(error) = crate::platform::music::start()
+                {
+                    eprintln!("KGen View could not start the music overlay: {error}");
+                }
+            });
+        if let Err(error) = starter {
+            eprintln!("KGen View could not start the companion windows: {error}");
+        }
     }
     if capture_enabled {
         // Starting the resident process can take seconds on a busy PC. The window

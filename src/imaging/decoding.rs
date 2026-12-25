@@ -162,6 +162,7 @@ impl ImageDocument {
 
     pub fn decode_prefetch_cancellable(
         path: &Path,
+        size: (u32, u32),
         should_cancel: &impl Fn() -> bool,
         factory: Option<&IWICImagingFactory>,
     ) -> Option<ImageResult<Self>> {
@@ -172,7 +173,7 @@ impl ImageDocument {
         if !prefetch_source_supported(path, file_size) {
             return None;
         }
-        let mut request = DecodeRequest::prefetch_preview();
+        let mut request = DecodeRequest::prefetch_preview(size);
         request.max_bytes = MAX_PREFETCH_DECODE_BYTES as usize;
         Some(Self::decode_request(path, should_cancel, factory, &request))
     }

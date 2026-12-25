@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError, Weak,
@@ -9,6 +10,8 @@ use std::{
     },
     time::SystemTime,
 };
+
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TEMPORARY;
 
 use crate::{
     catalog::{is_supported, natural_cmp},
@@ -98,7 +101,7 @@ impl ArchiveSession {
         }
         let file = File::open(source_path).map_err(ImageError::from)?;
         let source_stamp = file_stamp(&file.metadata().map_err(ImageError::from)?);
-        let mut archive = zip::ZipArchive::new(file)
+        let archive = zip::ZipArchive::new(file)
             .map_err(|error| archive_error(language, &error.to_string()))?;
         if archive.len() > MAX_ARCHIVE_ENTRIES {
             return Err(localized_error(
@@ -113,7 +116,9 @@ impl ArchiveSession {
             if should_cancel() {
                 return Err(ImageError("Carga cancelada.".into()));
             }
-            let Ok(file) = archive.by_index_raw(index) else {
+            // The central directory already has the name and the size. Opening each
+            // member would also read its local header from the disk.
+            let Ok(file) = archive.by_index_data(index) else {
                 continue;
             };
             if file.is_dir() {
@@ -408,6 +413,8 @@ impl ArchiveMemberRef {
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
+            // Windows keeps it in memory instead of hurrying to write it to the disk.
+            .attributes(FILE_ATTRIBUTE_TEMPORARY.0)
             .open(partial_path)
             .map_err(ImageError::from)?;
         let mut image_bytes = 0u64;

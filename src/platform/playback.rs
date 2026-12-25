@@ -185,6 +185,9 @@ impl Playback {
                 let owner = HWND(owner as *mut c_void);
                 let surface = HWND(surface as *mut c_void);
                 let mut player: Option<Player> = None;
+                // The engine starts while the window prepares its controls. An error
+                // comes again, and is shown, when the video opens.
+                let mut prepared = Player::create(surface, false).ok();
                 let mut generation = 0;
                 let mut previous = None;
                 let mut audio_pending = false;
@@ -221,7 +224,13 @@ impl Playback {
                             previous = None;
                             details = None;
                             opening_until = None;
-                            match Player::open(player.take(), surface, &path, preferences, false) {
+                            match Player::open(
+                                player.take().or_else(|| prepared.take()),
+                                surface,
+                                &path,
+                                preferences,
+                                false,
+                            ) {
                                 Ok(opened) => {
                                     player = Some(opened);
                                     audio_pending = true;
@@ -252,6 +261,7 @@ impl Playback {
                             if requested == latest.load(Ordering::Acquire) =>
                         {
                             player = None;
+                            prepared = None;
                             previous = None;
                             details = None;
                         }
@@ -317,7 +327,7 @@ impl Playback {
                 }
                 // Win32 must keep the render HWND alive until LibVLC has
                 // finished stopping its video output.
-                drop(player);
+                drop((player, prepared));
                 unsafe {
                     let _ = PostMessageW(Some(owner), WM_PLAYBACK_CLOSED, WPARAM(0), LPARAM(0));
                 }

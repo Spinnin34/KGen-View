@@ -100,14 +100,14 @@ impl AppState {
         self.first_visible_recorded = false;
         self.fast_preview = None;
         self.fast_preview_bitmap = None;
-        self.fast_preview_ack_pending = false;
         self.fast_preview_started = None;
         self.final_preview_started = Some(started);
         self.final_preview_generation = None;
         let generation = self.generation;
         // Invalidate active/queued background work even when this target is
         // already cached and no replacement decode or catalog scan is needed.
-        self.loader.invalidate(generation);
+        // Only the look-ahead of this same image goes on.
+        self.loader.invalidate_for(generation, &path);
         self.catalog_loader.invalidate(generation);
         self.pending_catalog = None;
         self.deferred_load_error = None;
@@ -229,11 +229,19 @@ impl AppState {
         }
 
         let cached_index = self.cache.iter().position(|(cached, _)| *cached == path);
-        let cached_document = cached_index.map(|index| {
-            let (_, document) = self.cache.remove(index);
-            self.cache_bytes = self.cache_bytes.saturating_sub(document_bytes(&document));
-            document
-        });
+        let cached_document = cached_index
+            .map(|index| {
+                let (_, document) = self.cache.remove(index);
+                self.cache_bytes = self.cache_bytes.saturating_sub(document_bytes(&document));
+                document
+            })
+            // Images already seen stay longer than the ones decoded ahead.
+            .filter(|document| {
+                document
+                    .source
+                    .as_ref()
+                    .is_none_or(|source| source.verify().is_ok())
+            });
         if let Some(document) = cached_document {
             self.load_time_ms = 0;
             self.first_visible_cache_hit = true;
@@ -275,8 +283,6 @@ impl AppState {
         }
         if self.fades() || self.holds_page() {
             // The previous image stays until it can fade into the new one.
-            self.loader
-                .ack_fast_preview(payload.generation, &payload.path);
             return;
         }
         self.fast_preview_bitmap = None;
@@ -285,7 +291,6 @@ impl AppState {
             self.first_visible = self.load_started;
         }
         self.fast_preview_started = Some(payload.queued_at);
-        self.fast_preview_ack_pending = true;
         self.fast_preview = Some(payload);
         self.bitmap_dirty = true;
         unsafe {
@@ -301,7 +306,6 @@ impl AppState {
         self.loading_path = None;
         self.fast_preview = None;
         self.fast_preview_bitmap = None;
-        self.fast_preview_ack_pending = false;
         self.fast_preview_started = None;
         self.final_preview_generation = None;
         let LoadPayload {
@@ -393,13 +397,16 @@ impl AppState {
                     catalog.set_active_index(index);
                 }
                 self.remote_preview_only = is_remote_preview;
-                self.active_path = Some(path.clone());
+                let left = self.active_path.replace(path.clone());
                 self.begin_fade();
                 let (width, height) = document.view_dimensions();
                 self.center = (width as f32 / 2.0, height as f32 / 2.0);
                 self.requested_page = document.frame_index;
-                self.document = Some(document);
+                let previous = self.document.replace(document);
                 self.retain_active_archive_session();
+                if let (Some(left), Some(previous)) = (left, previous) {
+                    self.keep_seen_image(left, previous);
+                }
                 self.refresh_restart_registration();
                 self.remember_page();
                 self.refresh_spread();
@@ -634,13 +641,17 @@ impl AppState {
         if unsafe { IsIconic(self.hwnd).as_bool() } || self.remote_catalog.is_some() {
             return;
         }
-        // Keep four bounded previews ready in the current direction. Four
-        // 1920x1080 BGRA previews fit inside the dedicated 32 MiB cache.
-        let direction = if self.navigation_direction < 0 { -1 } else { 1 };
-        let candidates: Vec<DecodeTarget> = (1..=4)
-            .map(|step| direction * step)
-            .filter_map(|offset| self.upcoming_image(offset))
-            .filter(|path| self.active_path.as_ref() != Some(path))
+        // As many as fit: the last ones would push out the first.
+        let shown = self.document.as_ref().map_or(1, document_bytes).max(1);
+        let room = (crate::resources::PREFETCH_CACHE_LIMIT / shown).max(1);
+        let mut upcoming: Vec<PathBuf> = Vec::new();
+        for path in self.nearby_images().take(room) {
+            if self.active_path.as_ref() != Some(&path) && !upcoming.contains(&path) {
+                upcoming.push(path);
+            }
+        }
+        let candidates: Vec<DecodeTarget> = upcoming
+            .into_iter()
             .filter(|path| !self.cache.iter().any(|(cached, _)| cached == path))
             .filter_map(|path| {
                 let archive_member = self
@@ -659,8 +670,37 @@ impl AppState {
                 })
             })
             .collect();
-        self.loader
-            .submit_prefetch(self.generation, candidates, self.hwnd, self.lang());
+        self.loader.submit_prefetch(
+            self.generation,
+            candidates,
+            self.opening_preview_target(),
+            self.hwnd,
+            self.lang(),
+        );
+    }
+
+    /// The images that navigation can reach next, the most likely first.
+    fn nearby_images(&self) -> impl Iterator<Item = PathBuf> {
+        let direction = if self.navigation_direction < 0 { -1 } else { 1 };
+        [1, 2, -1, 3]
+            .into_iter()
+            .filter_map(move |step: isize| self.upcoming_image(step * direction))
+    }
+
+    /// Going back to the image that was on screen must not decode it again.
+    fn keep_seen_image(&mut self, path: PathBuf, document: ImageDocument) {
+        let (width, height) = document.view_dimensions();
+        if self.active_path.as_ref() != Some(&path)
+            && self.remote_catalog.is_none()
+            && !document.dirty
+            && !document.metadata_dirty
+            && document.revision == 0
+            && document.frame_count() == 1
+            && document.rendered_region == (0, 0, width, height)
+            && self.nearby_images().any(|near| near == path)
+        {
+            self.cache_document(path, document);
+        }
     }
 
     pub(super) fn accept_prefetch(&mut self, payload: PrefetchPayload) {
@@ -675,6 +715,9 @@ impl AppState {
         self.cache_document(payload.path, document);
         if self.cache.iter().any(|(cached, _)| cached == &path) {
             crate::diagnostics::event("prefetch_cache_insert");
+        } else {
+            // The next ones are even less likely to fit.
+            self.loader.invalidate_prefetch();
         }
     }
 
@@ -728,11 +771,28 @@ impl AppState {
         if bytes > MAX_DOCUMENT_CACHE_BYTES {
             return;
         }
+        let nearby: Vec<_> = self.nearby_images().collect();
+        let distance = |path: &Path| {
+            nearby
+                .iter()
+                .position(|near| near == path)
+                .unwrap_or(nearby.len())
+        };
         while self.cache.len() >= 8 || self.cache_bytes + bytes > MAX_TOTAL_CACHE_BYTES {
-            if self.cache.is_empty() {
+            let Some((index, farthest)) = self
+                .cache
+                .iter()
+                .enumerate()
+                .map(|(index, (cached, _))| (index, distance(cached)))
+                .rev()
+                .max_by_key(|&(_, distance)| distance)
+            else {
                 break;
+            };
+            if farthest < distance(&path) {
+                return;
             }
-            let evicted = self.cache.remove(0);
+            let evicted = self.cache.remove(index);
             self.cache_bytes = self.cache_bytes.saturating_sub(document_bytes(&evicted.1));
             drop(evicted);
         }

@@ -31,10 +31,10 @@ impl DecodeRequest {
             ..Self::original(0)
         }
     }
-    pub fn prefetch_preview() -> Self {
+    pub fn prefetch_preview(target: (u32, u32)) -> Self {
         Self {
             prefetch_only: true,
-            ..Self::preview((1920, 1080))
+            ..Self::preview(target)
         }
     }
     pub fn layout(&self, original: (u32, u32)) -> ViewLayout {

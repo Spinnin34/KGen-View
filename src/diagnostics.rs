@@ -40,24 +40,48 @@ pub fn enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("KGEN_PERF").is_some_and(|value| value != "0"))
 }
 
+/// Writes in another thread: a slow console or file must not change the times.
+fn report(line: String) {
+    use std::{
+        io::Write,
+        sync::mpsc::{Sender, channel},
+    };
+    static LINES: OnceLock<Option<Sender<String>>> = OnceLock::new();
+    let lines = LINES.get_or_init(|| {
+        let (sender, receiver) = channel::<String>();
+        std::thread::Builder::new()
+            .name("kgen-perf".into())
+            .spawn(move || {
+                for line in receiver {
+                    let _ = std::io::stderr().write_all(line.as_bytes());
+                }
+            })
+            .ok()
+            .map(|_| sender)
+    });
+    if let Some(lines) = lines {
+        let _ = lines.send(line);
+    }
+}
+
 pub fn elapsed(stage: &str, duration: Duration) {
     if enabled() {
-        eprintln!(
-            "KGEN_PERF stage={stage} ms={:.3} cpu_bytes={} cpu_peak={}",
+        report(format!(
+            "KGEN_PERF stage={stage} ms={:.3} cpu_bytes={} cpu_peak={}\n",
             duration.as_secs_f64() * 1000.0,
             crate::resources::cpu_budget().used(),
             crate::resources::cpu_budget().peak()
-        );
+        ));
     }
 }
 
 pub fn event(name: &str) {
     if enabled() {
-        eprintln!(
-            "KGEN_PERF event={name} cpu_bytes={} cpu_peak={}",
+        report(format!(
+            "KGEN_PERF event={name} cpu_bytes={} cpu_peak={}\n",
             crate::resources::cpu_budget().used(),
             crate::resources::cpu_budget().peak()
-        );
+        ));
     }
 }
 

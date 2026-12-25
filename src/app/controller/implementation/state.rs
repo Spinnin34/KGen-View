@@ -11,7 +11,6 @@ impl AppState {
             document: None,
             fast_preview: None,
             fast_preview_bitmap: None,
-            fast_preview_ack_pending: false,
             video: None,
             pdf: None,
             export_formats: None,

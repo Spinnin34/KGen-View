@@ -298,7 +298,6 @@ struct AppState {
     document: Option<ImageDocument>,
     fast_preview: Option<FastPreviewPayload>,
     fast_preview_bitmap: Option<FastPreviewBitmap>,
-    fast_preview_ack_pending: bool,
     video: Option<Box<implementation::VideoView>>,
     pdf: Option<implementation::PdfView>,
     export_formats: Option<Vec<crate::imaging::ExportFormat>>,

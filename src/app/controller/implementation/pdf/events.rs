@@ -90,6 +90,13 @@ impl AppState {
                     self.show_error(&error);
                 }
             }
+            PdfEvent::BookmarkPlaces(places) => {
+                for (bookmark, y) in view.info.bookmarks.iter_mut().zip(places) {
+                    if let Some(target) = &mut bookmark.target {
+                        target.y = y;
+                    }
+                }
+            }
             PdfEvent::Rendered { request, result } => {
                 let error = match result {
                     Ok(pixels) => view.rasters.insert(request, pixels).err(),

@@ -21,6 +21,22 @@ pub(super) fn visible_region(
     ((l, t, r, b), (shown(r - l), shown(b - t)))
 }
 
+/// Whether decoding the file again would give the pixels that are already here.
+/// Smaller sizes are decoded again, since the codec reduces better than the screen.
+fn shows_every_pixel(document: &ImageDocument, zoom: f32) -> bool {
+    let (width, height) = document.view_dimensions();
+    let frame = document.current_frame();
+    let enough = |have: u32, full: u32| {
+        let shown = (full as f32 * zoom.min(1.0)).ceil() as u32;
+        have.abs_diff(shown) <= 1
+    };
+    document.revision == 0
+        && !document.dirty
+        && document.rendered_region == (0, 0, width, height)
+        && enough(frame.width, width)
+        && enough(frame.height, height)
+}
+
 impl AppState {
     /// How the history names an image. Remote images only have temporary files.
     fn history_item(&self, path: &Path) -> Option<Item> {
@@ -157,6 +173,12 @@ impl AppState {
             return;
         }
         self.view_key = Some(key);
+        if self.requested_page == document.frame_index && shows_every_pixel(document, self.zoom) {
+            // A result still on its way is for a view that is no longer on screen.
+            self.view_request = self.view_request.wrapping_add(1);
+            self.view_pending = false;
+            return;
+        }
         let mut request = DecodeRequest::preview(target);
         request.page = self.requested_page;
         request.region = Some((l, t, r, b));
@@ -254,4 +276,18 @@ impl AppState {
             }
         }
     }
+}
+
+#[test]
+fn pixels_already_in_memory_are_not_decoded_again() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/kgen-view-logo.png");
+    let mut full = ImageDocument::decode(&path).unwrap();
+    assert!(shows_every_pixel(&full, 1.0) && shows_every_pixel(&full, 4.0));
+    assert!(!shows_every_pixel(&full, 0.25), "reducing needs the codec");
+    let request = DecodeRequest::preview((64, 64));
+    let small = ImageDocument::decode_request(&path, &|| false, None, &request).unwrap();
+    let zoom = 64.0 / small.view_dimensions().0.max(small.view_dimensions().1) as f32;
+    assert!(shows_every_pixel(&small, zoom) && !shows_every_pixel(&small, 1.0));
+    full.revision = 1;
+    assert!(!shows_every_pixel(&full, 1.0));
 }
