@@ -4,6 +4,7 @@
 pub mod clipboard;
 pub use image_tools::conversion_dialog;
 pub mod explorer;
+pub(crate) mod first_run;
 pub mod image_tools;
 pub mod menu;
 pub(crate) mod music;

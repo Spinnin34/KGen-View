@@ -20,6 +20,8 @@ use crate::{
 
 const KEY: &str = "Software\\KGenView";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const CAPTURE_STARTUP: &str = "KGenViewCapture";
+const CAPTURE_STARTUP_ARGUMENT: &str = "--capture-background";
 const VIEWER_STARTUP: &str = "KGenView";
 const DEFAULT_IMAGE_API_URL: &str = "https://work.karmancos.space/api/v1/kgen/catalogs/";
 pub const VIEWER_STARTUP_ARGUMENT: &str = "--startup-viewer";
@@ -90,19 +92,27 @@ pub struct CaptureHotkey {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CaptureSettings {
+    /// The resident process, which serves both shortcuts.
     pub enabled: bool,
+    pub screenshots: bool,
+    pub recordings: bool,
     pub start_with_windows: bool,
     pub hotkey: CaptureHotkey,
     pub frozen: bool,
 }
 
 impl CaptureSettings {
+    const SCREENSHOTS: &str = "CaptureScreenshots";
+    const RECORDINGS: &str = "CaptureRecordings";
+
     pub fn load() -> Self {
         let defaults = CaptureHotkey::default();
         let key = read_dword("CaptureHotkeyKey");
         let modifiers = read_dword("CaptureHotkeyModifiers");
         Self {
             enabled: read_dword("CaptureEnabled").is_some_and(|value| value != 0),
+            screenshots: read_dword(Self::SCREENSHOTS) != Some(0),
+            recordings: read_dword(Self::RECORDINGS) != Some(0),
             start_with_windows: read_dword("CaptureStartup").is_some_and(|value| value != 0),
             hotkey: CaptureHotkey {
                 key: key
@@ -118,17 +128,39 @@ impl CaptureSettings {
     // windows. Only explicit capture commands write these values.
     pub fn set_enabled(enabled: bool) {
         write_dword("CaptureEnabled", u32::from(enabled));
-        if !enabled {
+        if enabled {
+            Self::set_shortcuts(true, true);
+        } else {
             Self::set_start_with_windows(false);
         }
     }
 
-    pub fn set_start_with_windows(enabled: bool) {
-        write_dword("CaptureStartup", u32::from(enabled));
-        let _ = set_startup_entry("KGenViewCapture", enabled, "--capture-background");
+    fn set_shortcuts(screenshots: bool, recordings: bool) {
+        write_dword(Self::SCREENSHOTS, u32::from(screenshots));
+        write_dword(Self::RECORDINGS, u32::from(recordings));
     }
 
+    /// The choice of the first installation. What is active also starts with
+    /// Windows, so that its shortcut always answers.
+    pub fn choose(screenshots: bool, recordings: bool) -> Result<(), String> {
+        let enabled = screenshots || recordings;
+        Self::set_enabled(enabled);
+        if enabled {
+            Self::set_shortcuts(screenshots, recordings);
+            write_dword("CaptureStartup", 1);
+            set_startup_entry(CAPTURE_STARTUP, true, CAPTURE_STARTUP_ARGUMENT)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_start_with_windows(enabled: bool) {
+        write_dword("CaptureStartup", u32::from(enabled));
+        let _ = set_startup_entry(CAPTURE_STARTUP, enabled, CAPTURE_STARTUP_ARGUMENT);
+    }
+
+    /// Choosing a shortcut also turns it on.
     pub fn set_hotkey(hotkey: CaptureHotkey) {
+        write_dword(Self::SCREENSHOTS, 1);
         write_dword("CaptureHotkeyKey", hotkey.key);
         write_dword("CaptureHotkeyModifiers", hotkey.modifiers);
     }

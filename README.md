@@ -163,7 +163,7 @@ Para conservar **Win + Mayús + S** incluso cuando Windows gestione la combinaci
 
 Si prefieres mantener la asociación de Windows, la bandeja ofrece **Usar los atajos en aplicaciones de administrador** con autorización temporal. Las pantallas seguras, los contenidos protegidos y algunos juegos en pantalla completa exclusiva pueden limitar las capturas. En juegos prueba el modo ventana sin bordes.
 
-KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen** de forma predeterminada. Puedes elegir otro destino en **Opciones → Carpeta de capturas**. El sonido de captura funciona incluso con los sonidos de interfaz desactivados. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado y viene desactivada. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas y grabación**.
+KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen** de forma predeterminada. Puedes elegir otro destino en **Opciones → Carpeta de capturas**. El sonido de captura funciona incluso con los sonidos de interfaz desactivados. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado; la configuración de la primera instalación la activa junto con las capturas o las grabaciones. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas y grabación**.
 
 ### Grabar la pantalla
 
@@ -264,6 +264,15 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 KGen comprueba GitHub al abrirse y cada cinco minutos mientras permanece abierto. Con la ventana minimizada no lo comprueba: lo hace al volver a ella. Si falla la conexión, vuelve a intentarlo a los 30 segundos y dobla la espera en cada fallo, hasta cinco minutos. También puedes usar **Opciones → Buscar actualizaciones**. Cada subida a `main` publica una beta y las etiquetas `vX.Y.Z` publican versiones estables. Si hay una versión nueva, pulsa el botón de descarga. Una ventana muestra las fases **Descargando**, **Instalando** e **Iniciando** hasta que se abre la versión nueva; cerrarla con Alt+F4 durante la descarga la cancela. Mientras tanto se ocultan las demás ventanas de KGen, salvo las que tengan cambios sin guardar; al terminar se vuelven a abrir con sus archivos y, si se cancela, reaparecen. La ventana muestra la descarga y la instalación a la mitad de su velocidad real, de modo que ambas duran el doble. Después de actualizar se abre una ventana de novedades con todos los cambios desde la versión anterior, aunque se hayan saltado varias; los textos van dentro del programa y no se descargan. En la copia instalada, KGen verifica el tamaño y el SHA-256 antes de abrir el instalador. En la versión portátil, el botón abre la publicación para descargar el ZIP.
 
 Activa **Opciones → Abrir KGen View al iniciar Windows** para abrir el visor al iniciar sesión en tu cuenta. Este ajuste es independiente de **Iniciar capturas con Windows**.
+
+La primera vez, el instalador abre una ventana como la de las actualizaciones, con el logo y la línea animados. Cada fase dura al menos 10 segundos, el doble de lo habitual en una actualización. El instalador ya contiene todos los archivos, así que no necesita conexión: durante **Descargando** los va extrayendo. Después da la bienvenida a Karmancos y permite elegir la configuración inicial:
+
+- **Activar capturas de pantalla** (`Win + Mayús + S`) y **Activar grabaciones** (`Win + Mayús + R`). Lo que actives también se inicia con Windows.
+- **Iniciar con Windows** abre el visor al iniciar sesión.
+- **Acceso directo en el escritorio**.
+- **Barra de música**, la única opción que viene desmarcada.
+
+**Empezar** guarda la elección y abre KGen View. Cerrar la ventana en ese paso con Alt+F4 deja el programa instalado sin activar ninguna opción. Si la ventana no puede terminar la instalación, se abre el instalador clásico. También aparece el clásico al reinstalar o al pasar cualquier parámetro, por ejemplo `/LANG=spanish`; permite elegir la carpeta y añadir `kgen-cli` al PATH.
 
 El instalador `KGenView-Setup-x64.exe` instala la aplicación en el perfil del usuario sin permisos de administrador y la ofrece en **Abrir con** para imágenes, ZIP, CBZ y formatos de vídeo como MP4, MKV, WebM, MOV y AVI.
 
@@ -395,7 +404,7 @@ Un asistente conectado puede leer los archivos locales que le indiques y recibe 
 
 ## Consola
 
-`kgen-cli.exe` ofrece la caja de herramientas sin abrir ventanas, salvo `update-demo` y `whats-new`. El instalador puede añadirla al PATH con la casilla **Poder usar kgen-cli desde cualquier carpeta**.
+`kgen-cli.exe` ofrece la caja de herramientas sin abrir ventanas, salvo `update-demo`, `install-demo` y `whats-new`. El instalador clásico puede añadirla al PATH con la casilla **Poder usar kgen-cli desde cualquier carpeta**.
 
 ```powershell
 kgen-cli
@@ -407,10 +416,11 @@ kgen-cli image ocr recibo.png
 kgen-cli pdf merge portada.pdf informe.pdf --output completo.pdf
 kgen-cli pdf fill formulario.pdf relleno.pdf "nombre=Ana López" acepto=true
 kgen-cli update-demo
+kgen-cli install-demo
 kgen-cli whats-new
 ```
 
-`update-demo` muestra la ventana de actualización sin descargar ni instalar nada. Cada fase dura 5 segundos; `kgen-cli update-demo 10` la alarga a 10. `whats-new` abre la ventana de novedades con el último cambio; `kgen-cli whats-new 5` muestra los cinco últimos.
+`update-demo` muestra la ventana de actualización sin descargar ni instalar nada. Cada fase dura 5 segundos; `kgen-cli update-demo 10` la alarga a 10. `install-demo` muestra la primera instalación completa, con la bienvenida y las opciones, sin instalar ni guardar nada; `kgen-cli install-demo 3` acorta cada fase a 3 segundos. `whats-new` abre la ventana de novedades con el último cambio; `kgen-cli whats-new 5` muestra los cinco últimos.
 
 `--json` devuelve el resultado en JSON para usarlo en scripts. El código de salida es 0 si todo va bien, 1 si falla la operación y 2 si la orden no es correcta. La ayuda está en inglés.
 

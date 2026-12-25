@@ -1008,7 +1008,7 @@ fn split_https_url(url: &str) -> Result<(&str, &str), String> {
         .ok_or_else(|| "La URL de GitHub no tiene una ruta válida.".to_string())
 }
 
-fn installed_executable() -> Option<PathBuf> {
+pub(super) fn installed_executable() -> Option<PathBuf> {
     let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\KGenView.exe");
     let mut size = 0u32;
     let first = unsafe {

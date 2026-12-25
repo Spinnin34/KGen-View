@@ -328,9 +328,12 @@ pub fn run_background() -> Result<(), String> {
     }
     .map_err(|error| error.to_string())?;
     let shortcut = capture.hotkey;
-    let reserved_shortcut = shortcut.key == 0x53 && shortcut.modifiers == 0x0c;
+    let reserved_shortcut =
+        capture.screenshots && shortcut.key == 0x53 && shortcut.modifiers == 0x0c;
     // A custom capture shortcut may already use the recording keys.
-    let records = !(shortcut.key == hook::RECORD_KEY && shortcut.modifiers == 0x0c);
+    let taken =
+        capture.screenshots && shortcut.key == hook::RECORD_KEY && shortcut.modifiers == 0x0c;
+    let records = capture.recordings && !taken;
     hook::configure(hwnd, reserved_shortcut, records);
     let keyboard = match hook::KeyboardHook::start(instance) {
         Ok(keyboard) => keyboard,
@@ -342,7 +345,7 @@ pub fn run_background() -> Result<(), String> {
             ));
         }
     };
-    if !reserved_shortcut {
+    if capture.screenshots && !reserved_shortcut {
         let modifiers = register_modifiers(shortcut.modifiers) | MOD_NOREPEAT;
         if let Err(error) =
             unsafe { RegisterHotKey(Some(hwnd), HOST_HOTKEY_ID, modifiers, shortcut.key) }

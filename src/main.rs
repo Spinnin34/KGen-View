@@ -37,6 +37,19 @@ fn main() -> std::process::ExitCode {
         // The viewer goes on without the card when it fails.
         std::process::exit(platform::update_window::run(rest).unwrap_or(1));
     }
+    if let Some((first, rest)) = arguments.split_first() {
+        if first == platform::first_run::ARGUMENT {
+            // The installer shows its classic pages when it fails.
+            std::process::exit(platform::first_run::run(rest).unwrap_or(1));
+        }
+        if first == platform::first_run::SETTINGS_ARGUMENT {
+            if let Err(error) = platform::first_run::save_choices(rest) {
+                app::fatal_error(&error);
+                return std::process::ExitCode::FAILURE;
+            }
+            return std::process::ExitCode::SUCCESS;
+        }
+    }
     if let [first, since] = arguments.as_slice()
         && first == platform::whats_new::ARGUMENT
     {

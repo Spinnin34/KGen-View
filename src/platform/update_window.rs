@@ -57,14 +57,14 @@ use windows::{
             HiDpi::GetDpiForWindow,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                ENDSESSION_CLOSEAPP, EnumWindows, FindWindowW, GetClassNameW, GetMessageW,
-                HTCAPTION, IDC_ARROW, IsIconic, IsWindowVisible, LoadCursorW, LoadIconW, MSG,
-                PostMessageW, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG, SW_HIDE,
-                SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
-                SendMessageTimeoutW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
-                ShowWindow, ShowWindowAsync, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-                WM_NCHITTEST, WM_PAINT, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW,
-                WS_POPUP,
+                ENDSESSION_CLOSEAPP, EnumWindows, FindWindowW, GetClassNameW, GetClientRect,
+                GetMessageW, HTCAPTION, IDC_ARROW, IsIconic, IsWindowVisible, LoadCursorW,
+                LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG,
+                SW_HIDE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, SWP_NOACTIVATE,
+                SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetTimer, SetWindowPos,
+                SetWindowTextW, ShowWindow, ShowWindowAsync, WM_APP, WM_CLOSE, WM_DESTROY,
+                WM_DPICHANGED, WM_NCHITTEST, WM_PAINT, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSW,
+                WS_EX_APPWINDOW, WS_POPUP,
             },
         },
     },
@@ -93,18 +93,19 @@ const WM_STEP: u32 = WM_APP + 2;
 const WM_FOLLOW: u32 = WM_APP + 3;
 const WM_VIEWER_GONE: u32 = WM_APP + 4;
 
-const WIDTH: f32 = 460.0;
-const HEIGHT: f32 = 270.0;
-const MARGIN: f32 = 44.0;
-const LOGO: f32 = 150.0;
-const BAR_TOP: f32 = 198.0;
-const BAR_HEIGHT: f32 = 4.0;
-const FRAME_MS: u32 = 15;
-const BACKGROUND: u32 = 0x0b0a0c;
-const TRACK: u32 = 0x2b292d;
-const ACCENT: u32 = 0xff5a1f;
-const INK: u32 = 0xf4efe8;
-const MUTED: u32 = 0x9d989d;
+pub(super) const WIDTH: f32 = 460.0;
+pub(super) const HEIGHT: f32 = 270.0;
+pub(super) const MARGIN: f32 = 44.0;
+pub(super) const LOGO: f32 = 150.0;
+pub(super) const LOGO_TOP: f32 = 24.0;
+pub(super) const BAR_TOP: f32 = 198.0;
+pub(super) const BAR_HEIGHT: f32 = 4.0;
+pub(super) const FRAME_MS: u32 = 15;
+pub(super) const BACKGROUND: u32 = 0x0b0a0c;
+pub(super) const TRACK: u32 = 0x2b292d;
+pub(super) const ACCENT: u32 = 0xff5a1f;
+pub(super) const INK: u32 = 0xf4efe8;
+pub(super) const MUTED: u32 = 0x9d989d;
 
 /// The installer closes every viewer, so a visible one is the new version.
 const START_TIMEOUT: Duration = Duration::from_secs(12);
@@ -203,14 +204,14 @@ pub fn demo(language: Language, phase: Duration) -> std::io::Result<()> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Phase {
+pub(super) enum Phase {
     Download,
     Install,
     Start,
 }
 
 impl Phase {
-    fn label(self, language: Language) -> &'static str {
+    pub(super) fn label(self, language: Language) -> &'static str {
         match self {
             Self::Download => language.pick("Descargando", "Downloading"),
             Self::Install => language.pick("Instalando", "Installing"),
@@ -221,14 +222,14 @@ impl Phase {
 
 /// The bar fills once per phase. It trails the real progress so that a phase
 /// that ends at once is still seen, and it never moves backwards.
-struct Progress {
+pub(super) struct Progress {
     real: (Phase, f32),
-    phase: Phase,
-    fill: f32,
+    pub(super) phase: Phase,
+    pub(super) fill: f32,
 }
 
 impl Progress {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             real: (Phase::Download, 0.0),
             phase: Phase::Download,
@@ -236,7 +237,7 @@ impl Progress {
         }
     }
 
-    fn report(&mut self, phase: Phase, fill: f32) {
+    pub(super) fn report(&mut self, phase: Phase, fill: f32) {
         let fill = fill.clamp(0.0, 1.0);
         if phase > self.real.0 {
             self.real = (phase, fill);
@@ -245,7 +246,7 @@ impl Progress {
         }
     }
 
-    fn advance(&mut self, seconds: f32) {
+    pub(super) fn advance(&mut self, seconds: f32) {
         if self.fill >= 1.0 && self.real.0 > self.phase {
             self.phase = match self.phase {
                 Phase::Download => Phase::Install,
@@ -267,12 +268,12 @@ impl Progress {
         }
     }
 
-    fn finished(&self) -> bool {
+    pub(super) fn finished(&self) -> bool {
         self.phase == Phase::Start && self.fill >= 1.0
     }
 }
 
-const LAYERS: [&[u8]; 7] = [
+pub(super) const LAYERS: [&[u8]; 7] = [
     include_bytes!("../../resources/update-window/card.svg"),
     include_bytes!("../../resources/update-window/grey-small.svg"),
     include_bytes!("../../resources/update-window/grey-big.svg"),
@@ -283,12 +284,12 @@ const LAYERS: [&[u8]; 7] = [
 ];
 /// The finished logo, without the grey parts.
 pub(super) const COLOURED_LAYERS: [&[u8]; 3] = [LAYERS[3], LAYERS[4], LAYERS[5]];
-const COLOURED: [f32; LAYERS.len()] = [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0];
+pub(super) const COLOURED: [f32; LAYERS.len()] = [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0];
 const LOOP_SECONDS: f32 = 4.2;
 
 /// Opacity of each layer: grey mountains, bare lines, grey again and then the
 /// colours, one part after the other.
-fn logo(seconds: f32) -> [f32; LAYERS.len()] {
+pub(super) fn logo(seconds: f32) -> [f32; LAYERS.len()] {
     let time = seconds.rem_euclid(LOOP_SECONDS);
     let ramp = |start: f32, length: f32| {
         let part = ((time - start) / length).clamp(0.0, 1.0);
@@ -308,12 +309,119 @@ fn logo(seconds: f32) -> [f32; LAYERS.len()] {
     ]
 }
 
-struct Surface {
-    target: ID2D1HwndRenderTarget,
-    brush: ID2D1SolidColorBrush,
+pub(super) struct Surface {
+    pub(super) target: ID2D1HwndRenderTarget,
+    pub(super) brush: ID2D1SolidColorBrush,
     layers: ID2D1Bitmap,
     cell: u32,
     scale: f32,
+}
+
+impl Surface {
+    /// Covers the client area of the window.
+    pub(super) fn new(hwnd: HWND, factory: &ID2D1Factory) -> Result<Self> {
+        let mut area = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut area)? };
+        let scale = scale(hwnd);
+        let format = |alpha| D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: alpha,
+        };
+        let cell = (LOGO * scale).round() as u32;
+        let pixels = render_icons(&LAYERS, cell)?;
+        unsafe {
+            let target = factory.CreateHwndRenderTarget(
+                &D2D1_RENDER_TARGET_PROPERTIES {
+                    pixelFormat: format(D2D1_ALPHA_MODE_IGNORE),
+                    dpiX: 96.0 * scale,
+                    dpiY: 96.0 * scale,
+                    ..Default::default()
+                },
+                &D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                    hwnd,
+                    pixelSize: D2D_SIZE_U {
+                        width: area.right as u32,
+                        height: area.bottom as u32,
+                    },
+                    ..Default::default()
+                },
+            )?;
+            let width = cell * LAYERS.len() as u32;
+            Ok(Self {
+                brush: target.CreateSolidColorBrush(&color(INK, 1.0), None)?,
+                // One unit of the bitmap is one pixel.
+                layers: target.CreateBitmap(
+                    D2D_SIZE_U {
+                        width,
+                        height: cell,
+                    },
+                    Some(pixels.as_ptr().cast()),
+                    width * 4,
+                    &D2D1_BITMAP_PROPERTIES {
+                        pixelFormat: format(D2D1_ALPHA_MODE_PREMULTIPLIED),
+                        dpiX: 96.0,
+                        dpiY: 96.0,
+                    },
+                )?,
+                target,
+                cell,
+                scale,
+            })
+        }
+    }
+
+    pub(super) fn resize(&self, width: u32, height: u32) -> Result<()> {
+        unsafe { self.target.Resize(&D2D_SIZE_U { width, height }) }
+    }
+
+    /// `left` and `top` are rounded to whole pixels.
+    pub(super) fn draw_logo(&self, opacities: [f32; LAYERS.len()], left: f32, top: f32, size: f32) {
+        let snap = |value: f32| (value * self.scale).round() / self.scale;
+        let (left, top) = (snap(left), snap(top));
+        let cell = self.cell as f32;
+        for (index, opacity) in opacities.into_iter().enumerate() {
+            if opacity <= 0.0 {
+                continue;
+            }
+            let source = index as f32 * cell;
+            unsafe {
+                self.target.DrawBitmap(
+                    &self.layers,
+                    Some(&D2D_RECT_F {
+                        left,
+                        top,
+                        right: left + size,
+                        bottom: top + size,
+                    }),
+                    opacity,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    Some(&D2D_RECT_F {
+                        left: source,
+                        top: 0.0,
+                        right: source + cell,
+                        bottom: cell,
+                    }),
+                );
+            }
+        }
+    }
+
+    /// The line of the progress, with the first `fill` of it in colour.
+    pub(super) fn draw_bar(&self, bar: PxRect, fill: f32) {
+        let radius = (bar.bottom - bar.top) / 2.0;
+        unsafe {
+            self.brush.SetColor(&color(TRACK, 1.0));
+            self.target
+                .FillRoundedRectangle(&bar.as_rounded(radius), &self.brush);
+            if fill > 0.0 {
+                let width = ((bar.right - bar.left) * fill).max(bar.bottom - bar.top);
+                let filled = PxRect::new(bar.left, bar.top, bar.left + width, bar.bottom);
+                self.brush.SetColor(&color(ACCENT, 1.0));
+                self.target
+                    .FillRoundedRectangle(&filled.as_rounded(radius), &self.brush);
+            }
+        }
+    }
 }
 
 struct Card {
@@ -381,115 +489,33 @@ impl Card {
         })
     }
 
-    fn surface(&self) -> Result<Surface> {
-        let scale = scale(self.hwnd);
-        let format = |alpha| D2D1_PIXEL_FORMAT {
-            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            alphaMode: alpha,
-        };
-        let cell = (LOGO * scale).round() as u32;
-        let pixels = render_icons(&LAYERS, cell)?;
-        unsafe {
-            let target = self.factory.CreateHwndRenderTarget(
-                &D2D1_RENDER_TARGET_PROPERTIES {
-                    pixelFormat: format(D2D1_ALPHA_MODE_IGNORE),
-                    dpiX: 96.0 * scale,
-                    dpiY: 96.0 * scale,
-                    ..Default::default()
-                },
-                &D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                    hwnd: self.hwnd,
-                    pixelSize: D2D_SIZE_U {
-                        width: (WIDTH * scale).round() as u32,
-                        height: (HEIGHT * scale).round() as u32,
-                    },
-                    ..Default::default()
-                },
-            )?;
-            let width = cell * LAYERS.len() as u32;
-            Ok(Surface {
-                brush: target.CreateSolidColorBrush(&color(INK, 1.0), None)?,
-                // One unit of the bitmap is one pixel.
-                layers: target.CreateBitmap(
-                    D2D_SIZE_U {
-                        width,
-                        height: cell,
-                    },
-                    Some(pixels.as_ptr().cast()),
-                    width * 4,
-                    &D2D1_BITMAP_PROPERTIES {
-                        pixelFormat: format(D2D1_ALPHA_MODE_PREMULTIPLIED),
-                        dpiX: 96.0,
-                        dpiY: 96.0,
-                    },
-                )?,
-                target,
-                cell,
-                scale,
-            })
-        }
-    }
-
     fn draw(&mut self) -> Result<()> {
         if self.surface.is_none() {
-            self.surface = Some(self.surface()?);
+            self.surface = Some(Surface::new(self.hwnd, &self.factory)?);
         }
         let Some(surface) = &self.surface else {
             return Ok(());
         };
-        let Surface {
-            target,
-            brush,
-            layers,
-            cell,
-            scale,
-        } = surface;
+        let Surface { target, brush, .. } = surface;
         let opacities = if self.animated && !self.progress.finished() {
             logo(self.opened.elapsed().as_secs_f32())
         } else {
             COLOURED
         };
-        let snap = |value: f32| (value * scale).round() / scale;
-        let size = *cell as f32 / scale;
-        let (left, top) = (snap((WIDTH - LOGO) / 2.0), snap(24.0));
         let bar = PxRect::new(MARGIN, BAR_TOP, WIDTH - MARGIN, BAR_TOP + BAR_HEIGHT);
         let caption = PxRect::new(MARGIN, BAR_TOP + 14.0, WIDTH - MARGIN, BAR_TOP + 38.0);
         unsafe {
             target.BeginDraw();
             target.Clear(Some(&color(BACKGROUND, 1.0)));
-            for (index, opacity) in opacities.into_iter().enumerate() {
-                if opacity <= 0.0 {
-                    continue;
-                }
-                let source = (index as u32 * cell) as f32;
-                target.DrawBitmap(
-                    layers,
-                    Some(&D2D_RECT_F {
-                        left,
-                        top,
-                        right: left + size,
-                        bottom: top + size,
-                    }),
-                    opacity,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                    Some(&D2D_RECT_F {
-                        left: source,
-                        top: 0.0,
-                        right: source + *cell as f32,
-                        bottom: *cell as f32,
-                    }),
-                );
-            }
-            brush.SetColor(&color(TRACK, 1.0));
-            target.FillRoundedRectangle(&bar.as_rounded(BAR_HEIGHT / 2.0), brush);
-            if self.failed.is_none() && self.progress.fill > 0.0 {
-                let width = ((bar.right - bar.left) * self.progress.fill).max(BAR_HEIGHT);
-                let filled = PxRect::new(bar.left, bar.top, bar.left + width, bar.bottom);
-                brush.SetColor(&color(ACCENT, 1.0));
-                target.FillRoundedRectangle(&filled.as_rounded(BAR_HEIGHT / 2.0), brush);
-            }
-            brush.SetColor(&color(INK, 1.0));
         }
+        surface.draw_logo(opacities, (WIDTH - LOGO) / 2.0, LOGO_TOP, LOGO);
+        let fill = if self.failed.is_some() {
+            0.0
+        } else {
+            self.progress.fill
+        };
+        surface.draw_bar(bar, fill);
+        unsafe { brush.SetColor(&color(INK, 1.0)) };
         let [leading, centred, trailing] = &self.fonts;
         if self.failed.is_some() {
             text(target, brush, centred, failure(self.language), caption);
@@ -701,7 +727,7 @@ fn can_close(viewer: HWND) -> bool {
     answered.0 != 0 && answer != 0
 }
 
-fn viewer_is_visible() -> bool {
+pub(super) fn viewer_is_visible() -> bool {
     unsafe {
         FindWindowW(VIEWER_WINDOW_CLASS, None).is_ok_and(|viewer| IsWindowVisible(viewer).as_bool())
     }

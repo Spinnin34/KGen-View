@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
 use crate::{
-    platform::{update_window, whats_new},
+    platform::{first_run, update_window, whats_new},
     settings::Settings,
     tools::{self, Context, Reply, Tool},
 };
@@ -58,6 +58,7 @@ fn start(arguments: &[String]) -> Result<ExitCode, String> {
         Some("help") => print(&manual(find(&words[1..])?.0)),
         Some("connect") => print(&connection()?),
         Some("update-demo") => update_demo(&words[1..])?,
+        Some("install-demo") => install_demo(&words[1..])?,
         Some("whats-new") => show_changes(&words[1..])?,
         Some("--version" | "version") => {
             print(concat!("KGen View ", env!("CARGO_PKG_VERSION")));
@@ -109,7 +110,7 @@ fn first_sentence(text: &str) -> &str {
 
 fn overview() -> String {
     let mut text = String::from(
-        "KGen View in the console. Only update-demo and whats-new open a window.\n\nUsage: kgen-cli <command> [files] [--option value] [--json]\n\n",
+        "KGen View in the console. Only update-demo, install-demo and whats-new open a window.\n\nUsage: kgen-cli <command> [files] [--option value] [--json]\n\n",
     );
     for tool in available() {
         let _ = writeln!(
@@ -122,6 +123,7 @@ fn overview() -> String {
     text.push_str(
         "  connect            How to connect an AI assistant to KGen View.\n  \
         update-demo [secs] Show the update window without updating anything.\n  \
+        install-demo [secs] Show the first installation without installing anything.\n  \
         whats-new [count]  Show the latest changes of KGen View.\n\n\
         'kgen-cli help <command>' shows its options.\n\n\
         Examples:\n  \
@@ -212,18 +214,28 @@ fn manual(tool: &Tool) -> String {
 }
 
 /// The seconds are those of each phase.
-fn update_demo(words: &[&str]) -> Result<(), String> {
-    let seconds = match words {
-        [] => Some(5),
+fn phase_seconds(words: &[&str], default: u64) -> Option<u64> {
+    match words {
+        [] => Some(default),
         [seconds] => seconds
             .parse()
             .ok()
             .filter(|seconds| (1..=120).contains(seconds)),
         _ => None,
     }
-    .ok_or("Usage: kgen-cli update-demo [seconds of each phase, from 1 to 120]")?;
+}
+
+fn update_demo(words: &[&str]) -> Result<(), String> {
+    let seconds = phase_seconds(words, 5)
+        .ok_or("Usage: kgen-cli update-demo [seconds of each phase, from 1 to 120]")?;
     let language = Settings::saved_language();
     update_window::demo(language, Duration::from_secs(seconds)).map_err(|error| error.to_string())
+}
+
+fn install_demo(words: &[&str]) -> Result<(), String> {
+    let seconds = phase_seconds(words, first_run::PHASE_SECONDS)
+        .ok_or("Usage: kgen-cli install-demo [seconds of each phase, from 1 to 120]")?;
+    first_run::demo(Settings::saved_language(), seconds).map_err(|error| error.to_string())
 }
 
 /// The count is that of changes, newest first.
