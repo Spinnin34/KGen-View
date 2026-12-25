@@ -67,6 +67,8 @@ pub(super) fn decode(
     let reader = image::ImageReader::open(path)
         .and_then(|reader| reader.with_guessed_format())
         .map_err(|error| ImageError(error.to_string()))?;
+    // The content decides: it can differ from what the extension says.
+    let format = reader.format().unwrap_or(format);
     let mut decoder = reader
         .into_decoder()
         .map_err(|error| ImageError(error.to_string()))?;

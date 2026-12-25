@@ -24,7 +24,7 @@ impl AppState {
             let text = wide(&format!(
                 "{}\n\n{}",
                 tr(self.lang(), Text::ConfirmDelete),
-                path.display()
+                display_path(&path)
             ));
             let caption = wide(tr(self.lang(), Text::AppTitle));
             if unsafe {
@@ -340,6 +340,7 @@ impl AppState {
         self.catalog.remove_all(gone);
         self.close_canvas();
         self.document = None;
+        self.open_fallback = None;
         self.bitmaps.clear();
         self.fast_preview = None;
         self.fast_preview_bitmap = None;
@@ -428,7 +429,8 @@ impl AppState {
             .active_archive_member(current)
             .map(|(archive, _)| archive.source_path())
             .unwrap_or(current);
-        let argument = format!("/select,\"{}\"", path.display());
+        // Explorer does not understand the prefix of canonical paths.
+        let argument = format!("/select,\"{}\"", display_path(path));
         let argument = wide(&argument);
         unsafe {
             ShellExecuteW(

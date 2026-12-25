@@ -278,7 +278,9 @@ impl AppState {
                 }
             }
             image_tools::UNDO_CANVAS => {
-                let document = self.document.as_mut().expect("canvas document");
+                let Some(document) = self.document.as_mut() else {
+                    return;
+                };
                 let size =
                     if self.canvas_last_revision == Some(document.revision) && document.undo() {
                         self.canvas_last_revision = Some(document.revision);

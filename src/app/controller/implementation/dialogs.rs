@@ -98,7 +98,7 @@ impl AppState {
         };
         unsafe { GetOpenFileNameW(&mut dialog) }
             .as_bool()
-            .then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..nul_pos(&buffer)])))
+            .then(|| PathBuf::from(OsString::from_wide(&buffer[..nul_pos(&buffer)])))
     }
 
     pub(super) fn save_as_dialog(&mut self) -> bool {
@@ -192,7 +192,7 @@ impl AppState {
         if !unsafe { GetSaveFileNameW(&mut dialog) }.as_bool() {
             return false;
         }
-        let mut path = PathBuf::from(String::from_utf16_lossy(&buffer[..nul_pos(&buffer)]));
+        let mut path = PathBuf::from(OsString::from_wide(&buffer[..nul_pos(&buffer)]));
         let filter_index = dialog.nFilterIndex.saturating_sub(1) as usize;
         let path_extension = path
             .extension()
@@ -222,7 +222,9 @@ impl AppState {
             };
             path = complete;
         }
-        let mut document = self.document.as_ref().unwrap().export_snapshot();
+        let Some(mut document) = self.document.as_ref().map(ImageDocument::export_snapshot) else {
+            return false;
+        };
         document.keep_exif = !Settings::strip_metadata();
         self.file_busy = self.file_service.submit(FileTask::Save {
             document,

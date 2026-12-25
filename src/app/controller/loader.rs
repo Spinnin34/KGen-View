@@ -161,6 +161,7 @@ impl DecodeService {
                             let decode = |path: &std::path::Path| ImageDocument::decode_request(path,&should_cancel,wic_factory.as_ref(),&request);
                             let requested_path = path.clone();
                             let mut cancelled_during_preview = false;
+                            let from_archive = archive_member.is_some();
                             let (loaded_path, result, archive) = if is_archive_path(&path)
                             {
                                 match ArchiveSession::open(&path, &should_cancel, language) {
@@ -265,6 +266,20 @@ impl DecodeService {
                                 crate::diagnostics::event("load_cancelled");
                                 continue;
                             }
+                            // The path of a ZIP page is only a temporary copy.
+                            let result = result.map_err(|error| {
+                                if from_archive || archive.is_some() {
+                                    error
+                                } else {
+                                    crate::imaging::ImageError(
+                                        crate::platform::open_failure::explain(
+                                            &loaded_path,
+                                            &error.to_string(),
+                                            language,
+                                        ),
+                                    )
+                                }
+                            });
                             worker_active.store(false,Ordering::Release);
                             if !post_load(
                                 &worker_loads, &worker_alive,

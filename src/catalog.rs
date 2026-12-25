@@ -139,7 +139,7 @@ impl FolderCatalog {
             }
             let Ok(entry) = entry else { continue };
             let path = entry.path();
-            if !supported(&path) {
+            if !supported(&path) || (is_mac_metadata(&path) && !same_path(&path, current)) {
                 continue;
             }
             let Ok(file_type) = entry.file_type() else {
@@ -343,6 +343,13 @@ pub fn is_supported(path: &Path) -> bool {
                 .iter()
                 .any(|extension| value.eq_ignore_ascii_case(extension))
         })
+}
+
+/// The data that a Mac keeps beside each file in ZIPs and external disks. It has
+/// the name of an image, but it is not one.
+pub fn is_mac_metadata(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("._"))
 }
 
 pub fn is_video(path: &Path) -> bool {

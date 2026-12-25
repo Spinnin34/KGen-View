@@ -59,6 +59,7 @@ mod metadata;
 mod raster;
 mod raster_edits;
 mod svg;
+mod svg_guard;
 use decoding::color_managed_source;
 use encoding::{convert_encoder_source, valid_resolution};
 use jxl::decode_jxl;
@@ -70,6 +71,7 @@ use raster::{
     source_region,
 };
 use svg::decode_svg;
+pub(crate) use svg::{svg_data_resolver, svg_tree};
 mod export;
 mod gif_source;
 #[cfg(test)]

@@ -1,5 +1,7 @@
 use super::*;
 
+const SKIP_NOTICE_TIME: Duration = Duration::from_secs(10);
+
 impl AppState {
     pub(super) fn invalidate_image(&mut self) {
         self.bitmap_dirty = true;
@@ -19,6 +21,12 @@ impl AppState {
         let library = self.library_status();
         self.status_model = if let Some(value) = temporary {
             StatusModel::message(value)
+        } else if let Some((_, notice)) = self
+            .skip_notice
+            .as_ref()
+            .filter(|(since, _)| since.elapsed() < SKIP_NOTICE_TIME)
+        {
+            StatusModel::message(notice)
         } else if let Some(document) = &self.document {
             let frame = document.current_frame();
             let (width, height) = document.view_dimensions();

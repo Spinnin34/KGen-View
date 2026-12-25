@@ -39,16 +39,17 @@ impl GifSession {
             .read_info(std::io::BufReader::new(fs::File::open(path)?))
             .map_err(|e| ImageError(e.to_string()))?;
         let mut count = 0;
-        while count < MAX_FRAMES as usize
-            && info
-                .next_frame_info()
-                .map_err(|e| ImageError(e.to_string()))?
-                .is_some()
-        {
+        while count < MAX_FRAMES as usize {
+            match info.next_frame_info() {
+                Ok(Some(_)) => count += 1,
+                Ok(None) => break,
+                // An incomplete download still shows the frames that arrived.
+                Err(_) if count > 0 => break,
+                Err(error) => return Err(ImageError(error.to_string())),
+            }
             if cancel() {
                 return Err(ImageError("Carga cancelada.".into()));
             }
-            count += 1;
         }
         if count == 0 {
             return Err(ImageError("El GIF no contiene fotogramas.".into()));
@@ -119,9 +120,12 @@ impl GifSession {
                 u32::from(frame.width),
                 u32::from(frame.height),
             );
-            if l + w > self.width || t + h > self.height {
-                return Err(ImageError("Fotograma GIF fuera del lienzo lógico.".into()));
-            }
+            // Some programs write frames that leave the canvas. Browsers show
+            // the part that stays inside.
+            let visible = (
+                w.min(self.width.saturating_sub(l)),
+                h.min(self.height.saturating_sub(t)),
+            );
             self.restore = if frame.dispose == DisposalMethod::Previous {
                 Some(self.canvas.clone())
             } else {
@@ -129,11 +133,11 @@ impl GifSession {
             };
             // Scratch is reserved for the lifetime of the decoder's RGBA buffer.
             let canvas = self.canvas.try_make_mut()?;
-            for y in 0..h {
+            for y in 0..visible.1 {
                 if y % 32 == 0 && cancel() {
                     return Err(ImageError("Carga cancelada.".into()));
                 }
-                for x in 0..w {
+                for x in 0..visible.0 {
                     let s = ((y * w + x) * 4) as usize;
                     if frame.buffer[s + 3] != 0 {
                         let d = (((t + y) * self.width + l + x) * 4) as usize;
@@ -147,7 +151,7 @@ impl GifSession {
                 }
             }
             self.previous_disposal = frame.dispose;
-            self.previous_rect = (l, t, w, h);
+            self.previous_rect = (l.min(self.width), t.min(self.height), visible.0, visible.1);
             delay = u32::from(frame.delay).saturating_mul(10).max(20);
             self.next += 1;
         }

@@ -557,7 +557,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 unsafe {
                     DragQueryFileW(drop, 0, Some(&mut buffer));
                 }
-                let path = PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize]));
+                let path = PathBuf::from(OsString::from_wide(&buffer[..length as usize]));
                 state
                     .catalog_loader
                     .prefer_explorer_window(unsafe { GetForegroundWindow() });
@@ -675,6 +675,10 @@ pub(super) unsafe extern "system" fn window_proc(
                 }
                 state.gallery.mark_stale();
                 state.library.mark_stale();
+                if state.load_started.is_none() {
+                    // A file that was incomplete or in use can be ready now.
+                    state.failed_paths.clear();
+                }
                 state.loader.invalidate_prefetch();
                 state.cache.clear();
                 state.cache_bytes = 0;

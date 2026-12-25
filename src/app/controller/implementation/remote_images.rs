@@ -301,7 +301,7 @@ impl AppState {
                         self.catalog_stamp = None;
                         self.active_archive = None;
                         self.archive_cursor = None;
-                        self.archive_fallback = None;
+                        self.open_fallback = None;
                         self.failed_paths.clear();
                         self.cache.clear();
                         self.cache_bytes = 0;

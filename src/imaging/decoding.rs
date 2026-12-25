@@ -350,11 +350,9 @@ impl ImageDocument {
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let image_source = ImageSource::open(&path)?;
-        if path
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("gif"))
-        {
+        // Files are often renamed or downloaded with the wrong extension.
+        let start = file_start(&path)?;
+        if start.starts_with(b"GIF8") {
             return decode_gif(&path, should_cancel, request);
         }
         gif_source::clear();
@@ -368,11 +366,7 @@ impl ImageDocument {
             }
             return decode_svg(&path, should_cancel, request);
         }
-        if path
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("jxl"))
-        {
+        if is_jxl(&start) {
             if should_cancel() {
                 return Err(ImageError("Carga cancelada.".into()));
             }
@@ -595,6 +589,18 @@ impl ImageDocument {
         })
     }
 }
+
+fn file_start(path: &Path) -> ImageResult<Vec<u8>> {
+    let mut start = Vec::with_capacity(12);
+    fs::File::open(path)?.take(12).read_to_end(&mut start)?;
+    Ok(start)
+}
+
+/// A bare JPEG XL codestream, or one inside a container.
+fn is_jxl(start: &[u8]) -> bool {
+    start.starts_with(&[0xff, 0x0a]) || start.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n")
+}
+
 pub(super) fn color_managed_source(
     factory: &IWICImagingFactory,
     frame: &IWICBitmapFrameDecode,

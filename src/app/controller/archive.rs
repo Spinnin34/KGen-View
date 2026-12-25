@@ -125,7 +125,9 @@ impl ArchiveSession {
             let Ok(raw_name) = file.name() else {
                 continue;
             };
-            if !is_supported(Path::new(raw_name.as_ref())) {
+            if !is_supported(Path::new(raw_name.as_ref()))
+                || crate::catalog::is_mac_metadata(Path::new(raw_name.as_ref()))
+            {
                 continue;
             }
             let Some(member_path) = file.enclosed_name() else {
@@ -751,7 +753,12 @@ mod tests {
             let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
-            for name in ["pages/page10.png", "pages/page2.png", "pages/page11.png"] {
+            for name in [
+                "__MACOSX/pages/._page2.png",
+                "pages/page10.png",
+                "pages/page2.png",
+                "pages/page11.png",
+            ] {
                 writer.start_file(name, options).unwrap();
                 writer.write_all(data).unwrap();
             }

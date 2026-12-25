@@ -502,7 +502,8 @@ impl AppState {
             self.catalog = FolderCatalog::default();
             self.catalog_stamp = None;
         }
-        self.archive_fallback = None;
+        self.open_fallback = None;
+        self.skipped_file = None;
         self.retain_active_archive_session();
         self.active_path = Some(path.clone());
         self.document = None;

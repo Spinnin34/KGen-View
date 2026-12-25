@@ -1,9 +1,9 @@
 use std::{
     collections::HashSet,
-    ffi::c_void,
+    ffi::{OsString, c_void},
     fs,
     mem::size_of,
-    os::windows::fs::MetadataExt,
+    os::windows::{ffi::OsStringExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -239,8 +239,10 @@ struct ViewPayload {
     result: Result<ImageDocument, ImageError>,
 }
 
-struct ArchiveFallback {
+/// The list of the open image while another file is being opened.
+struct OpenFallback {
     catalog: FolderCatalog,
+    filter: implementation::Filter,
     active_archive: Option<usize>,
     archive_cursor: Option<usize>,
     catalog_stamp: Option<SystemTime>,
@@ -424,7 +426,11 @@ struct AppState {
     archive_sessions: Vec<ArchiveSession>,
     active_archive: Option<usize>,
     archive_cursor: Option<usize>,
-    archive_fallback: Option<ArchiveFallback>,
+    open_fallback: Option<OpenFallback>,
+    /// The first file that could not be opened since the last image, and why.
+    skipped_file: Option<(String, String)>,
+    /// Says for a while that the open image is not the requested one.
+    skip_notice: Option<(Instant, String)>,
     assistant: Option<implementation::Assistant>,
 }
 

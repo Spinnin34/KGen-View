@@ -134,7 +134,9 @@ impl AppState {
             archive_sessions: Vec::new(),
             active_archive: None,
             archive_cursor: None,
-            archive_fallback: None,
+            open_fallback: None,
+            skipped_file: None,
+            skip_notice: None,
             assistant: None,
         })
     }

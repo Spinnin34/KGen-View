@@ -438,12 +438,12 @@ impl Composer {
             font_family: "Segoe UI".into(),
             // Drawings are data: they cannot read other files.
             image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+                resolve_data: crate::imaging::svg_data_resolver(),
                 resolve_string: Box::new(|_, _| None),
             },
             ..usvg::Options::default()
         };
-        let tree = usvg::Tree::from_data(data, &options)
+        let tree = crate::imaging::svg_tree(data, &options)
             .map_err(|error| format!("The SVG drawing is not valid: {error}"))?;
         Ok(Picture {
             width: tree.size().width(),

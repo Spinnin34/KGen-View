@@ -31,7 +31,10 @@ use super::{
     print::PrintJob,
     search::{Needle, snippet},
 };
-use crate::platform::clipboard::PreparedImage;
+use crate::{
+    i18n::Language,
+    platform::{clipboard::PreparedImage, open_failure},
+};
 
 const MAX_PDF_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_DOCUMENT_PAGES: usize = 20_000;
@@ -418,8 +421,10 @@ fn open_document(
     path: &Path,
     password: Option<&str>,
 ) -> Result<(Document, PdfOpenInfo), (String, bool)> {
+    // This module writes its messages in Spanish.
+    let explain = |error: &str| open_failure::explain(path, error, Language::Spanish);
     let file_size = fs::metadata(path)
-        .map_err(|error| (error.to_string(), false))?
+        .map_err(|error| (explain(&error.to_string()), false))?
         .len();
     if file_size > MAX_PDF_BYTES {
         return Err(("El PDF supera el límite de tamaño de 2 GiB.".into(), false));
@@ -439,7 +444,7 @@ fn open_document(
             }
             error => error.to_string(),
         };
-        (message, needs_password)
+        (explain(&message), needs_password)
     })?;
     let pages = document.pages();
     if pages.is_empty() {

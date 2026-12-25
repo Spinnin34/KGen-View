@@ -8,6 +8,7 @@ pub mod image_tools;
 pub mod menu;
 pub(crate) mod music;
 pub mod ocr;
+pub mod open_failure;
 pub mod playback;
 pub mod recording;
 pub mod remote;

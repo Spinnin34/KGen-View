@@ -113,7 +113,7 @@ impl AppState {
         if !unsafe { GetSaveFileNameW(&mut dialog) }.as_bool() {
             return None;
         }
-        let path = PathBuf::from(String::from_utf16_lossy(&buffer[..nul_pos(&buffer)]));
+        let path = PathBuf::from(OsString::from_wide(&buffer[..nul_pos(&buffer)]));
         if path
             .extension()
             .is_some_and(|found| found.eq_ignore_ascii_case(extension))

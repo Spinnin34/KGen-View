@@ -114,17 +114,21 @@ impl AppState {
         self.view_pending = false;
         self.view_key = None;
         self.requested_page = 0;
+        self.skip_notice = None;
 
+        // The open image stays until another one replaces it, so its list has
+        // to come back when nothing else could be opened.
+        if self.open_fallback.is_none() && (opening_archive || self.document.is_some()) {
+            self.open_fallback = Some(OpenFallback {
+                catalog: self.catalog.clone(),
+                filter: self.library.filter.clone(),
+                active_archive: self.active_archive,
+                archive_cursor: self.archive_cursor,
+                catalog_stamp: self.catalog_stamp,
+            });
+        }
         if opening_archive {
             self.library.filter = Filter::None;
-            if self.archive_fallback.is_none() {
-                self.archive_fallback = Some(ArchiveFallback {
-                    catalog: self.catalog.clone(),
-                    active_archive: self.active_archive,
-                    archive_cursor: self.archive_cursor,
-                    catalog_stamp: self.catalog_stamp,
-                });
-            }
         } else {
             self.active_archive = known_archive;
             self.archive_cursor = self.active_archive.and_then(|index| {
@@ -132,9 +136,6 @@ impl AppState {
                     .get(index)
                     .and_then(|archive| archive.member_index(&path))
             });
-            if self.active_archive.is_none() {
-                self.archive_fallback = None;
-            }
         }
         let archive_member = if opening_archive {
             None
@@ -172,6 +173,8 @@ impl AppState {
         }
         self.stop_video();
         if !opening_archive && !is_archive_member && kind == MediaKind::Pdf {
+            self.open_fallback = None;
+            self.skipped_file = None;
             self.start_pdf(path, generation);
             return;
         }
@@ -353,7 +356,7 @@ impl AppState {
                 .and_then(|archive| archive.member_index(&path))
         });
         if result.is_ok() {
-            self.archive_fallback = None;
+            self.open_fallback = None;
         }
         match result {
             Ok(mut document) => {
@@ -466,6 +469,7 @@ impl AppState {
                 if self.pending_catalog.is_none() && self.prefetch_enabled && !is_remote_entry {
                     self.start_prefetch();
                 }
+                self.report_skipped_file();
                 // The first image is already visible: writing cannot delay it.
                 if self.history.has_new_files() {
                     self.history.save();
@@ -494,7 +498,7 @@ impl AppState {
                     self.load_time_ms = started.elapsed().as_millis();
                 }
                 if archive_open_error {
-                    self.restore_archive_fallback();
+                    self.restore_open_fallback();
                     self.update_title();
                     self.update_status(None);
                     self.present_startup_window();
@@ -506,7 +510,7 @@ impl AppState {
                     .and_then(|index| self.archive_sessions.get(index))
                     .is_some_and(|archive| !archive.source_is_current());
                 if archive_source_changed {
-                    self.restore_archive_fallback();
+                    self.restore_open_fallback();
                     self.update_title();
                     self.update_status(None);
                     self.present_startup_window();
@@ -530,6 +534,18 @@ impl AppState {
                 } else {
                     String::new()
                 };
+                if self.skipped_file.is_none() {
+                    let name = self.active_archive_member(&path).map_or_else(
+                        || {
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        },
+                        |(_, member)| member.to_owned(),
+                    );
+                    self.skipped_file = Some((name, error.to_string()));
+                }
                 let next = self.next_unfailed_image_path(self.navigation_direction);
                 if let Some(next) = next {
                     self.update_status(Some(if self.lang() == Language::Spanish {
@@ -539,7 +555,8 @@ impl AppState {
                     }));
                     self.start_load(next);
                 } else {
-                    self.restore_archive_fallback();
+                    self.skipped_file = None;
+                    self.restore_open_fallback();
                     self.update_title();
                     self.update_status(Some(tr(self.lang(), Text::Unsupported)));
                     self.present_startup_window();
@@ -547,6 +564,20 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// Says why the open image is not the one that was asked for.
+    fn report_skipped_file(&mut self) {
+        let Some((name, error)) = self.skipped_file.take() else {
+            return;
+        };
+        let cause = error.lines().next().unwrap_or_default();
+        let notice = match self.lang() {
+            Language::Spanish => format!("Se omitió «{name}»: {cause}"),
+            Language::English => format!("Skipped “{name}”: {cause}"),
+        };
+        self.skip_notice = Some((Instant::now(), notice));
+        self.update_status(None);
     }
 
     fn prepare_opened_image_view(&self, size: (u32, u32)) {
@@ -636,9 +667,10 @@ impl AppState {
         }
     }
 
-    fn restore_archive_fallback(&mut self) {
-        if let Some(fallback) = self.archive_fallback.take() {
+    fn restore_open_fallback(&mut self) {
+        if let Some(fallback) = self.open_fallback.take() {
             self.catalog = fallback.catalog;
+            self.library.filter = fallback.filter;
             self.active_archive = fallback.active_archive;
             self.archive_cursor = fallback.archive_cursor;
             self.catalog_stamp = fallback.catalog_stamp;

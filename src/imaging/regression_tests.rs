@@ -515,3 +515,130 @@ fn conversion_roundtrip() {
     let _ = fs::remove_file(source);
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+fn animated_gif(frames: &[(u16, u16, u16, u16)]) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut encoder = gif::Encoder::new(&mut data, 8, 6, &[0, 0, 0, 255, 0, 0]).unwrap();
+    for &(left, top, width, height) in frames {
+        let pixels = vec![1; usize::from(width) * usize::from(height)];
+        let mut frame = gif::Frame::from_indexed_pixels(width, height, pixels, None);
+        (frame.left, frame.top) = (left, top);
+        frame.dispose = gif::DisposalMethod::Background;
+        encoder.write_frame(&frame).unwrap();
+    }
+    drop(encoder);
+    data
+}
+
+#[test]
+fn incomplete_gif_keeps_the_frames_that_arrived() {
+    let source = path("incomplete", "gif");
+    let data = animated_gif(&[(0, 0, 8, 6); 3]);
+    fs::write(&source, &data[..data.len() - 12]).unwrap();
+    let document = ImageDocument::decode(&source).unwrap();
+    assert_eq!(document.frame_count(), 2);
+    assert_eq!(&document.current_frame().pixels[..4], &[0, 0, 255, 255]);
+    fs::remove_file(source).unwrap();
+}
+
+#[test]
+fn gif_frames_outside_the_canvas_are_cut() {
+    let source = path("outside", "gif");
+    fs::write(&source, animated_gif(&[(6, 4, 8, 6), (20, 20, 4, 4)])).unwrap();
+    let document = ImageDocument::decode(&source).unwrap();
+    assert_eq!(document.original_size, (8, 6));
+    let pixels = &document.current_frame().pixels;
+    assert_eq!(pixels[(8 * 6 - 1) * 4 + 2], 255);
+    assert_eq!(pixels[3], 0);
+    let last = ImageDocument::decode_request(&source, &|| false, None, &DecodeRequest::original(1))
+        .unwrap();
+    assert!(last.current_frame().pixels.iter().all(|value| *value == 0));
+    fs::remove_file(source).unwrap();
+}
+
+#[test]
+fn images_with_the_wrong_extension_open_by_their_content() {
+    let _com = Com::new();
+    let png = include_bytes!("fixtures/lossless-rgba.png");
+    let jxl = include_bytes!("fixtures/lossless-rgba.jxl");
+    let size = image::load_from_memory(png).unwrap();
+    let gif = animated_gif(&[(0, 0, 8, 6); 2]);
+    for (data, extension, size, frames) in [
+        (&png[..], "gif", (size.width(), size.height()), 1),
+        (&png[..], "jxl", (size.width(), size.height()), 1),
+        (&png[..], "tga", (size.width(), size.height()), 1),
+        (&jxl[..], "png", (size.width(), size.height()), 1),
+        (&gif[..], "png", (8, 6), 2),
+    ] {
+        let source = path("renamed", extension);
+        fs::write(&source, data).unwrap();
+        let document =
+            ImageDocument::decode(&source).unwrap_or_else(|error| panic!("{extension}: {error}"));
+        assert_eq!(document.original_size, size, "{extension}");
+        assert_eq!(document.frame_count(), frames, "{extension}");
+        fs::remove_file(source).unwrap();
+    }
+}
+
+#[test]
+fn damaged_images_are_errors() {
+    let _com = Com::new();
+    let png = include_bytes!("fixtures/lossless-rgba.png");
+    for extension in crate::formats::IMAGE_EXTENSIONS {
+        for data in [&[][..], &[0][..], &[0xff; 64], &png[..20]] {
+            let source = path("damaged", extension);
+            fs::write(&source, data).unwrap();
+            assert!(ImageDocument::decode(&source).is_err(), "{extension}");
+            fs::remove_file(source).unwrap();
+        }
+    }
+}
+
+#[test]
+fn circular_svg_is_an_error_instead_of_closing_the_program() {
+    let source = path("circular", "svg");
+    let pattern = r#"<pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse"><circle r="2"/></pattern>"#;
+    let drawing = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="6" fill="url(#p)">{pattern}<rect width="8" height="6"/></svg>"##
+    );
+    fs::write(&source, &drawing).unwrap();
+    let error = ImageDocument::decode(&source).unwrap_err().to_string();
+    assert!(error.contains("circulares"), "{error}");
+    // The same drawing inside another one is left out.
+    let inner = crate::base64::encode(drawing.as_bytes());
+    fs::write(&source, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="6"><image width="8" height="6" xlink:href="data:image/svg+xml;base64,{inner}"/></svg>"#)).unwrap();
+    assert!(ImageDocument::decode(&source).is_ok());
+    fs::remove_file(source).unwrap();
+}
+
+#[test]
+fn svg_in_other_encodings_and_with_pictures_beside_it_opens() {
+    let picture = path("beside", "png");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, 0]))
+        .save(&picture)
+        .unwrap();
+    let name = picture.file_name().unwrap().to_str().unwrap();
+    let drawing = |link: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="6"><title>Año</title><image width="8" height="6" preserveAspectRatio="none" xlink:href="{link}"/></svg>"#
+        )
+    };
+    let utf16: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain(drawing(name).encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let western: Vec<u8> = drawing(name).chars().map(|value| value as u8).collect();
+    let source = path("encoding", "svg");
+    for data in [utf16, western] {
+        fs::write(&source, data).unwrap();
+        let document = ImageDocument::decode(&source).unwrap();
+        assert_eq!(document.original_size, (8, 6));
+        assert_eq!(&document.current_frame().pixels[..4], &[0, 0, 255, 255]);
+    }
+    // Only the files beside the drawing are read.
+    fs::write(&source, drawing(picture.to_str().unwrap())).unwrap();
+    let document = ImageDocument::decode(&source).unwrap();
+    assert_eq!(document.current_frame().pixels[3], 0);
+    fs::remove_file(source).unwrap();
+    fs::remove_file(picture).unwrap();
+}

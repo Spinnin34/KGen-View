@@ -102,6 +102,7 @@ pub(in crate::app::controller) fn display_path(path: &Path) -> String {
 pub(super) fn command_line_paths() -> Vec<PathBuf> {
     let mut arguments = std::env::args_os().skip(1);
     let mut paths = Vec::new();
+    let mut missing = None;
     while let Some(argument) = arguments.next() {
         if argument == crate::settings::VIEWER_STARTUP_ARGUMENT {
             continue;
@@ -114,7 +115,13 @@ pub(super) fn command_line_paths() -> Vec<PathBuf> {
         let path = PathBuf::from(argument);
         if path.exists() {
             paths.push(path);
+        } else if path.is_absolute() {
+            missing.get_or_insert(path);
         }
+    }
+    if paths.is_empty() {
+        // Opening it says why it cannot be read, instead of an empty window.
+        paths.extend(missing);
     }
     paths
 }
