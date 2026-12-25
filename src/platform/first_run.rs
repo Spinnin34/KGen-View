@@ -1,4 +1,4 @@
-//! The first installation: one card from the download to the first window.
+//! The installation by hand: one card from the download to the first window.
 //!
 //! The installer extracts the program and opens this card, which runs the same
 //! installer again without its own windows and shows the progress. Then it
@@ -128,6 +128,20 @@ impl Choice {
         self != Self::Music
     }
 
+    /// What an installation that already exists has turned on.
+    fn active_now(self) -> bool {
+        let capture = CaptureSettings::load();
+        match self {
+            Self::Screenshots => capture.enabled && capture.screenshots,
+            Self::Recordings => capture.enabled && capture.recordings,
+            Self::Startup => Settings::viewer_starts_with_windows(),
+            Self::Desktop => {
+                known_folder(&FOLDERID_Desktop).is_ok_and(|folder| folder.join(SHORTCUT).exists())
+            }
+            Self::Music => Settings::music_overlay(),
+        }
+    }
+
     fn label(self, language: Language) -> &'static str {
         match self {
             Self::Screenshots => {
@@ -173,7 +187,9 @@ pub fn save_choices(names: &[String]) -> std::result::Result<(), String> {
     let choices = parse_choices(names)?;
     let chosen = |choice| choices.contains(&choice);
     // The history of changes is for those who already knew the program.
-    Settings::set_last_build(env!("KGEN_BUILD_ID"));
+    if !Settings::used_before() {
+        Settings::set_last_build(env!("KGEN_BUILD_ID"));
+    }
     Settings::set_music_overlay(chosen(Choice::Music));
     let mut problems = Vec::new();
     for result in [
@@ -206,21 +222,25 @@ fn parse_choices(names: &[String]) -> std::result::Result<Vec<Choice>, String> {
         .collect()
 }
 
+const SHORTCUT: &str = "KGen View.lnk";
+
+fn known_folder(id: &GUID) -> std::result::Result<PathBuf, String> {
+    unsafe {
+        let raw = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None)
+            .map_err(|error| error.to_string())?;
+        let path = raw.to_string().map_err(|error| error.to_string());
+        CoTaskMemFree(Some(raw.0.cast()));
+        path.map(PathBuf::from)
+    }
+}
+
 /// Copies the shortcut of the Start menu, which already has its identity. The
 /// uninstaller removes both.
 fn add_to_desktop() -> std::result::Result<(), String> {
-    let folder = |id: &GUID| -> std::result::Result<PathBuf, String> {
-        unsafe {
-            let raw = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None)
-                .map_err(|error| error.to_string())?;
-            let path = raw.to_string().map_err(|error| error.to_string());
-            CoTaskMemFree(Some(raw.0.cast()));
-            path.map(PathBuf::from)
-        }
-    };
-    let name = "KGen View.lnk";
-    let original = folder(&FOLDERID_Programs)?.join("KGen View").join(name);
-    std::fs::copy(original, folder(&FOLDERID_Desktop)?.join(name))
+    let original = known_folder(&FOLDERID_Programs)?
+        .join("KGen View")
+        .join(SHORTCUT);
+    std::fs::copy(original, known_folder(&FOLDERID_Desktop)?.join(SHORTCUT))
         .map(|_| ())
         .map_err(|error| format!("No se pudo crear el acceso directo del escritorio: {error}"))
 }
@@ -351,7 +371,13 @@ fn element_at(x: f32, y: f32) -> Option<usize> {
 }
 
 impl Card {
-    fn new(hwnd: HWND, language: Language, installer: Option<Child>, phase: f32) -> Result<Self> {
+    fn new(
+        hwnd: HWND,
+        language: Language,
+        installer: Option<Child>,
+        phase: f32,
+        choices: [bool; BUTTON],
+    ) -> Result<Self> {
         let write: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let font = |size: f32, weight: DWRITE_FONT_WEIGHT, alignment: DWRITE_TEXT_ALIGNMENT| unsafe {
             let format = write.CreateTextFormat(
@@ -389,7 +415,6 @@ impl Card {
             .map(|(at, letter)| (letter.to_string(), text_width(&fonts.welcome, &words[..at])))
             .chain([(String::new(), text_width(&fonts.welcome, words))])
             .collect();
-        let choices = Choice::ALL.map(Choice::active_at_first);
         let now = Instant::now();
         Ok(Self {
             hwnd,
@@ -1055,12 +1080,20 @@ pub fn run(arguments: &[String]) -> std::result::Result<i32, String> {
         _ => return Err("Faltan los datos de la ventana de instalación.".into()),
     };
     let english = language == "english";
+    // Read before the installer registers the program.
+    let choices = if installer.is_some() && updater::installed_executable().is_some() {
+        Choice::ALL.map(Choice::active_now)
+    } else {
+        Choice::ALL.map(Choice::active_at_first)
+    };
     let hwnd = create_window().map_err(|error| error.to_string())?;
     let installer = installer
         .map(|installer| {
             // Quoted by hand: the installer does not read Rust's escapes.
             Command::new(installer)
                 .raw_arg("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL")
+                // The card opens the viewer at the end, after the choices.
+                .raw_arg("/NORESTARTAPPLICATIONS")
                 .raw_arg(format!(
                     "/LANG={}",
                     if english { "english" } else { "spanish" }
@@ -1075,7 +1108,7 @@ pub fn run(arguments: &[String]) -> std::result::Result<i32, String> {
     } else {
         Language::Spanish
     };
-    show(hwnd, language, installer, seconds as f32).map_err(|error| error.to_string())
+    show(hwnd, language, installer, seconds as f32, choices).map_err(|error| error.to_string())
 }
 
 fn create_window() -> Result<HWND> {
@@ -1138,8 +1171,14 @@ fn create_window() -> Result<HWND> {
     Ok(hwnd)
 }
 
-fn show(hwnd: HWND, language: Language, installer: Option<Child>, phase: f32) -> Result<i32> {
-    let mut card = Card::new(hwnd, language, installer, phase)?;
+fn show(
+    hwnd: HWND,
+    language: Language,
+    installer: Option<Child>,
+    phase: f32,
+    choices: [bool; BUTTON],
+) -> Result<i32> {
+    let mut card = Card::new(hwnd, language, installer, phase, choices)?;
     card.name_window();
     card.draw()?;
     CARD.with(|slot| *slot.borrow_mut() = Some(card));

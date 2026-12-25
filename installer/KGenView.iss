@@ -49,8 +49,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "consolepath"; Description: "{cm:ConsolePath}"; GroupDescription: "{cm:ConsoleGroup}"; Flags: unchecked
 
 [Files]
-; The first file is quick to extract: the first installation opens it before
-; the others, see ShowInstallCard.
+; The first file is quick to extract: the installation card opens from it before
+; the others are extracted, see ShowInstallCard.
 Source: "{#KGenExecutable}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#KGenConsole}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\filetype-icons\*.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
@@ -184,12 +184,6 @@ begin
   Result := True;
 end;
 
-function IsFirstInstall: Boolean;
-begin
-  Result := not RegKeyExists(HKCU,
-    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{E48C455C-0EB6-4D02-9FB8-4F09563CA3AD}_is1');
-end;
-
 { Any parameter asks for the classic pages. The loader adds /SL5= by itself. }
 function HasParameters: Boolean;
 var
@@ -200,7 +194,7 @@ begin
     if Copy(ParamStr(I), 1, 5) <> '/SL5=' then Result := True;
 end;
 
-{ The first installation happens in a card of the program itself, which runs
+{ Opening the installer shows a card of the program itself, which runs
   this same installer again without pages and with /KGENCARD. Returns False
   when the card could not finish, and then the classic pages open.
   See src/platform/first_run.rs. }
@@ -225,7 +219,7 @@ var
   Process: THandle;
 begin
   Result := True;
-  if IsFirstInstall and not HasParameters then
+  if not HasParameters then
   begin
     Result := not ShowInstallCard;
     Exit;

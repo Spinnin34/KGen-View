@@ -265,14 +265,16 @@ KGen comprueba GitHub al abrirse y cada cinco minutos mientras permanece abierto
 
 Activa **Opciones → Abrir KGen View al iniciar Windows** para abrir el visor al iniciar sesión en tu cuenta. Este ajuste es independiente de **Iniciar capturas con Windows**.
 
-La primera vez, el instalador abre una ventana como la de las actualizaciones, con el logo y la línea animados. Cada fase dura al menos 10 segundos, el doble de lo habitual en una actualización. El instalador ya contiene todos los archivos, así que no necesita conexión: durante **Descargando** los va extrayendo. Después da la bienvenida a Karmancos y permite elegir la configuración inicial:
+Al abrirlo, el instalador muestra una ventana como la de las actualizaciones, con el logo y la línea animados. Cada fase dura al menos 10 segundos, el doble de lo habitual en una actualización. El instalador ya contiene todos los archivos, así que no necesita conexión: durante **Descargando** los va extrayendo. Después da la bienvenida a Karmancos y permite elegir la configuración inicial:
 
 - **Activar capturas de pantalla** (`Win + Mayús + S`) y **Activar grabaciones** (`Win + Mayús + R`). Lo que actives también se inicia con Windows.
 - **Iniciar con Windows** abre el visor al iniciar sesión.
 - **Acceso directo en el escritorio**.
-- **Barra de música**, la única opción que viene desmarcada.
+- **Barra de música**, la única opción que viene desmarcada la primera vez.
 
-**Empezar** guarda la elección y abre KGen View. Cerrar la ventana en ese paso con Alt+F4 deja el programa instalado sin activar ninguna opción. Si la ventana no puede terminar la instalación, se abre el instalador clásico. También aparece el clásico al reinstalar o al pasar cualquier parámetro, por ejemplo `/LANG=spanish`; permite elegir la carpeta y añadir `kgen-cli` al PATH.
+Si KGen View ya estaba instalado, las opciones aparecen como las tengas configuradas y las ventanas abiertas de KGen se cierran durante la instalación.
+
+**Empezar** guarda la elección y abre KGen View. Cerrar la ventana en ese paso con Alt+F4 deja el programa instalado sin activar ninguna opción. Si la ventana no puede terminar la instalación, se abre el instalador clásico. También aparece el clásico al pasar cualquier parámetro, por ejemplo `/LANG=spanish`; permite elegir la carpeta y añadir `kgen-cli` al PATH.
 
 El instalador `KGenView-Setup-x64.exe` instala la aplicación en el perfil del usuario sin permisos de administrador y la ofrece en **Abrir con** para imágenes, ZIP, CBZ y formatos de vídeo como MP4, MKV, WebM, MOV y AVI.
 
