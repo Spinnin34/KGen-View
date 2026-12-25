@@ -1,11 +1,20 @@
-# KGen View
+<p align="center">
+  <img src="resources/kgen-view-logo.png" alt="Logo de KGen View" width="96">
+</p>
+
+<h1 align="center">KGen View</h1>
 
 <p align="center">
-  <img src="resources/kgen-view-logo.png" alt="KGen View" width="96">
+  <b>Tus fotos, vídeos, cómics y PDF en un solo visor.</b><br>
+  Rápido, gratis y hecho para Windows. Sin cuentas, sin anuncios y sin telemetría.
 </p>
 
 <p align="center">
-  Visor nativo de imágenes y vídeo para Windows.
+  <a href="https://kgen.karmancos.space/descargar"><b>Descargar para Windows</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://kgen.karmancos.space">Web</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/Spinnin34/KGen-View/releases">Todas las versiones</a>
 </p>
 
 <p align="center">
@@ -15,12 +24,146 @@
 </p>
 
 <p align="center">
-  <img src="artifacts/KGenView-1.2-toolbar.png" alt="KGen View mostrando una imagen en modo oscuro" width="720">
+  <img src="docs/capturas/galeria.webp" alt="Galería de KGen View con las fotos de una carpeta en mosaico" width="900">
 </p>
 
-KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está construido como una aplicación Win32 nativa en Rust, con decodificación mediante Windows Imaging Component (WIC) y renderizado acelerado con Direct2D. El resultado es una herramienta pequeña, directa y cómoda para abrir imágenes, recorrer carpetas y hacer ajustes rápidos sin convertir el visor en un editor pesado.
+## Un visor, muchos modos
 
-## Características
+### Fotos
+
+Abre una imagen y recorre su carpeta con las flechas. Pulsa `G` para ver todas las fotos en mosaico, `T` para tener la tira de miniaturas debajo o `L` para mirar de cerca con la lupa. Abre JPEG, PNG, WebP, HEIC, AVIF, JPEG XL, SVG, RAW de cámara, Photoshop y [muchos formatos más](#formatos).
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/capturas/foto.webp" alt="Foto abierta con la tira de miniaturas debajo"></td>
+    <td width="50%"><img src="docs/capturas/lupa.webp" alt="Lupa ampliando el centro de una flor"></td>
+  </tr>
+  <tr>
+    <td><b>Tira de miniaturas</b> · <code>T</code><br>Salta a cualquier foto sin salir de la que estás viendo.</td>
+    <td><b>Lupa</b> · <code>L</code><br>De 1,5 a 16 aumentos, justo donde tienes el ratón.</td>
+  </tr>
+</table>
+
+### Vídeo
+
+Reproduce MP4, MKV, WebM, MOV, AVI y otros formatos con los controles sobre la imagen. Pasa el ratón por la línea de tiempo y verás cada momento antes de saltar a él. También puedes cambiar la velocidad, los subtítulos y la pista de audio.
+
+<p align="center">
+  <img src="docs/capturas/video.webp" alt="Vídeo con los controles y la vista previa de la línea de tiempo" width="900">
+</p>
+
+### Cómics
+
+Abre un CBZ o un ZIP sin descomprimirlo. Léelo a doble página, de derecha a izquierda si es manga, y continúa la próxima vez por donde lo dejaste.
+
+<p align="center">
+  <img src="docs/capturas/comic.webp" alt="Cómic CBZ abierto a doble página" width="900">
+</p>
+
+### PDF
+
+Lee a una o dos páginas, busca un texto y ve todos los resultados al lado, subraya en cuatro colores y rellena formularios. El modo noche oscurece las páginas y respeta las fotos.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/capturas/pdf.webp" alt="PDF a doble página con los resultados de una búsqueda"></td>
+    <td width="50%"><img src="docs/capturas/pdf-noche.webp" alt="El mismo PDF en modo noche"></td>
+  </tr>
+  <tr>
+    <td><b>Búsqueda</b> · <code>Ctrl + F</code><br>Cada resultado con el texto que lo rodea.</td>
+    <td><b>Modo noche</b><br>Para leer a oscuras sin perder los colores de las fotos.</td>
+  </tr>
+</table>
+
+### Comparar y organizar
+
+Encuentra la mejor foto y despeja la carpeta sin abrir otro programa.
+
+<p align="center">
+  <img src="docs/capturas/comparar.webp" alt="Dos versiones de una foto separadas por una cortina" width="900"><br>
+  <b>Compara dos imágenes</b> · <code>C</code> y <code>V</code><br>
+  En paralelo o con una cortina que mueves con el ratón.
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/capturas/seleccion.webp" alt="Galería con fotos marcadas para mantener y para descartar"></td>
+    <td width="50%"><img src="docs/capturas/duplicados.webp" alt="Grupos de fotos duplicadas"></td>
+  </tr>
+  <tr>
+    <td><b>Selección rápida</b> · <code>P</code> y <code>X</code><br>Marca las que te quedas y las que no, y muévelas todas a la vez.</td>
+    <td><b>Duplicados</b><br>Encuentra copias aunque cambien el tamaño, el formato o la calidad.</td>
+  </tr>
+</table>
+
+### Herramientas a mano
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/capturas/texto.webp" alt="Texto copiado de una imagen"></td>
+    <td width="33%"><img src="docs/capturas/cuentagotas.webp" alt="Cuentagotas con el código de un color"></td>
+    <td width="33%"><img src="docs/capturas/convertir.webp" alt="Ventana para convertir el formato de una imagen"></td>
+  </tr>
+  <tr>
+    <td><b>Copia texto de una imagen</b> · <code>O</code><br>Arrastra sobre las palabras y pégalas donde quieras. Todo ocurre en tu PC.</td>
+    <td><b>Cuentagotas</b> · <code>K</code><br>Un clic copia el color en HEX, RGB o HSL.</td>
+    <td><b>Convierte y reduce</b><br>Cambia el formato o el tamaño y quita los datos de cámara y ubicación.</td>
+  </tr>
+</table>
+
+También recorta, gira, ajusta el color y [amplía fotos hasta 4 veces con IA](#reescalado-opcional-con-kgen-esgan) en tu propio equipo, con modelos que se descargan aparte.
+
+### Captura, graba y controla la música
+
+Funcionan desde cualquier programa, sin tener el visor abierto. Se activan al instalar o en **Opciones**.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/capturas/captura.webp" alt="Barra de capturas y zona seleccionada"></td>
+    <td width="50%"><img src="docs/capturas/grabacion.webp" alt="Grabación de una zona de la pantalla"></td>
+  </tr>
+  <tr>
+    <td><b>Capturas</b> · <code>Win + Mayús + S</code><br>La imagen se copia y se guarda a la vez.</td>
+    <td><b>Grabación</b> · <code>Win + Mayús + R</code><br>En MP4 con el sonido del PC y tu voz, o en GIF.</td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/capturas/musica.webp" alt="Barra flotante de música con portada y botones" width="520"><br>
+  <b>Barra de música</b><br>
+  Pausa o cambia de canción sin salir de lo que estás haciendo.
+</p>
+
+### Claro u oscuro
+
+Sigue el tema de Windows o elige el tuyo. La interfaz está en español y en inglés.
+
+<p align="center">
+  <img src="docs/capturas/temas.webp" alt="La misma galería en tema oscuro y en tema claro" width="900">
+</p>
+
+## Instálalo en menos de un minuto
+
+1. [Descarga el instalador](https://kgen.karmancos.space/descargar) y ábrelo. No pide permisos de administrador.
+2. Elige qué quieres activar.
+3. Pulsa **Empezar**.
+
+<p align="center">
+  <img src="docs/capturas/bienvenida.webp" alt="Bienvenido a Karmancos" width="400">
+  &nbsp;
+  <img src="docs/capturas/opciones.webp" alt="Opciones iniciales de KGen View" width="400">
+</p>
+
+Después se actualiza con un botón. Los detalles están en [Instalación](#instalación).
+
+## Hecho para Windows
+
+KGen View es una aplicación Win32 nativa escrita en Rust. Decodifica con Windows Imaging Component (WIC) y dibuja con Direct2D, sin navegador ni WebView dentro. Las fotos se quedan en tu equipo: consulta [Privacidad y red](#privacidad-y-red).
+
+## Todas las características
+
+<details>
+<summary><b>Ver la lista completa</b></summary>
 
 - Interfaz nativa, compacta y adaptada a pantallas con escalado DPI.
 - Modo oscuro, modo claro y seguimiento del tema del sistema.
@@ -72,6 +215,8 @@ KGen View es un visor de imágenes para Windows 10 y 11 de 64 bits. Está constr
 - Sin telemetría ni WebView; el proceso residente de captura solo se inicia al activar esa función.
 
 En **Opciones → Paleta de iconos (beta)** puedes activar los tonos verdes y tierra de la barra de imágenes. La opción viene desactivada y se guarda entre sesiones.
+
+</details>
 
 ## Formatos
 
