@@ -292,7 +292,7 @@ Sin una ruta inicial, la aplicación se abre vacía y puedes cargar una imagen m
 
 ### Crear una release
 
-GitHub Actions compila cada push a `main` y publica una beta. Para publicar una versión estable, actualiza `version` en `Cargo.toml`, crea la etiqueta correspondiente (`vX.Y.Z`) y súbela a GitHub. La etiqueta debe coincidir con la versión del proyecto; la publicación incluye el instalador, el ejecutable portable y los hashes SHA-256.
+GitHub Actions compila cada push a `main` y publica una beta. Para publicar una versión estable, actualiza `version` en `Cargo.toml` y `Cargo.lock`, escribe las notas en `docs/releases/vX.Y.Z.md`, crea la etiqueta correspondiente (`vX.Y.Z`) y súbela a GitHub. La etiqueta debe coincidir con la versión del proyecto; la publicación incluye el instalador, el ejecutable portable y los hashes SHA-256.
 
 ```powershell
 .\scripts\build-release.ps1

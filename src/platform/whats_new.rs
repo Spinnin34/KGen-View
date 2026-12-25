@@ -128,7 +128,11 @@ fn lines(message: &str) -> Vec<(Kind, String)> {
     let mut result = Vec::new();
     for (index, line) in message.lines().enumerate() {
         let line = line.trim();
-        if line.is_empty() || line.to_lowercase().starts_with("co-authored-by:") {
+        let lower = line.to_lowercase();
+        if line.is_empty()
+            || lower.starts_with("co-authored-by:")
+            || lower.starts_with("claude-session:")
+        {
             continue;
         }
         let (kind, words) = if index == 0 {

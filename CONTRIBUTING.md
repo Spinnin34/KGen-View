@@ -24,7 +24,7 @@ GitHub Actions ejecuta además Clippy, las pruebas y una compilación optimizada
 
 Los cambios del actualizador deben conservar la verificación SHA-256, los límites de descarga, las URL HTTPS permitidas y la restauración de la imagen abierta. La publicación no tiene firma Authenticode; no describas SHA-256 como autenticación del publicador.
 
-Cada push a `main` publica una beta automáticamente. No cambies `version` en `Cargo.toml` para una beta. Una versión estable usa una etiqueta `vX.Y.Z` que coincida exactamente con `version`. Los mensajes de commit alimentan las notas de release: escríbelos sin emojis y sin incluir secretos.
+Cada push a `main` publica una beta automáticamente. No cambies `version` en `Cargo.toml` para una beta. Una versión estable usa una etiqueta `vX.Y.Z` que coincida exactamente con `version` y toma sus notas de `docs/releases/vX.Y.Z.md`. Los mensajes de commit alimentan las notas de release: escríbelos sin emojis y sin incluir secretos.
 
 Para explicar un cambio en las notas de publicación, agrupa las mejoras en el cuerpo del commit. Escribe el título de cada cambio en una línea y sangra las explicaciones con dos espacios. Por ejemplo,
 

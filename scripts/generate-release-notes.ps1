@@ -55,7 +55,7 @@ foreach ($commit in $commits) {
     $structured = $false
     foreach ($line in $message | Select-Object -Skip 1) {
         $text = Remove-Emoji $line
-        if (!$text -or $text -match '^Co-Authored-By:') { continue }
+        if (!$text -or $text -match '^(?:Co-Authored-By|Claude-Session):') { continue }
         if ($text -match '^#{1,4}\s+(.+)$') {
             $section = $Matches[1].Trim('*').Trim()
             $item = $null
@@ -90,6 +90,13 @@ foreach ($commit in $commits) {
 }
 
 $notes = [System.Collections.Generic.List[string]]::new()
+# A stable version uses its written notes. Without them it lists the commits.
+$writtenNotes = Join-Path $PSScriptRoot "..\docs\releases\$ReleaseTag.md"
+if ($Channel -eq 'stable' -and (Test-Path -LiteralPath $writtenNotes -PathType Leaf)) {
+    $notes.Add((Get-Content -LiteralPath $writtenNotes -Raw -Encoding utf8).Trim())
+    $notes.Add('')
+    $sections.Clear()
+}
 foreach ($section in $sections.GetEnumerator()) {
     $notes.Add("### **$($section.Key)**")
     $notes.Add('')
