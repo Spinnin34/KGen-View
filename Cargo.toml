@@ -9,6 +9,7 @@ default-run = "kgen-view"
 
 [dependencies]
 gif = "0.14.2"
+hayro-jpeg2000 = "0.6.0"
 hypher = { version = "0.1", default-features = false, features = ["alloc", "english", "french", "german", "italian", "portuguese", "spanish"] }
 image = {
     version = "0.25.8",
@@ -17,7 +18,9 @@ image = {
         "bmp", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp",
     ],
 }
+image-extras = { version = "0.1.1", default-features = false, features = ["dds", "icns", "otb", "pcx", "sgi", "wbmp", "xbm", "xpm"] }
 jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
+moxcms = "0.8.1"
 krilla = "0.8.2"
 krilla-svg = "0.8.1"
 png = "0.18.1"

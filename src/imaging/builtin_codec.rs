@@ -116,9 +116,39 @@ pub(super) fn decode(
     {
         decoded.apply_orientation(orientation);
     }
+    let hdr = matches!(
+        format,
+        image::ImageFormat::Hdr | image::ImageFormat::OpenExr
+    );
+    document_from(
+        path,
+        image_source,
+        decoded,
+        hdr,
+        decoder_memory,
+        should_cancel,
+        request,
+    )
+}
+
+/// Turns decoded pixels into the view that was asked for. `decoder_memory`
+/// covers `decoded` until its pixels are converted.
+pub(super) fn document_from(
+    path: &Path,
+    image_source: ImageSource,
+    decoded: image::DynamicImage,
+    hdr: bool,
+    decoder_memory: crate::resources::Reservation,
+    should_cancel: &impl Fn() -> bool,
+    request: &DecodeRequest,
+) -> ImageResult<ImageDocument> {
     if should_cancel() {
         return Err(ImageError("Carga cancelada.".into()));
     }
+
+    // These pixels are converted in place, so they are counted once.
+    let decoder_memory =
+        (hdr || !matches!(decoded, image::DynamicImage::ImageRgba8(_))).then_some(decoder_memory);
 
     let dimensions = decoded.dimensions();
     let (width, height) = dimensions;
@@ -135,9 +165,10 @@ pub(super) fn decode(
     let mut frame_memory = crate::resources::cpu_budget()
         .reserve(output_bytes)
         .map_err(ImageError::from)?;
-    let mut rgba = match format {
-        image::ImageFormat::Hdr | image::ImageFormat::OpenExr => into_tone_mapped_rgba8(decoded)?,
-        _ => decoded.into_rgba8(),
+    let mut rgba = if hdr {
+        into_tone_mapped_rgba8(decoded)?
+    } else {
+        decoded.into_rgba8()
     }
     .into_raw();
     if rgba.len() != output_bytes {

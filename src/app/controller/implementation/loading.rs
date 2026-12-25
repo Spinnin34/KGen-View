@@ -536,7 +536,10 @@ impl AppState {
                     .and_then(|v| v.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                let suffix = if matches!(extension.as_str(), "webp" | "heic" | "heif") {
+                let suffix = if matches!(
+                    extension.as_str(),
+                    "webp" | "heic" | "heif" | "heics" | "heifs" | "hif" | "avif" | "avifs"
+                ) {
                     format!("\n\n{}", tr(self.lang(), Text::CodecMissing))
                 } else {
                     String::new()

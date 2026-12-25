@@ -51,11 +51,15 @@ pub(crate) fn prefetch_source_supported(path: &Path, size: u64) -> bool {
 }
 mod adjust;
 mod builtin_codec;
+mod camera_raw;
 mod decoding;
 mod encoding;
 mod exif;
 mod jxl;
 mod metadata;
+mod metafile;
+mod other_formats;
+mod photoshop;
 mod raster;
 mod raster_edits;
 mod svg;
@@ -73,6 +77,8 @@ use raster::{
 use svg::decode_svg;
 pub(crate) use svg::{svg_data_resolver, svg_tree};
 mod export;
+#[cfg(test)]
+mod format_tests;
 mod gif_source;
 #[cfg(test)]
 mod regression_tests;
@@ -82,6 +88,7 @@ mod view;
 mod wic_view;
 use crate::resources::PixelBuffer;
 pub use adjust::ColorAdjust;
+pub use camera_raw::is_camera_raw;
 pub use exif::{ExifBlock, ExifSummary};
 use gif_source::decode_gif;
 pub use raster_edits::{Histogram, editable_size};
@@ -181,7 +188,7 @@ impl ExportFormat {
         match self.extension() {
             "heic" | "heif" | "avif" => width.min(height) >= 8,
             "ico" => longest <= 256,
-            "jpg" | "jpeg" | "jpe" => longest <= 65500,
+            "jpg" | "jpeg" | "jpe" | "jfif" => longest <= 65500,
             "gif" | "tga" => longest <= 65535,
             "webp" => longest <= 16383,
             _ => true,
@@ -393,7 +400,7 @@ impl ImageDocument {
             .unwrap_or("")
             .to_ascii_lowercase();
         let backend = match extension.as_str() {
-            "jpg" | "jpeg" | "jpe" => ExportBackend::Wic(GUID_ContainerFormatJpeg),
+            "jpg" | "jpeg" | "jpe" | "jfif" => ExportBackend::Wic(GUID_ContainerFormatJpeg),
             "png" => ExportBackend::Wic(windows::Win32::Graphics::Imaging::GUID_ContainerFormatPng),
             "bmp" | "dib" => {
                 ExportBackend::Wic(windows::Win32::Graphics::Imaging::GUID_ContainerFormatBmp)
@@ -459,7 +466,10 @@ impl ImageDocument {
         self.file_size = fs::metadata(path).map(|value| value.len()).unwrap_or(0);
         self.format_name = extension.to_ascii_uppercase();
         self.metadata_dirty = false;
-        if !matches!(extension, "png" | "jpg" | "jpeg" | "jpe" | "tif" | "tiff") {
+        if !matches!(
+            extension,
+            "png" | "jpg" | "jpeg" | "jpe" | "jfif" | "tif" | "tiff"
+        ) {
             self.metadata
                 .retain(|(label, _)| label != "Autor" && label != "Descripción");
         }

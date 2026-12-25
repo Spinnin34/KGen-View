@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use crate::imaging::is_camera_raw;
 use windows::{
     Win32::{
         Foundation::{ERROR_SHARING_VIOLATION, PROPERTYKEY},
@@ -91,6 +92,12 @@ pub fn sidecar(path: &Path) -> PathBuf {
 }
 
 pub fn read(path: &Path) -> Tags {
+    // What was marked here replaces what the camera wrote.
+    if is_camera_raw(path)
+        && let Some(tags) = read_sidecar(&sidecar(path))
+    {
+        return tags;
+    }
     let mut tags = read_properties(path).unwrap_or_default();
     if let Some(extra) = read_sidecar(&sidecar(path)) {
         if tags.stars == 0 {
@@ -105,6 +112,9 @@ pub fn read(path: &Path) -> Tags {
 
 pub fn write(path: &Path, tags: &Tags) -> Result<(), String> {
     let companion = sidecar(path);
+    if is_camera_raw(path) {
+        return write_sidecar(&companion, tags);
+    }
     match write_properties(path, tags) {
         // The file has the data now, so an older companion is not needed.
         Ok(()) => write_sidecar(&companion, &Tags::default()),

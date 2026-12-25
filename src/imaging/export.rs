@@ -3,15 +3,16 @@ use super::*;
 use windows::Win32::Graphics::Imaging::GUID_WICPixelFormat24bppBGR;
 
 pub(super) fn is_wic_source(path: &Path) -> bool {
-    !path
-        .extension()
-        .and_then(|v| v.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "gif" | "svg" | "jxl"
-            )
-        })
+    !camera_raw::is_camera_raw(path)
+        && !path
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "gif" | "svg" | "svgz" | "jxl"
+                )
+            })
 }
 
 impl ImageDocument {

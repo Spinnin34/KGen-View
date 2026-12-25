@@ -1,4 +1,6 @@
+use super::other_formats::OtherFormat;
 use super::*;
+use windows::Win32::Graphics::Imaging::IWICBitmapDecoder;
 
 fn builtin_export_formats(mut formats: Vec<ExportFormat>) -> Vec<ExportFormat> {
     for codec in builtin_codec::export_formats() {
@@ -197,7 +199,7 @@ impl ImageDocument {
             .to_ascii_lowercase();
         if !matches!(
             extension.as_str(),
-            "jpg" | "jpeg" | "jpe" | "tif" | "tiff" | "wdp" | "jxr" | "hdp"
+            "jpg" | "jpeg" | "jpe" | "jfif" | "tif" | "tiff" | "wdp" | "jxr" | "hdp"
         ) {
             return Ok(None);
         }
@@ -360,7 +362,9 @@ impl ImageDocument {
         if path
             .extension()
             .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("svg"))
+            .is_some_and(|value| {
+                value.eq_ignore_ascii_case("svg") || value.eq_ignore_ascii_case("svgz")
+            })
         {
             if should_cancel() {
                 return Err(ImageError("Carga cancelada.".into()));
@@ -372,6 +376,13 @@ impl ImageDocument {
                 return Err(ImageError("Carga cancelada.".into()));
             }
             return decode_jxl(&path, should_cancel, request);
+        }
+        if let Some(format) = OtherFormat::of(&path, &start) {
+            match other_formats::decode(&path, format, should_cancel, request) {
+                // Windows reads some textures that the library does not.
+                Err(_) if format == OtherFormat::Texture && !should_cancel() => {}
+                result => return result,
+            }
         }
         let builtin_format = builtin_codec::format_for_path(&path);
         if let Some(format) =
@@ -391,14 +402,13 @@ impl ImageDocument {
                 }
             },
         };
-        let wide = wide_path(&path);
-        let decoder = unsafe {
-            factory.CreateDecoderFromFilename(
-                PCWSTR(wide.as_ptr()),
-                None,
-                GENERIC_READ,
-                WICDecodeMetadataCacheOnDemand,
-            )
+        // Declared before the decoder, which reads from its bytes.
+        let raw = (camera_raw::is_camera_raw(&path) && !start.starts_with(&[0xff, 0xd8]))
+            .then(|| CameraPhoto::open(&factory, &path))
+            .transpose()?;
+        let decoder = match &raw {
+            Some(photo) => Ok(photo.decoder.clone()),
+            None => decoder_from_file(&factory, &path),
         };
         let decoder = match decoder {
             Ok(decoder) => decoder,
@@ -414,23 +424,32 @@ impl ImageDocument {
             .and_then(|value| value.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let has_exif_metadata = matches!(
-            extension.as_str(),
-            "jpg"
-                | "jpeg"
-                | "jpe"
-                | "png"
-                | "tif"
-                | "tiff"
-                | "webp"
-                | "heic"
-                | "heif"
-                | "wdp"
-                | "jxr"
-                | "hdp"
-        );
-        let has_jpeg_app1_metadata = matches!(extension.as_str(), "jpg" | "jpeg" | "jpe");
-        let frame_count = unsafe { decoder.GetFrameCount()? }.min(MAX_FRAMES);
+        let has_jpeg_app1_metadata = raw.is_some()
+            || matches!(
+                extension.as_str(),
+                "jpg" | "jpeg" | "jpe" | "jfif" | "jif" | "jfi" | "pjpeg" | "pjp" | "jps" | "mpo"
+            );
+        let has_exif_metadata = has_jpeg_app1_metadata
+            || matches!(
+                extension.as_str(),
+                "heics"
+                    | "heifs"
+                    | "hif"
+                    | "png"
+                    | "tif"
+                    | "tiff"
+                    | "webp"
+                    | "heic"
+                    | "heif"
+                    | "wdp"
+                    | "jxr"
+                    | "hdp"
+            );
+        let mut frame_count = unsafe { decoder.GetFrameCount()? }.min(MAX_FRAMES);
+        if raw.is_some() {
+            // The rest are smaller copies of the same photo.
+            frame_count = frame_count.min(1);
+        }
         if frame_count == 0 {
             return Err(ImageError("El archivo no contiene imágenes.".into()));
         }
@@ -510,7 +529,10 @@ impl ImageDocument {
                     }
                 }
             }
-            let orientation = source_orientation(metadata_reader.as_ref(), &path);
+            let orientation = raw
+                .as_ref()
+                .and_then(|photo| photo.orientation)
+                .unwrap_or_else(|| source_orientation(metadata_reader.as_ref(), &path));
             original_size = if matches!(orientation, 5..=8) {
                 (height, width)
             } else {
@@ -588,6 +610,75 @@ impl ImageDocument {
             edits: EditHistory::from_operations(request.operations.clone()),
             raster_cache: None,
         })
+    }
+}
+
+/// The picture chosen to show a camera file. The decoder goes first, so it is
+/// released before the bytes that it reads.
+struct CameraPhoto {
+    decoder: IWICBitmapDecoder,
+    /// Position of the camera. Without it, the JPEG may have its own.
+    orientation: Option<u32>,
+    _jpeg: Option<(Vec<u8>, crate::resources::Reservation)>,
+}
+
+impl CameraPhoto {
+    fn open(factory: &IWICImagingFactory, path: &Path) -> ImageResult<Self> {
+        let photo = camera_raw::Photo::read(path)
+            .ok_or_else(|| ImageError("La foto RAW está incompleta o dañada.".into()))?;
+        let orientation = photo.orientation;
+        if !photo.is_detailed() {
+            // Without its own codec, Windows takes these files for a TIFF and
+            // finds only a thumbnail.
+            let smallest = photo.jpeg.as_ref().map_or(1024, |(_, longest)| longest + 1);
+            if let Ok(decoder) = decoder_from_file(factory, path)
+                && let Ok(frame) = unsafe { decoder.GetFrame(0) }
+            {
+                let (mut width, mut height) = (0, 0);
+                unsafe { frame.GetSize(&mut width, &mut height)? };
+                if width.max(height) >= smallest {
+                    return Ok(Self {
+                        decoder,
+                        // The codec leaves the photo as the sensor saw it.
+                        orientation,
+                        _jpeg: None,
+                    });
+                }
+            }
+        }
+        let (jpeg, _) = photo.jpeg.ok_or_else(|| {
+            ImageError("Esta foto RAW no incluye una vista previa y Windows no tiene un códec para ella. Instala la extensión de imagen sin procesar de Microsoft Store.".into())
+        })?;
+        let memory = crate::resources::cpu_budget().reserve(jpeg.len())?;
+        let decoder = unsafe {
+            let stream = factory.CreateStream()?;
+            stream.InitializeFromMemory(&jpeg)?;
+            factory.CreateDecoderFromStream(
+                &stream,
+                std::ptr::null(),
+                WICDecodeMetadataCacheOnDemand,
+            )?
+        };
+        Ok(Self {
+            decoder,
+            orientation,
+            _jpeg: Some((jpeg, memory)),
+        })
+    }
+}
+
+fn decoder_from_file(
+    factory: &IWICImagingFactory,
+    path: &Path,
+) -> windows::core::Result<IWICBitmapDecoder> {
+    let wide = wide_path(path);
+    unsafe {
+        factory.CreateDecoderFromFilename(
+            PCWSTR(wide.as_ptr()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )
     }
 }
 

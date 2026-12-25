@@ -5,7 +5,9 @@ use resvg::{tiny_skia, usvg};
 
 use crate::{
     encode_scaled_icon,
-    formats::{ARCHIVE_EXTENSIONS, IMAGE_EXTENSIONS, PDF_EXTENSIONS, VIDEO_EXTENSIONS},
+    formats::{
+        ARCHIVE_EXTENSIONS, IMAGE_EXTENSIONS, PDF_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS,
+    },
 };
 
 pub fn build_filetype_icons(pack: &Path, output: &Path) {
@@ -18,29 +20,34 @@ pub fn build_filetype_icons(pack: &Path, output: &Path) {
     ] {
         for extension in extensions {
             let label = extension.to_ascii_uppercase();
+            let icon_name = shared_icon(extension);
             let icon = match *extension {
+                _ if icon_name != *extension => None,
                 "bmp" | "gif" | "ico" | "jpg" | "png" => {
                     let path = pack.join(format!("{extension}.png"));
                     image::open(&path)
                         .unwrap_or_else(|error| panic!("decode {}: {error}", path.display()))
                         .into_rgba8()
+                        .into()
                 }
                 "mov" | "mp4" | "zip" => {
                     let path = pack.join(format!("{extension}.svg"));
                     let svg = fs::read_to_string(&path)
                         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-                    render_svg(&svg, extension)
+                    Some(render_svg(&svg, extension))
                 }
-                _ => render_svg(
+                _ => Some(render_svg(
                     &filetype_svg(&label, artwork(extension, default_artwork)),
                     extension,
-                ),
+                )),
             };
-            write_icon(output, extension, &icon);
+            if let Some(icon) = icon {
+                write_icon(output, extension, &icon);
+            }
             writeln!(
                 associations,
                 r#"Root: HKCU; Subkey: "Software\Classes\KGenView.{extension}"; ValueType: string; ValueData: "{family} {label} de KGen View"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\KGenView.{extension}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\icons\{extension}.ico"
+Root: HKCU; Subkey: "Software\Classes\KGenView.{extension}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\icons\{icon_name}.ico"
 Root: HKCU; Subkey: "Software\Classes\KGenView.{extension}\shell\open\command"; ValueType: string; ValueData: """{{app}}\{{#MyAppExeName}}"" ""%1"""
 Root: HKCU; Subkey: "Software\KGenView\Capabilities\FileAssociations"; ValueType: string; ValueName: ".{extension}"; ValueData: "KGenView.{extension}"
 Root: HKCU; Subkey: "Software\Classes\.{extension}\OpenWithProgids"; ValueType: none; ValueName: "KGenView.{extension}"; Flags: uninsdeletevalue"#
@@ -48,10 +55,28 @@ Root: HKCU; Subkey: "Software\Classes\.{extension}\OpenWithProgids"; ValueType: 
             .expect("write file association");
         }
     }
+    let raw = render_svg(&filetype_svg("RAW", (ORANGE, CAMERA)), "raw");
+    write_icon(output, "raw", &raw);
     // Keep the shared ProgID used by previous installers usable.
     let legacy_video = render_svg(&filetype_svg("VIDEO", (PURPLE, PLAY)), "video");
     write_icon(output, "video", &legacy_video);
     fs::write(output.join("associations.iss"), associations).expect("write file associations");
+}
+
+/// Other names of a format share its icon, so the installer stays small.
+fn shared_icon(extension: &str) -> &str {
+    match extension {
+        _ if RAW_EXTENSIONS.contains(&extension) => "raw",
+        "jfif" | "jif" | "jfi" | "pjpeg" | "pjp" | "jps" | "mpo" => "jpeg",
+        "apng" => "png",
+        "heics" | "heifs" | "hif" => "heif",
+        "avifs" => "avif",
+        "svgz" => "svg",
+        "psb" => "psd",
+        "j2k" | "j2c" | "jpc" | "jpf" | "jpx" => "jp2",
+        "rgb" | "rgba" | "bw" => "sgi",
+        _ => extension,
+    }
 }
 
 fn write_icon(output: &Path, name: &str, icon: &RgbaImage) {
@@ -144,7 +169,9 @@ fn artwork(extension: &str, default: (Palette, &'static str)) -> (Palette, &'sta
         "heic" | "heif" => (PURPLE, HEIF),
         "webp" => (BLUE, PHOTO),
         "jxl" => (PINK, PHOTO),
-        "svg" => (PURPLE, VECTOR),
+        "svg" | "emf" | "wmf" => (PURPLE, VECTOR),
+        "xbm" | "wbmp" | "otb" => (RED, BITMAP),
+        "kra" | "ora" => (PINK, PHOTO),
         "pdf" => (RED, PDF_PAGE),
         "dds" => (TEAL, CUBE),
         "hdp" | "jxr" | "wdp" => (BLUE, PHOTO),

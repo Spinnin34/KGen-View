@@ -84,11 +84,17 @@ KGen View abre directamente los siguientes formatos:
 | Formato | Extensiones |
 |---|---|
 | Bitmap | `.bmp`, `.dib` |
-| JPEG | `.jpg`, `.jpeg`, `.jpe` |
-| PNG | `.png` |
+| JPEG | `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.jif`, `.jfi`, `.pjpeg`, `.pjp`, `.jps`, `.mpo` (la primera imagen) |
+| PNG | `.png`, `.apng` (el primer fotograma) |
 | GIF | `.gif` |
 | TIFF | `.tif`, `.tiff` |
-| Iconos | `.ico` |
+| Iconos y cursores | `.ico`, `.cur`, `.icns` |
+| Fotos RAW | `.3fr`, `.arw`, `.cr2`, `.cr3`, `.crw`, `.dcr`, `.dng`, `.erf`, `.fff`, `.gpr`, `.iiq`, `.kdc`, `.mef`, `.mos`, `.mrw`, `.nef`, `.nrw`, `.orf`, `.pef`, `.raf`, `.rw2`, `.rwl`, `.sr2`, `.srf`, `.srw`, `.x3f` |
+| Photoshop | `.psd`, `.psb` |
+| Krita y OpenRaster | `.kra`, `.ora` |
+| JPEG 2000 | `.jp2`, `.j2k`, `.j2c`, `.jpc`, `.jpf`, `.jpx` |
+| Dibujos de Windows | `.emf`, `.wmf` |
+| Formatos antiguos | `.pcx`, `.sgi`, `.rgb`, `.rgba`, `.bw`, `.xbm`, `.xpm`, `.wbmp`, `.otb` |
 | WebP | `.webp` |
 | Truevision TGA | `.tga` |
 | Portable Anymap | `.pbm`, `.pam`, `.pgm`, `.ppm`, `.pnm` |
@@ -96,15 +102,20 @@ KGen View abre directamente los siguientes formatos:
 | Radiance HDR | `.hdr` |
 | OpenEXR | `.exr` |
 | Farbfeld | `.ff` |
-| AVIF | `.avif`, si hay un códec WIC compatible en Windows |
-| HEIF / HEIC | `.heif`, `.heic` |
+| AVIF | `.avif`, `.avifs`, si hay un códec WIC compatible en Windows |
+| HEIF / HEIC | `.heif`, `.heic`, `.heifs`, `.heics`, `.hif` |
 | JPEG XL | `.jxl` |
-| SVG | `.svg` |
-| Otros codecs WIC | `.wdp`, `.jxr`, `.hdp`, `.dds`, si el codec está disponible en Windows |
+| SVG | `.svg`, `.svgz` |
+| Otros codecs WIC | `.wdp`, `.jxr`, `.hdp`, si el codec está disponible en Windows |
+| Texturas | `.dds`, también con BC4 a BC7 |
 | Archivos de imágenes | `.zip`, `.cbz` (imágenes compatibles dentro del archivo) |
 | PDF | `.pdf` (renderizado, búsqueda de texto, enlaces y formularios habituales) |
 
-TGA, PBM/PAM/PGM/PPM/PNM, QOI, Radiance HDR, OpenEXR, Farbfeld y WebP tienen lectura y escritura integradas en KGen View. HDR y OpenEXR se adaptan al espacio de visualización de 8 bits de la aplicación; al guardarlos desde KGen no se conserva toda la profundidad ni el rango HDR de origen. AVIF, HEIF/HEIC, JPEG XR y DDS dependen de los códecs WIC disponibles en Windows. JPEG XL se decodifica dentro de KGen View, sin necesitar un códec adicional del sistema.
+TGA, PBM/PAM/PGM/PPM/PNM, QOI, Radiance HDR, OpenEXR, Farbfeld y WebP tienen lectura y escritura integradas en KGen View. HDR y OpenEXR se adaptan al espacio de visualización de 8 bits de la aplicación; al guardarlos desde KGen no se conserva toda la profundidad ni el rango HDR de origen. AVIF, HEIF/HEIC y JPEG XR dependen de los códecs WIC disponibles en Windows. JPEG XL se decodifica dentro de KGen View, sin necesitar un códec adicional del sistema.
+
+De una foto RAW se muestra el JPEG que la cámara guarda dentro, casi siempre a tamaño completo, sin revelar los datos del sensor. Si ese JPEG falta o mide menos de la mitad que la foto, KGen View prueba con el códec RAW de Windows. Los archivos RAW nunca se modifican: las ediciones se guardan como una imagen nueva, y las estrellas y etiquetas van en un archivo XMP junto a la foto.
+
+De Photoshop, Krita y OpenRaster se muestra la imagen acabada, sin capas. Un PSD guardado sin «Maximizar compatibilidad» no la incluye y no se puede abrir. Todos estos formatos son de solo lectura: para guardar, elige otro.
 
 ### Vídeo
 

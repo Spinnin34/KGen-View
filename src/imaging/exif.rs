@@ -59,7 +59,20 @@ impl ExifBlock {
         file.read_exact(&mut head).ok()?;
         file.seek(SeekFrom::Start(0)).ok()?;
         let block = if head.starts_with(&[0xff, 0xd8]) {
-            jpeg_block(&mut file)
+            jpeg_block(&mut file, 0)
+        } else if head.starts_with(b"FUJIFILM") {
+            // A Fujifilm photo keeps its data inside its JPEG.
+            let mut at = [0; 4];
+            file.seek(SeekFrom::Start(84)).ok()?;
+            file.read_exact(&mut at).ok()?;
+            jpeg_block(&mut file, u64::from(u32::from_be_bytes(at)))
+        } else if matches!(&head[..4], b"IIRO" | b"IIRS" | b"MMOR" | b"IIU\0") {
+            // Olympus and Panasonic only change the signature of the TIFF.
+            tiff_block(&mut file).map(|mut data| {
+                let normal = if data[0] == b'I' { b"II*\0" } else { b"MM\0*" };
+                data[..4].copy_from_slice(normal);
+                data
+            })
         } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
             chunk_block(&mut file, 8, true)
         } else if head.starts_with(b"RIFF") && &head[8..12] == b"WEBP" {
@@ -73,6 +86,10 @@ impl ExifBlock {
             None
         }?;
         Self::new(block)
+    }
+
+    pub(super) fn from_tiff(data: Vec<u8>) -> Option<Self> {
+        Self::new(data)
     }
 
     fn new(data: Vec<u8>) -> Option<Self> {
@@ -603,8 +620,8 @@ fn without_prefix(mut data: Vec<u8>) -> Vec<u8> {
     data
 }
 
-fn jpeg_block(file: &mut File) -> Option<Vec<u8>> {
-    file.seek(SeekFrom::Start(2)).ok()?;
+fn jpeg_block(file: &mut File, start: u64) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(start + 2)).ok()?;
     loop {
         let mut head = [0u8; 4];
         file.read_exact(&mut head).ok()?;

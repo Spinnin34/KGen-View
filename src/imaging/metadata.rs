@@ -21,7 +21,7 @@ pub(super) fn write_editable_metadata(
     }
 
     let queries = match extension {
-        "jpg" | "jpeg" | "jpe" => [
+        "jpg" | "jpeg" | "jpe" | "jfif" => [
             ("Autor", w!("/app1/ifd/{ushort=315}")),
             ("Descripción", w!("/app1/ifd/{ushort=270}")),
         ],

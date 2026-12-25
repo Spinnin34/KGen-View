@@ -2,7 +2,21 @@
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "bmp", "dib", "jpg", "jpeg", "jpe", "png", "gif", "tif", "tiff", "ico", "webp", "heic", "heif",
     "jxl", "wdp", "jxr", "hdp", "dds", "svg", "tga", "exr", "hdr", "qoi", "ff", "pbm", "pam",
-    "ppm", "pgm", "pnm", "avif",
+    "ppm", "pgm", "pnm", "avif", // Other names of the formats above.
+    "jfif", "jif", "jfi", "pjpeg", "pjp", "jps", "mpo", "apng", "heics", "heifs", "hif", "avifs",
+    "svgz", // Design, drawing and icons.
+    "psd", "psb", "kra", "ora", "emf", "wmf", "icns", "cur", // JPEG 2000.
+    "jp2", "j2k", "j2c", "jpc", "jpf", "jpx", // Older computers and phones.
+    "pcx", "sgi", "rgb", "rgba", "bw", "xbm", "xpm", "wbmp", "otb",
+    // Photos as the camera took them, see `RAW_EXTENSIONS`.
+    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "fff", "gpr", "iiq", "kdc", "mef",
+    "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
+];
+
+/// Camera files. KGen View shows them but never writes them.
+pub const RAW_EXTENSIONS: &[&str] = &[
+    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "fff", "gpr", "iiq", "kdc", "mef",
+    "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
 ];
 
 pub const VIDEO_EXTENSIONS: &[&str] = &[
