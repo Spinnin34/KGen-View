@@ -145,7 +145,7 @@ Sigue el tema de Windows o elige el tuyo. La interfaz está en español y en ing
 ## Instálalo en menos de un minuto
 
 1. [Descarga el instalador](https://kgen.karmancos.space/descargar) y ábrelo. No pide permisos de administrador.
-2. Elige qué quieres activar.
+2. Sigue el asistente y, al terminar, elige qué quieres activar.
 3. Pulsa **Empezar**.
 
 <p align="center">
@@ -410,16 +410,16 @@ KGen comprueba GitHub al abrirse y cada cinco minutos mientras permanece abierto
 
 Activa **Opciones → Abrir KGen View al iniciar Windows** para abrir el visor al iniciar sesión en tu cuenta. Este ajuste es independiente de **Iniciar capturas con Windows**.
 
-Al abrirlo, el instalador muestra una ventana como la de las actualizaciones, con el logo y la línea animados. Cada fase dura al menos 10 segundos, el doble de lo habitual en una actualización. El instalador ya contiene todos los archivos, así que no necesita conexión: durante **Descargando** los va extrayendo. Después da la bienvenida a Karmancos y permite elegir la configuración inicial:
+El instalador abre un asistente en el que puedes elegir la carpeta y añadir `kgen-cli` al PATH. Contiene todos los archivos, así que no necesita conexión. Con **Configurar y abrir KGen View** marcado en la última página, el programa instalado da la bienvenida a Karmancos y permite elegir la configuración inicial:
 
 - **Activar capturas de pantalla** (`Win + Mayús + S`) y **Activar grabaciones** (`Win + Mayús + R`). Lo que actives también se inicia con Windows.
 - **Iniciar con Windows** abre el visor al iniciar sesión.
 - **Acceso directo en el escritorio**.
 - **Barra de música**, la única opción que viene desmarcada la primera vez.
 
-Si KGen View ya estaba instalado, las opciones aparecen como las tengas configuradas y las ventanas abiertas de KGen se cierran durante la instalación.
+Si ya usabas KGen View, las opciones aparecen como las tengas configuradas. El asistente pide cerrar las ventanas abiertas de KGen antes de instalar.
 
-**Empezar** guarda la elección y abre KGen View. Cerrar la ventana en ese paso con Alt+F4 deja el programa instalado sin activar ninguna opción. Si la ventana no puede terminar la instalación, se abre el instalador clásico. También aparece el clásico al pasar cualquier parámetro, por ejemplo `/LANG=spanish`; permite elegir la carpeta y añadir `kgen-cli` al PATH.
+**Empezar** guarda la elección y abre KGen View. Cerrar la ventana en ese paso con Alt+F4 deja el programa instalado sin activar ninguna opción.
 
 El instalador `KGenView-Setup-x64.exe` instala la aplicación en el perfil del usuario sin permisos de administrador y la ofrece en **Abrir con** para imágenes, ZIP, CBZ y formatos de vídeo como MP4, MKV, WebM, MOV y AVI.
 
@@ -551,7 +551,7 @@ Un asistente conectado puede leer los archivos locales que le indiques y recibe 
 
 ## Consola
 
-`kgen-cli.exe` ofrece la caja de herramientas sin abrir ventanas, salvo `update-demo`, `install-demo` y `whats-new`. El instalador clásico puede añadirla al PATH con la casilla **Poder usar kgen-cli desde cualquier carpeta**.
+`kgen-cli.exe` ofrece la caja de herramientas sin abrir ventanas, salvo `update-demo`, `install-demo` y `whats-new`. El instalador puede añadirla al PATH con la casilla **Poder usar kgen-cli desde cualquier carpeta**.
 
 ```powershell
 kgen-cli
@@ -567,7 +567,7 @@ kgen-cli install-demo
 kgen-cli whats-new
 ```
 
-`update-demo` muestra la ventana de actualización sin descargar ni instalar nada. Cada fase dura 5 segundos; `kgen-cli update-demo 10` la alarga a 10. `install-demo` muestra la primera instalación completa, con la bienvenida y las opciones, sin instalar ni guardar nada; `kgen-cli install-demo 3` acorta cada fase a 3 segundos. `whats-new` abre la ventana de novedades con el último cambio; `kgen-cli whats-new 5` muestra los cinco últimos.
+`update-demo` muestra la ventana de actualización sin descargar ni instalar nada. Cada fase dura 5 segundos; `kgen-cli update-demo 10` la alarga a 10. `install-demo` muestra la bienvenida y la configuración inicial sin guardar nada. `whats-new` abre la ventana de novedades con el último cambio; `kgen-cli whats-new 5` muestra los cinco últimos.
 
 `--json` devuelve el resultado en JSON para usarlo en scripts. El código de salida es 0 si todo va bien, 1 si falla la operación y 2 si la orden no es correcta. La ayuda está en inglés.
 

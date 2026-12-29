@@ -123,7 +123,7 @@ fn overview() -> String {
     text.push_str(
         "  connect            How to connect an AI assistant to KGen View.\n  \
         update-demo [secs] Show the update window without updating anything.\n  \
-        install-demo [secs] Show the first installation without installing anything.\n  \
+        install-demo       Show the first settings without saving anything.\n  \
         whats-new [count]  Show the latest changes of KGen View.\n\n\
         'kgen-cli help <command>' shows its options.\n\n\
         Examples:\n  \
@@ -233,9 +233,10 @@ fn update_demo(words: &[&str]) -> Result<(), String> {
 }
 
 fn install_demo(words: &[&str]) -> Result<(), String> {
-    let seconds = phase_seconds(words, first_run::PHASE_SECONDS)
-        .ok_or("Usage: kgen-cli install-demo [seconds of each phase, from 1 to 120]")?;
-    first_run::demo(Settings::saved_language(), seconds).map_err(|error| error.to_string())
+    if !words.is_empty() {
+        return Err("Usage: kgen-cli install-demo".into());
+    }
+    first_run::demo(Settings::saved_language()).map_err(|error| error.to_string())
 }
 
 /// The count is that of changes, newest first.

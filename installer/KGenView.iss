@@ -39,8 +39,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
+spanish.SetUpProgram=Configurar y abrir KGen View
 spanish.ConsoleGroup=Consola:
 spanish.ConsolePath=Poder usar kgen-cli desde cualquier carpeta (lo añade al PATH)
+english.SetUpProgram=Set up and open KGen View
 english.ConsoleGroup=Console:
 english.ConsolePath=Use kgen-cli from any folder (adds it to the PATH)
 
@@ -49,8 +51,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "consolepath"; Description: "{cm:ConsolePath}"; GroupDescription: "{cm:ConsoleGroup}"; Flags: unchecked
 
 [Files]
-; The first file is quick to extract: the installation card opens from it before
-; the others are extracted, see ShowInstallCard.
 Source: "{#KGenExecutable}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#KGenConsole}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\filetype-icons\*.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
@@ -99,10 +99,11 @@ Root: HKCU; Subkey: "Software\Classes\Applications\KGenView.exe\SupportedTypes";
 Root: HKCU; Subkey: "Software\Classes\Applications\KGenView.exe\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,KGen View}"; Flags: nowait postinstall skipifsilent
+; The first settings, see src/platform/first_run.rs.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--first-run {language}"; Description: "{cm:SetUpProgram}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; The first installation can add it, see src/platform/first_run.rs.
+; The first settings can add it, see src/platform/first_run.rs.
 Type: files; Name: "{userdesktop}\KGen View.lnk"
 
 [UninstallRun]
@@ -184,46 +185,12 @@ begin
   Result := True;
 end;
 
-{ Any parameter asks for the classic pages. The loader adds /SL5= by itself. }
-function HasParameters: Boolean;
-var
-  I: Integer;
-begin
-  Result := False;
-  for I := 1 to ParamCount do
-    if Copy(ParamStr(I), 1, 5) <> '/SL5=' then Result := True;
-end;
-
-{ Opening the installer shows a card of the program itself, which runs
-  this same installer again without pages and with /KGENCARD. Returns False
-  when the card could not finish, and then the classic pages open.
-  See src/platform/first_run.rs. }
-function ShowInstallCard: Boolean;
-var
-  ExitCode: Integer;
-begin
-  Result := False;
-  try
-    ExtractTemporaryFile('{#MyAppExeName}');
-    Result := Exec(ExpandConstant('{tmp}\{#MyAppExeName}'),
-      '--install-window "' + ExpandConstant('{srcexe}') + '" ' + ActiveLanguage,
-      '', SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
-  except
-    Log('Could not show the installation card: ' + GetExceptionMessage);
-  end;
-end;
-
 function InitializeSetup: Boolean;
 var
   ParentId: Integer;
   Process: THandle;
 begin
   Result := True;
-  if not HasParameters then
-  begin
-    Result := not ShowInstallCard;
-    Exit;
-  end;
   ParentId := StrToIntDef(UpdateParameter('/KGENPARENTPID='), 0);
   if ParentId <= 0 then Exit;
   ReopenViewer := DecodeReopenParameters(UpdateParameter('/KGENREOPEN='));
@@ -253,35 +220,30 @@ begin
   end;
 end;
 
-{ The process of the card that shows this installation, if there is one. }
-function CardProcess: String;
-begin
-  Result := UpdateParameter('/KGENCARD=');
-  if Result = '' then Result := UpdateParameter('/KGENPARENTPID=');
-end;
-
 { The viewer that started the update leaves a card open to show the progress.
   See src/platform/update_window.rs: message WM_APP + 1, 0 = installing with
   the progress in thousandths, 1 = the new version is starting. }
 function UpdateCard(Step, Progress: Integer): Boolean;
 var
   Card: HWND;
+  Viewer: String;
 begin
   Result := False;
-  if CardProcess = '' then Exit;
-  Card := FindWindowByClassName('KGenView.Update.' + CardProcess);
+  Viewer := UpdateParameter('/KGENPARENTPID=');
+  if Viewer = '' then Exit;
+  Card := FindWindowByClassName('KGenView.Update.' + Viewer);
   Result := Card <> 0;
   if Result then PostMessage(Card, $8001, Step, Progress);
 end;
 
 { The card shows the installation at half its speed, like the download, so that
   a quick one can be followed. The second half happens here, before Windows
-  opens the other viewers again. The first installation keeps its own time. }
+  opens the other viewers again. }
 procedure LingerOnCard;
 var
   Start, Elapsed, Work: Cardinal;
 begin
-  if Lingered or (UpdateParameter('/KGENCARD=') <> '') then Exit;
+  if Lingered then Exit;
   Lingered := True;
   Start := TickCount;
   Work := Start - InstallStart;
@@ -298,11 +260,6 @@ end;
 procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
 begin
   if (MaxProgress <= 0) or Lingered then Exit;
-  if UpdateParameter('/KGENCARD=') <> '' then
-  begin
-    UpdateCard(0, Round(1000.0 * CurProgress / MaxProgress));
-    Exit;
-  end;
   UpdateCard(0, Round(500.0 * CurProgress / MaxProgress));
   if CurProgress >= MaxProgress then LingerOnCard;
 end;

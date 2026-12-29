@@ -1,14 +1,11 @@
-//! The installation by hand: one card from the download to the first window.
+//! The first settings: a card that the installer opens when it finishes.
 //!
-//! The installer extracts the program and opens this card, which runs the same
-//! installer again without its own windows and shows the progress. Then it
-//! welcomes the user, asks what to turn on and opens the installed program.
-//! With an exit code other than zero the installer shows its classic pages.
+//! It runs from the installed program. It welcomes the user, asks what to turn
+//! on, saves the answer and opens the viewer.
 use std::{
     cell::RefCell,
-    os::windows::process::CommandExt,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    path::PathBuf,
+    process::{Command, Stdio},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -22,9 +19,8 @@ use windows::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, DWriteCreateFactory, IDWriteFactory,
-                IDWriteTextFormat,
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWriteCreateFactory,
+                IDWriteFactory, IDWriteTextFormat,
             },
             Gdi::{
                 GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -41,9 +37,9 @@ use windows::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
                 GetMessageW, GetWindowRect, HTCAPTION, HTCLIENT, IDC_ARROW, LoadCursorW, LoadIconW,
                 MSG, PostQuitMessage, RegisterClassW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
-                SetWindowTextW, ShowWindow, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_PAINT, WM_TIMER,
-                WNDCLASSW, WS_EX_APPWINDOW, WS_POPUP, WindowFromPoint,
+                SetWindowTextW, ShowWindow, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW,
+                WS_EX_APPWINDOW, WS_POPUP, WindowFromPoint,
             },
         },
     },
@@ -69,17 +65,10 @@ use crate::{
     },
 };
 
-/// Opens the card: the installer and the language, or `demo` and the seconds.
-pub const ARGUMENT: &str = "--install-window";
-/// Saves the choices, in the installed program: the names of the active ones.
-pub const SETTINGS_ARGUMENT: &str = "--first-run";
+/// Opens the card: the language, and `demo` before it to save nothing.
+pub const ARGUMENT: &str = "--first-run";
 const DEMO: &str = "demo";
 
-// The installer script posts this message, see UpdateCard in KGenView.iss.
-const WM_INSTALLER: u32 = WM_APP + 1;
-
-/// Twice as long as each phase of an update usually takes.
-pub const PHASE_SECONDS: u64 = 10;
 const WELCOME_SECONDS: f32 = 1.75;
 /// The icon travels between the middle and the corner in this time.
 const MOVE_SECONDS: f32 = 0.3;
@@ -113,16 +102,6 @@ impl Choice {
         Self::Desktop,
         Self::Music,
     ];
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Screenshots => "screenshots",
-            Self::Recordings => "recordings",
-            Self::Startup => "startup",
-            Self::Desktop => "desktop",
-            Self::Music => "music",
-        }
-    }
 
     fn active_at_first(self) -> bool {
         self != Self::Music
@@ -183,8 +162,7 @@ impl Choice {
 }
 
 /// Saves the choices of the card. The viewer that opens next applies them.
-pub fn save_choices(names: &[String]) -> std::result::Result<(), String> {
-    let choices = parse_choices(names)?;
+fn save_choices(choices: &[Choice]) -> std::result::Result<(), String> {
     let chosen = |choice| choices.contains(&choice);
     // The history of changes is for those who already knew the program.
     if !Settings::used_before() {
@@ -210,18 +188,6 @@ pub fn save_choices(names: &[String]) -> std::result::Result<(), String> {
     }
 }
 
-fn parse_choices(names: &[String]) -> std::result::Result<Vec<Choice>, String> {
-    names
-        .iter()
-        .map(|name| {
-            Choice::ALL
-                .into_iter()
-                .find(|choice| choice.name() == name)
-                .ok_or_else(|| format!("La opción inicial «{name}» no existe."))
-        })
-        .collect()
-}
-
 const SHORTCUT: &str = "KGen View.lnk";
 
 fn known_folder(id: &GUID) -> std::result::Result<PathBuf, String> {
@@ -245,15 +211,10 @@ fn add_to_desktop() -> std::result::Result<(), String> {
         .map_err(|error| format!("No se pudo crear el acceso directo del escritorio: {error}"))
 }
 
-/// Shows the card without installing anything or saving the choices.
-pub fn demo(language: Language, phase: u64) -> std::io::Result<()> {
+/// Shows the card without saving the choices.
+pub fn demo(language: Language) -> std::io::Result<()> {
     Command::new(std::env::current_exe()?)
-        .args([
-            ARGUMENT,
-            DEMO,
-            language.pick("spanish", "english"),
-            &phase.to_string(),
-        ])
+        .args([ARGUMENT, DEMO, language.pick("spanish", "english")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -263,7 +224,6 @@ pub fn demo(language: Language, phase: u64) -> std::io::Result<()> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
-    Install,
     Welcome,
     Choose,
     Start,
@@ -273,7 +233,6 @@ enum Stage {
 struct Fonts {
     leading: IDWriteTextFormat,
     centred: IDWriteTextFormat,
-    trailing: IDWriteTextFormat,
     welcome: IDWriteTextFormat,
     heading: IDWriteTextFormat,
     label: IDWriteTextFormat,
@@ -294,12 +253,7 @@ struct Card {
     since: Instant,
     opened: Instant,
     last_frame: Instant,
-    phase_seconds: f32,
     progress: Progress,
-    /// What the installer has done, from 0 to 1.
-    real: f32,
-    /// Absent in the demo.
-    installer: Option<Child>,
     demo: bool,
     /// 0 shows the logo in colour as it is, 1 animates it.
     working: f32,
@@ -315,7 +269,6 @@ struct Card {
     dirty: bool,
     launch: Option<JoinHandle<std::result::Result<(), String>>>,
     launched: Option<Instant>,
-    exit_code: i32,
 }
 
 thread_local! {
@@ -371,13 +324,7 @@ fn element_at(x: f32, y: f32) -> Option<usize> {
 }
 
 impl Card {
-    fn new(
-        hwnd: HWND,
-        language: Language,
-        installer: Option<Child>,
-        phase: f32,
-        choices: [bool; BUTTON],
-    ) -> Result<Self> {
+    fn new(hwnd: HWND, language: Language, demo: bool, choices: [bool; BUTTON]) -> Result<Self> {
         let write: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let font = |size: f32, weight: DWRITE_FONT_WEIGHT, alignment: DWRITE_TEXT_ALIGNMENT| unsafe {
             let format = write.CreateTextFormat(
@@ -397,7 +344,6 @@ impl Card {
         let fonts = Fonts {
             leading: font(14.0, normal, left)?,
             centred: font(14.0, normal, middle)?,
-            trailing: font(14.0, normal, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             welcome: font(24.0, bold, left)?,
             heading: font(20.0, bold, left)?,
             label: font(14.0, bold, left)?,
@@ -424,16 +370,13 @@ impl Card {
             greeting,
             surface: None,
             animated: animations_enabled(),
-            stage: Stage::Install,
+            stage: Stage::Welcome,
             since: now,
             opened: now,
             last_frame: now,
-            phase_seconds: phase,
-            progress: Progress::new(),
-            real: 0.0,
-            demo: installer.is_none(),
-            installer,
-            working: 1.0,
+            progress: Progress::starting(),
+            demo,
+            working: 0.0,
             open: 0.0,
             choices,
             knobs: choices.map(|on| f32::from(u8::from(on))),
@@ -444,7 +387,6 @@ impl Card {
             dirty: true,
             launch: None,
             launched: None,
-            exit_code: 0,
         })
     }
 
@@ -458,7 +400,7 @@ impl Card {
     /// The taskbar and screen readers use the title.
     fn name_window(&self) {
         let state = match self.stage {
-            Stage::Install | Stage::Start => self.progress.phase.label(self.language).to_owned(),
+            Stage::Start => self.progress.phase.label(self.language).to_owned(),
             Stage::Welcome => self
                 .language
                 .pick("Bienvenido a Karmancos", "Welcome to Karmancos")
@@ -482,22 +424,10 @@ impl Card {
     }
 
     fn failure(&self) -> &'static str {
-        if self.exit_code == 0 {
-            self.language.pick(
-                "No se pudo abrir KGen View",
-                "KGen View could not be opened",
-            )
-        } else {
-            self.language.pick(
-                "No se pudo instalar. Se abrirá el instalador clásico",
-                "Not installed. The classic installer will open",
-            )
-        }
-    }
-
-    fn fail(&mut self, exit_code: i32) {
-        self.exit_code = exit_code;
-        self.enter(Stage::Failed);
+        self.language.pick(
+            "No se pudo abrir KGen View",
+            "KGen View could not be opened",
+        )
     }
 
     /// Draws the next frame. Returns false when the card has nothing left to do.
@@ -507,7 +437,6 @@ impl Card {
         self.last_frame = now;
         let time = self.since.elapsed().as_secs_f32();
         match self.stage {
-            Stage::Install => self.follow_install(seconds),
             Stage::Welcome if time >= WELCOME_SECONDS => self.enter(Stage::Choose),
             Stage::Start => {
                 if self.follow_start(seconds) {
@@ -525,37 +454,6 @@ impl Card {
         self.draw().is_ok()
     }
 
-    /// Both phases have a time of their own, so that a quick installation can
-    /// be followed. A slow one makes the bar wait.
-    fn follow_install(&mut self, seconds: f32) {
-        let mut finished = self.demo;
-        if let Some(installer) = &mut self.installer {
-            match installer.try_wait() {
-                Ok(None) => {}
-                Ok(Some(status)) if status.success() => finished = true,
-                Ok(Some(_)) | Err(_) => {
-                    self.fail(1);
-                    return;
-                }
-            }
-        }
-        // The installer still has to register the program after the last file.
-        let real = if finished { 1.0 } else { self.real.min(0.97) };
-        let time = self.opened.elapsed().as_secs_f32() / self.phase_seconds;
-        self.progress.report(Phase::Download, time);
-        if time >= 1.0 {
-            self.progress.report(Phase::Install, real.min(time - 1.0));
-        }
-        let previous = self.progress.phase;
-        self.progress.advance(seconds);
-        if self.progress.phase != previous {
-            self.name_window();
-        }
-        if self.progress.phase == Phase::Install && self.progress.fill >= 1.0 {
-            self.enter(Stage::Welcome);
-        }
-    }
-
     /// Returns true when the viewer is in sight.
     fn follow_start(&mut self, seconds: f32) -> bool {
         if self
@@ -565,7 +463,7 @@ impl Card {
             && let Some(launch) = self.launch.take()
         {
             if !matches!(launch.join(), Ok(Ok(()))) {
-                self.fail(0);
+                self.enter(Stage::Failed);
                 return false;
             }
             self.launched = Some(Instant::now());
@@ -589,10 +487,7 @@ impl Card {
         let step = |length: f32| {
             if animated { seconds / length } else { 1.0 }
         };
-        let working = f32::from(u8::from(matches!(
-            self.stage,
-            Stage::Install | Stage::Start
-        )));
+        let working = f32::from(u8::from(self.stage == Stage::Start));
         self.working = approach(self.working, working, step(0.3));
         let goal = f32::from(u8::from(self.stage == Stage::Choose));
         let open = approach(self.open, goal, step(MOVE_SECONDS));
@@ -724,31 +619,28 @@ impl Card {
     }
 
     fn start(&mut self) {
-        let names: Vec<&str> = Choice::ALL
+        let choices: Vec<Choice> = Choice::ALL
             .into_iter()
             .zip(self.choices)
-            .filter_map(|(choice, on)| on.then_some(choice.name()))
+            .filter_map(|(choice, on)| on.then_some(choice))
             .collect();
-        self.progress.report(Phase::Start, 0.0);
-        self.progress.advance(0.0);
         self.enter(Stage::Start);
         if self.demo {
             self.launched = Some(Instant::now());
             return;
         }
-        let names: Vec<String> = names.into_iter().map(str::to_owned).collect();
         let launch = std::thread::Builder::new()
             .name("first-run".into())
-            .spawn(move || open_program(&names));
+            .spawn(move || open_program(&choices));
         match launch {
             Ok(launch) => self.launch = Some(launch),
-            Err(_) => self.fail(0),
+            Err(_) => self.enter(Stage::Failed),
         }
     }
 
-    /// The installer cannot be interrupted, but the rest can be left.
+    /// The choices are being saved once the viewer starts.
     fn may_close(&self) -> bool {
-        self.demo || !matches!(self.stage, Stage::Install | Stage::Start)
+        self.demo || self.stage != Stage::Start
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -787,7 +679,7 @@ impl Card {
             size,
         );
         match self.stage {
-            Stage::Install | Stage::Start => self.draw_progress(surface),
+            Stage::Start => self.draw_progress(surface),
             Stage::Welcome => self.draw_welcome(surface),
             Stage::Choose => self.draw_choices(surface),
             Stage::Failed => {
@@ -816,24 +708,17 @@ impl Card {
         if self.open > 0.0 {
             return;
         }
-        surface.draw_bar(bar(1.0), self.progress.fill);
+        surface.draw_bar(bar(), self.progress.fill);
         self.ink(surface, INK, 1.0);
-        let phase = self.progress.phase;
         self.write(
             surface,
             &self.fonts.leading,
-            phase.label(self.language),
+            self.progress.phase.label(self.language),
             caption(),
         );
-        if phase != Phase::Start {
-            self.ink(surface, MUTED, 1.0);
-            let percent = format!("{} %", (self.progress.fill * 100.0) as u32);
-            self.write(surface, &self.fonts.trailing, &percent, caption());
-        }
     }
 
-    /// The full line folds into its middle, the greeting appears letter by
-    /// letter and the line opens again below it.
+    /// The greeting appears letter by letter and a line opens below it.
     fn draw_welcome(&self, surface: &Surface) {
         let time = if self.animated {
             self.since.elapsed().as_secs_f32()
@@ -841,10 +726,6 @@ impl Card {
             1.0
         };
         let leaving = 1.0 - ramp(time, WELCOME_SECONDS - 0.15, 0.15);
-        let folded = 1.0 - brake(time / 0.22);
-        if folded > 0.0 {
-            surface.draw_bar(bar(folded), 1.0);
-        }
         let width = self.greeting.last().map_or(0.0, |(_, width)| *width);
         let left = (WIDTH - width) / 2.0;
         for (index, (letter, offset)) in self.greeting.iter().enumerate() {
@@ -967,35 +848,22 @@ impl Card {
     }
 }
 
-/// `part` is how much of the line is unfolded from its middle.
-fn bar(part: f32) -> PxRect {
-    let half = (WIDTH / 2.0 - MARGIN) * part;
-    PxRect::new(
-        WIDTH / 2.0 - half,
-        BAR_TOP,
-        WIDTH / 2.0 + half,
-        BAR_TOP + BAR_HEIGHT,
-    )
+fn bar() -> PxRect {
+    PxRect::new(MARGIN, BAR_TOP, WIDTH - MARGIN, BAR_TOP + BAR_HEIGHT)
 }
 
 fn caption() -> PxRect {
     PxRect::new(MARGIN, BAR_TOP + 14.0, WIDTH - MARGIN, BAR_TOP + 38.0)
 }
 
-/// Saves the choices with the installed program, whose path they keep, and
-/// opens it. The card itself runs from a temporary folder.
-fn open_program(names: &[String]) -> std::result::Result<(), String> {
-    let program = updater::installed_executable().ok_or("KGen View no está instalado.")?;
-    let folder = program.parent().unwrap_or(Path::new("."));
-    // It shows its own errors, which do not prevent using the program.
-    Command::new(&program)
-        .arg(SETTINGS_ARGUMENT)
-        .args(names)
-        .current_dir(folder)
-        .status()
-        .map_err(|error| error.to_string())?;
-    Command::new(&program)
-        .current_dir(folder)
+/// Saves the choices, whose entries keep the path of this program, and opens
+/// the viewer.
+fn open_program(choices: &[Choice]) -> std::result::Result<(), String> {
+    // A choice that could not be saved does not prevent using the program.
+    if let Err(error) = save_choices(choices) {
+        crate::app::fatal_error(&error);
+    }
+    Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -1011,12 +879,6 @@ fn client_point(position: LPARAM) -> POINT {
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let close = match msg {
         WM_TIMER => with_card(|card| !card.frame()).unwrap_or(false),
-        WM_INSTALLER => {
-            if wp.0 == 0 {
-                with_card(|card| card.real = card.real.max(lp.0 as f32 / 1000.0));
-            }
-            false
-        }
         WM_LBUTTONDOWN => {
             with_card(|card| card.press(client_point(lp)));
             false
@@ -1066,54 +928,34 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     LRESULT(0)
 }
 
-/// Runs the card. Returns the exit code of the process.
-pub fn run(arguments: &[String]) -> std::result::Result<i32, String> {
-    let (installer, language, seconds) = match arguments {
-        [demo, language, seconds] if demo == DEMO => (
-            None,
-            language,
-            seconds
-                .parse::<u64>()
-                .map_err(|_| "La duración de la demostración no es válida.")?,
-        ),
-        [installer, language] => (Some(installer), language, PHASE_SECONDS),
-        _ => return Err("Faltan los datos de la ventana de instalación.".into()),
+/// Runs the card.
+pub fn run(arguments: &[String]) -> std::result::Result<(), String> {
+    let (demo, language) = match arguments {
+        [demo, language] if demo == DEMO => (true, language),
+        [language] => (false, language),
+        _ => return Err("Faltan los datos de la configuración inicial.".into()),
     };
-    let english = language == "english";
-    // Read before the installer registers the program.
-    let choices = if installer.is_some() && updater::installed_executable().is_some() {
+    // The entries that start with Windows must not point to a loose copy.
+    if !demo && !updater::is_installed_copy() {
+        return Err("La configuración inicial necesita KGen View instalado.".into());
+    }
+    let choices = if !demo && Settings::used_before() {
         Choice::ALL.map(Choice::active_now)
     } else {
         Choice::ALL.map(Choice::active_at_first)
     };
-    let hwnd = create_window().map_err(|error| error.to_string())?;
-    let installer = installer
-        .map(|installer| {
-            // Quoted by hand: the installer does not read Rust's escapes.
-            Command::new(installer)
-                .raw_arg("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL")
-                // The card opens the viewer at the end, after the choices.
-                .raw_arg("/NORESTARTAPPLICATIONS")
-                .raw_arg(format!(
-                    "/LANG={}",
-                    if english { "english" } else { "spanish" }
-                ))
-                .raw_arg(format!("/KGENCARD={}", std::process::id()))
-                .spawn()
-                .map_err(|error| error.to_string())
-        })
-        .transpose()?;
-    let language = if english {
+    let language = if language == "english" {
         Language::English
     } else {
         Language::Spanish
     };
-    show(hwnd, language, installer, seconds as f32, choices).map_err(|error| error.to_string())
+    create_window()
+        .and_then(|hwnd| show(hwnd, language, demo, choices))
+        .map_err(|error| error.to_string())
 }
 
 fn create_window() -> Result<HWND> {
-    // The same name as the card of the updates, so that the installer finds it.
-    let class_name = wide(&format!("KGenView.Update.{}", std::process::id()));
+    let class_name = w!("KGenView.FirstRun");
     let mut monitor = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -1122,7 +964,7 @@ fn create_window() -> Result<HWND> {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let class = WNDCLASSW {
             hInstance: instance,
-            lpszClassName: PCWSTR(class_name.as_ptr()),
+            lpszClassName: class_name,
             lpfnWndProc: Some(procedure),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1)))?,
@@ -1131,7 +973,7 @@ fn create_window() -> Result<HWND> {
         if RegisterClassW(&class) == 0 {
             return Err(Error::from_thread());
         }
-        // The monitor where the installer was opened.
+        // The monitor where the installer was used.
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
         GetMonitorInfoW(
@@ -1141,7 +983,7 @@ fn create_window() -> Result<HWND> {
         .ok()?;
         CreateWindowExW(
             WS_EX_APPWINDOW,
-            PCWSTR(class_name.as_ptr()),
+            class_name,
             w!("KGen View"),
             WS_POPUP,
             monitor.rcWork.left,
@@ -1171,14 +1013,8 @@ fn create_window() -> Result<HWND> {
     Ok(hwnd)
 }
 
-fn show(
-    hwnd: HWND,
-    language: Language,
-    installer: Option<Child>,
-    phase: f32,
-    choices: [bool; BUTTON],
-) -> Result<i32> {
-    let mut card = Card::new(hwnd, language, installer, phase, choices)?;
+fn show(hwnd: HWND, language: Language, demo: bool, choices: [bool; BUTTON]) -> Result<()> {
+    let mut card = Card::new(hwnd, language, demo, choices)?;
     card.name_window();
     card.draw()?;
     CARD.with(|slot| *slot.borrow_mut() = Some(card));
@@ -1193,21 +1029,13 @@ fn show(
             DispatchMessageW(&message);
         }
     }
-    let card = CARD.with(|slot| slot.borrow_mut().take());
-    Ok(card.map_or(0, |card| card.exit_code))
+    CARD.with(|slot| slot.borrow_mut().take());
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn choices_travel_by_name_and_reject_unknown_ones() {
-        let names = Choice::ALL.map(|choice| choice.name().to_owned());
-        assert_eq!(parse_choices(&names).unwrap(), Choice::ALL);
-        assert_eq!(parse_choices(&[]).unwrap(), []);
-        assert!(parse_choices(&["otra".to_owned()]).is_err());
-    }
 
     #[test]
     fn the_controls_fit_in_the_card_without_touching() {

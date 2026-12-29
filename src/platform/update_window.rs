@@ -237,6 +237,15 @@ impl Progress {
         }
     }
 
+    /// Nothing to download or install: only the program is missing.
+    pub(super) const fn starting() -> Self {
+        Self {
+            real: (Phase::Start, 0.0),
+            phase: Phase::Start,
+            fill: 0.0,
+        }
+    }
+
     pub(super) fn report(&mut self, phase: Phase, fill: f32) {
         let fill = fill.clamp(0.0, 1.0);
         if phase > self.real.0 {
