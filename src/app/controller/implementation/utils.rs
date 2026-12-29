@@ -112,7 +112,10 @@ pub(super) fn command_line_paths() -> Vec<PathBuf> {
             arguments.next();
             continue;
         }
-        let path = PathBuf::from(argument);
+        let linked = argument
+            .to_str()
+            .and_then(crate::platform::screenshot::linked_capture);
+        let path = linked.unwrap_or_else(|| PathBuf::from(argument));
         if path.exists() {
             paths.push(path);
         } else if path.is_absolute() {

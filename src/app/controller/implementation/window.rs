@@ -1,5 +1,9 @@
 use super::*;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWDEFAULT;
+use crate::settings::WindowPlace;
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetSystemMetrics, IsWindowVisible, SM_CYCAPTION, SW_HIDE, SW_SHOWDEFAULT,
+    SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, WPF_RESTORETOMAXIMIZED,
+};
 mod wndproc;
 use wndproc::window_proc;
 
@@ -60,8 +64,18 @@ fn open(assistant: Option<crate::mcp::viewer::Inbox>) -> Result<(), WinError> {
         && paths
             .first()
             .is_some_and(|path| MediaKind::of(path) == MediaKind::Pdf);
+    let fits_window = Settings::fits_window();
+    let place = (!fits_window)
+        .then(Settings::window_place)
+        .flatten()
+        .map(|place| place.apart_from(&open_windows()));
+    // Creating it there gives the window the scale of the right monitor.
+    let (left, top, width, height) = place
+        .map_or((CW_USEDEFAULT, CW_USEDEFAULT, 760, 620), |place| {
+            (place.left, place.top, place.width, place.height)
+        });
     let fit_on_startup = !opening_pdf
-        && settings.auto_resize
+        && fits_window
         && (remote_url.is_some() || initial_archive_selection.is_some() || !paths.is_empty());
     let always_on_top = settings.always_on_top;
     let raw_state = Box::into_raw(Box::new(AppState::new(settings)?));
@@ -71,10 +85,10 @@ fn open(assistant: Option<crate::mcp::viewer::Inbox>) -> Result<(), WinError> {
             VIEWER_WINDOW_CLASS,
             w!("KGen View"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            760,
-            620,
+            left,
+            top,
+            width,
+            height,
             None,
             None,
             Some(instance),
@@ -120,7 +134,14 @@ fn open(assistant: Option<crate::mcp::viewer::Inbox>) -> Result<(), WinError> {
         {
             eprintln!("KGen View could not start the periodic update check timer.");
         }
-        if !state.startup_window_pending && !opening_pdf {
+        if let Some(place) = place {
+            // Unlike the creation, this also brings back a window that would be
+            // on a monitor that is no longer there.
+            let _ = SetWindowPlacement(hwnd, &place.to_placement());
+        }
+        if place.is_some_and(|place| place.maximized) {
+            let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        } else if !state.startup_window_pending && (!opening_pdf || !fits_window) {
             show_main_window(hwnd);
         }
     }
@@ -136,7 +157,15 @@ fn open(assistant: Option<crate::mcp::viewer::Inbox>) -> Result<(), WinError> {
     if let Some(inbox) = assistant {
         unsafe {
             // The first call of a process uses the state of its creator, which hides servers.
-            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            let maximized = place.is_some_and(|place| place.maximized);
+            let _ = ShowWindow(
+                hwnd,
+                if maximized {
+                    SW_SHOWMAXIMIZED
+                } else {
+                    SW_SHOWNORMAL
+                },
+            );
             let _ = SetForegroundWindow(hwnd);
         }
         inbox.opened(hwnd);
@@ -252,7 +281,90 @@ fn show_main_window(hwnd: HWND) {
     }
 }
 
+impl WindowPlace {
+    fn to_placement(self) -> WINDOWPLACEMENT {
+        WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            showCmd: SW_HIDE.0 as u32,
+            rcNormalPosition: RECT {
+                left: self.left,
+                top: self.top,
+                right: self.left + self.width,
+                bottom: self.top + self.height,
+            },
+            ..Default::default()
+        }
+    }
+
+    fn of(hwnd: HWND) -> Option<Self> {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetWindowPlacement(hwnd, &mut placement) }.ok()?;
+        let area = placement.rcNormalPosition;
+        let minimized = placement.showCmd == SW_SHOWMINIMIZED.0 as u32;
+        Some(Self {
+            left: area.left,
+            top: area.top,
+            width: area.right - area.left,
+            height: area.bottom - area.top,
+            maximized: placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
+                || (minimized && placement.flags.contains(WPF_RESTORETOMAXIMIZED)),
+        })
+    }
+
+    /// Moves down a step for each window that is already there, so that a new
+    /// one does not hide it.
+    fn apart_from(mut self, others: &[Self]) -> Self {
+        let step = unsafe { GetSystemMetrics(SM_CYCAPTION) }.max(16);
+        for _ in others {
+            if self.maximized
+                || !others
+                    .iter()
+                    .any(|other| (other.left, other.top) == (self.left, self.top))
+            {
+                break;
+            }
+            self.left += step;
+            self.top += step;
+        }
+        self
+    }
+}
+
+/// Where the other viewers are.
+fn open_windows() -> Vec<WindowPlace> {
+    let mut places = Vec::new();
+    let mut previous = None;
+    while let Ok(window) =
+        unsafe { FindWindowExW(None, previous, VIEWER_WINDOW_CLASS, PCWSTR::null()) }
+    {
+        if unsafe { IsWindowVisible(window) }.as_bool() {
+            places.extend(WindowPlace::of(window));
+        }
+        previous = Some(window);
+    }
+    places
+}
+
 impl AppState {
+    /// Notes the size and the place for the next window. The full screen notes
+    /// them before it starts.
+    pub(super) fn remember_window(&self) {
+        if !self.fullscreen
+            && !Settings::fits_window()
+            && let Some(place) = WindowPlace::of(self.hwnd)
+        {
+            Settings::set_window_place(place);
+        }
+    }
+
+    pub(super) fn set_fits_window(&self, fits: bool) {
+        Settings::set_fits_window(fits);
+        self.remember_window();
+    }
+
     pub(super) fn present_startup_window(&mut self) {
         if std::mem::take(&mut self.startup_window_pending) {
             unsafe {
@@ -310,5 +422,32 @@ impl Drop for AppState {
         self.loader.shutdown();
         self.catalog_loader.shutdown();
         self.folder_watcher.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_window_does_not_hide_the_open_ones() {
+        let place = WindowPlace {
+            left: 100,
+            top: 80,
+            width: 900,
+            height: 700,
+            maximized: false,
+        };
+        assert_eq!(place.apart_from(&[]), place);
+        let second = place.apart_from(&[place]);
+        assert!(second.left > place.left && second.top > place.top);
+        assert_eq!((second.width, second.height), (900, 700));
+        let third = place.apart_from(&[second, place]);
+        assert!(third.left > second.left);
+        let maximized = WindowPlace {
+            maximized: true,
+            ..place
+        };
+        assert_eq!(maximized.apart_from(&[place]), maximized);
     }
 }

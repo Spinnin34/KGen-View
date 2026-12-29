@@ -399,10 +399,10 @@ fn notify_recording(spanish: bool, path: &Path) {
     };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     // A click on the notification opens the video.
-    notify(title, &name, Some(&file_url(path)));
+    notify(title, &name, &file_url(path));
 }
 
-fn file_url(path: &Path) -> String {
+pub(super) fn file_url(path: &Path) -> String {
     let mut url = String::from("file:///");
     for byte in path.to_string_lossy().bytes() {
         match byte {

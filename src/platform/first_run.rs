@@ -75,7 +75,7 @@ const MOVE_SECONDS: f32 = 0.3;
 const START_TIMEOUT: Duration = Duration::from_secs(12);
 const FAILURE_TIME: Duration = Duration::from_secs(4);
 
-const TALL: f32 = 440.0;
+const TALL: f32 = 490.0;
 const HEADER_LOGO: f32 = 72.0;
 const ROWS_TOP: f32 = 104.0;
 const ROW: f32 = 50.0;
@@ -92,19 +92,21 @@ enum Choice {
     Startup,
     Desktop,
     Music,
+    Window,
 }
 
 impl Choice {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Screenshots,
         Self::Recordings,
         Self::Startup,
         Self::Desktop,
         Self::Music,
+        Self::Window,
     ];
 
     fn active_at_first(self) -> bool {
-        self != Self::Music
+        !matches!(self, Self::Music | Self::Window)
     }
 
     /// What an installation that already exists has turned on.
@@ -118,6 +120,7 @@ impl Choice {
                 known_folder(&FOLDERID_Desktop).is_ok_and(|folder| folder.join(SHORTCUT).exists())
             }
             Self::Music => Settings::music_overlay(),
+            Self::Window => !Settings::fits_window(),
         }
     }
 
@@ -132,6 +135,10 @@ impl Choice {
                 language.pick("Acceso directo en el escritorio", "Shortcut on the desktop")
             }
             Self::Music => language.pick("Barra de música", "Music controls"),
+            Self::Window => language.pick(
+                "Mantener el tamaño de la ventana",
+                "Keep the size of the window",
+            ),
         }
     }
 
@@ -157,6 +164,10 @@ impl Choice {
                 "Controles flotantes de lo que está sonando",
                 "Floating controls for what is playing",
             ),
+            Self::Window => language.pick(
+                "No se ajusta a cada imagen y se guarda al cerrar",
+                "Does not fit each image and is kept on closing",
+            ),
         }
     }
 }
@@ -169,6 +180,7 @@ fn save_choices(choices: &[Choice]) -> std::result::Result<(), String> {
         Settings::set_last_build(env!("KGEN_BUILD_ID"));
     }
     Settings::set_music_overlay(chosen(Choice::Music));
+    Settings::set_fits_window(!chosen(Choice::Window));
     let mut problems = Vec::new();
     for result in [
         CaptureSettings::choose(chosen(Choice::Screenshots), chosen(Choice::Recordings)),

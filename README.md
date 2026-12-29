@@ -175,7 +175,7 @@ KGen View es una aplicación Win32 nativa escrita en Rust. Decodifica con Window
 - Lector PDF con barra de iconos, desplazamiento continuo o doble página, miniaturas, índice, resultados de búsqueda, enlaces, resaltado y modo noche.
 - Formularios PDF que se rellenan sobre la propia página, extracción de páginas, copia de páginas como imagen, guardado e impresión.
 - Al abrir desde el Explorador una imagen dentro de un ZIP, carga el archivo completo y se sitúa en esa imagen.
-- Redimensionado automático de la ventana para aprovechar el espacio disponible.
+- Redimensionado automático de la ventana para aprovechar el espacio disponible. Con **Opciones → Mantener el tamaño de la ventana**, desactivada de forma predeterminada, la ventana no cambia al abrir imágenes, vídeos o PDF, y KGen guarda su tamaño, su posición y si estaba maximizada para la próxima vez.
 - Zoom con rueda, zoom libre, tamaño real, ajuste a ventana y ajuste al ancho.
 - Paneo y pantalla completa.
 - Abre la cuadrícula de miniaturas de la carpeta o del ZIP con `G`. **Mosaico** respeta las proporciones de cada foto sin recortarla y muestra el nombre al seleccionar una foto o pasar el puntero. **Detalles** muestra cada imagen completa con su nombre debajo. Cambia de vista con `Tab` o desde la cabecera. La cuadrícula se desplaza suavemente con la rueda. La tira inferior opcional (`T`) vuelve al cerrar la cuadrícula y desliza la selección al cambiar de foto. Las miniaturas se generan en segundo plano.
@@ -279,7 +279,7 @@ La barra superior solo usa iconos, repartidos a los dos lados; al detener el rat
 - **Enlaces:** los internos permiten volver con `Alt + ←`. Los que no usan HTTPS piden confirmación antes de abrirse.
 - **Más opciones:** extraer páginas a otro PDF, copiar una página como imagen o guardarla en PNG.
 
-Los PDF se abren en una ventana maximizada. **F11** alterna la pantalla completa, donde los controles aparecen al mover el ratón. Los cambios se escriben en el archivo solo al guardar.
+Los PDF se abren en una ventana maximizada, salvo con **Mantener el tamaño de la ventana** activada. **F11** alterna la pantalla completa, donde los controles aparecen al mover el ratón. Los cambios se escriben en el archivo solo al guardar.
 
 El instalador y el ZIP portátil incluyen PDFium para Windows x64 junto con sus licencias y avisos de terceros. La copia portable necesita la carpeta `pdfium` junto a `KGenView.exe`. Los tipos de campo más especializados, como las firmas, se muestran pero no se editan.
 
@@ -308,7 +308,7 @@ Para conservar **Win + Mayús + S** incluso cuando Windows gestione la combinaci
 
 Si prefieres mantener la asociación de Windows, la bandeja ofrece **Usar los atajos en aplicaciones de administrador** con autorización temporal. Las pantallas seguras, los contenidos protegidos y algunos juegos en pantalla completa exclusiva pueden limitar las capturas. En juegos prueba el modo ventana sin bordes.
 
-KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen** de forma predeterminada. Puedes elegir otro destino en **Opciones → Carpeta de capturas**. El sonido de captura funciona incluso con los sonidos de interfaz desactivados. Al terminar, muestra una notificación de Windows y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado; la configuración de la primera instalación la activa junto con las capturas o las grabaciones. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas y grabación**.
+KGen copia la imagen al portapapeles y la guarda como PNG en **Imágenes\KGen** de forma predeterminada. Puedes elegir otro destino en **Opciones → Carpeta de capturas**. El sonido de captura funciona incluso con los sonidos de interfaz desactivados. Al terminar, muestra una notificación de Windows, que abre la captura en KGen View al pulsarla, y reproduce el sonido de confirmación creado con un clic de [Button Sounds](https://buttons.joshwcomeau.com/) de Josh Comeau ([licencia MIT](resources/button-sounds/LICENSE)). En **Opciones → Cambiar atajo de captura** puedes elegir otra combinación, incluida la tecla Windows. **Iniciar capturas con Windows** se configura por separado; la configuración de la primera instalación la activa junto con las capturas o las grabaciones. Al cerrar el visor con la captura activa, un único proceso ligero mantiene el atajo y el icono de la bandeja. Desde ese icono puedes abrir el visor o elegir **Detener capturas y grabación**.
 
 ### Grabar la pantalla
 
@@ -415,7 +415,8 @@ El instalador abre un asistente en el que puedes elegir la carpeta y añadir `kg
 - **Activar capturas de pantalla** (`Win + Mayús + S`) y **Activar grabaciones** (`Win + Mayús + R`). Lo que actives también se inicia con Windows.
 - **Iniciar con Windows** abre el visor al iniciar sesión.
 - **Acceso directo en el escritorio**.
-- **Barra de música**, la única opción que viene desmarcada la primera vez.
+- **Barra de música**, desmarcada la primera vez.
+- **Mantener el tamaño de la ventana**, también desmarcada la primera vez. La ventana no se ajusta a cada imagen y conserva su tamaño y su posición.
 
 Si ya usabas KGen View, las opciones aparecen como las tengas configuradas. El asistente pide cerrar las ventanas abiertas de KGen antes de instalar.
 

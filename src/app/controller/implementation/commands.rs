@@ -160,6 +160,7 @@ impl AppState {
                     );
                 }
             }
+            cmd::KEEP_WINDOW_SIZE => self.set_fits_window(!Settings::fits_window()),
             cmd::CAPTURE_TOGGLE => self.toggle_capture(),
             cmd::VIEWER_STARTUP => {
                 if let Err(error) =

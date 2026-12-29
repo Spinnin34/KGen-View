@@ -899,8 +899,7 @@ impl AppState {
             unsafe { self.apply_theme() };
         }
         if let Some(fit) = args.get("auto_resize").and_then(Value::as_bool) {
-            self.settings.auto_resize = fit;
-            self.settings.save();
+            self.set_fits_window(fit);
         }
         if let Some(memory) = args.text("view_memory") {
             self.set_view_memory(match memory {
@@ -1162,7 +1161,7 @@ impl AppState {
                 ThemeMode::Light => "light",
                 ThemeMode::Dark => "dark",
             },
-            "auto_resize": self.settings.auto_resize,
+            "auto_resize": Settings::fits_window(),
             "color_icons": self.settings.beta_icons,
             "always_on_top": self.settings.always_on_top,
             "confirm_delete": self.settings.confirm_delete,

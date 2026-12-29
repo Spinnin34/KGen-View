@@ -16,9 +16,9 @@ use windows::Win32::UI::{
     WindowsAndMessaging::{
         ENDSESSION_CLOSEAPP, GetCursorPos, HMENU, HTCLIENT, SC_KEYMENU, SW_RESTORE, SetCursor,
         ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CHAR,
-        WM_ENDSESSION, WM_INITMENUPOPUP, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-        WM_MOUSEHWHEEL, WM_MOVE, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SHOWWINDOW,
-        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_XBUTTONUP,
+        WM_ENDSESSION, WM_EXITSIZEMOVE, WM_INITMENUPOPUP, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+        WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOVE, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR,
+        WM_SHOWWINDOW, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_XBUTTONUP,
     },
 };
 
@@ -892,6 +892,17 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_ENDSESSION => {
+            // Windows ends the process without closing the window.
+            if wparam.0 != 0 {
+                state.remember_window();
+            }
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            state.remember_window();
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         WM_CLOSE => {
             state.request_leave(PendingAction::Close);
             LRESULT(0)
@@ -907,6 +918,7 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             state.update_events.close();
             state.settings.save();
+            state.remember_window();
             unsafe {
                 PostQuitMessage(0);
             }

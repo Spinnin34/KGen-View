@@ -42,7 +42,8 @@ impl AppState {
         }
         self.chrome.toolbar.hovered = None;
         self.chrome.toolbar.pressed = None;
-        if !self.fullscreen && !unsafe { IsZoomed(self.hwnd).as_bool() } {
+        if Settings::fits_window() && !self.fullscreen && !unsafe { IsZoomed(self.hwnd).as_bool() }
+        {
             unsafe {
                 let _ = ShowWindow(
                     self.hwnd,

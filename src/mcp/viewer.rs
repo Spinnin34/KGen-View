@@ -975,7 +975,12 @@ pub(crate) const TOOLS: &[ViewerTool] = &[
                 vec![
                     ("language", one_of("Language.", &["es", "en"])),
                     ("theme", one_of("Theme.", &["system", "light", "dark"])),
-                    ("auto_resize", flag("Fit the window to each file.")),
+                    (
+                        "auto_resize",
+                        flag(
+                            "Fit the window to each file. If false, it keeps its size, also the next time.",
+                        ),
+                    ),
                     ("color_icons", flag("Icons with color.")),
                     ("always_on_top", flag("Window over the others.")),
                     ("strip_metadata", flag("Save pictures without camera data.")),

@@ -708,9 +708,9 @@ impl AppState {
     }
 
     pub(super) fn layout_video(&mut self) {
-        if self.settings.auto_resize
-            && !self.keeps_window_size()
+        if !self.keeps_window_size()
             && !unsafe { IsIconic(self.hwnd).as_bool() }
+            && Settings::fits_window()
             && let Some(dimensions) = self.take_video_resize()
         {
             self.fit_open_media(dimensions, true);

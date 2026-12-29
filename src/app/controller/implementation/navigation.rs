@@ -279,9 +279,9 @@ impl AppState {
     }
 
     fn window_fit(&self, video: bool) -> Option<WindowFit> {
-        if !self.settings.auto_resize
-            || self.keeps_window_size()
+        if self.keeps_window_size()
             || unsafe { IsIconic(self.hwnd).as_bool() }
+            || !Settings::fits_window()
         {
             return None;
         }

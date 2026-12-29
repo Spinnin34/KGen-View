@@ -826,6 +826,15 @@ impl ThemedMenu {
         )?;
         self.toggle(
             options,
+            cmd::KEEP_WINDOW_SIZE,
+            language.pick(
+                "Mantener el tamaño de la ventana",
+                "Keep the size of the window",
+            ),
+            !Settings::fits_window(),
+        )?;
+        self.toggle(
+            options,
             cmd::VIEWER_STARTUP,
             match language {
                 Language::Spanish => "Abrir KGen View al iniciar Windows",

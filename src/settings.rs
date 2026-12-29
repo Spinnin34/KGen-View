@@ -61,11 +61,57 @@ pub struct PdfPreferences {
     pub side_width: u32,
 }
 
+/// Where the window was left. The area is the one without maximizing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowPlace {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+}
+
+impl WindowPlace {
+    /// One value, so that two windows that close together never mix theirs.
+    fn to_text(self) -> String {
+        format!(
+            "{},{},{},{},{}",
+            self.left,
+            self.top,
+            self.width,
+            self.height,
+            u8::from(self.maximized)
+        )
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let numbers: Vec<i32> = text
+            .split(',')
+            .map(|number| number.parse().ok())
+            .collect::<Option<_>>()?;
+        let [left, top, width, height, maximized] = numbers[..] else {
+            return None;
+        };
+        let place = -100_000..=100_000;
+        let size = 100..=100_000;
+        (place.contains(&left)
+            && place.contains(&top)
+            && size.contains(&width)
+            && size.contains(&height))
+        .then_some(Self {
+            left,
+            top,
+            width,
+            height,
+            maximized: maximized != 0,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub language: Language,
     pub theme: ThemeMode,
-    pub auto_resize: bool,
     pub beta_icons: bool,
     pub filmstrip: bool,
     pub always_on_top: bool,
@@ -336,7 +382,6 @@ impl Default for Settings {
         Self {
             language: Language::detect(),
             theme: ThemeMode::System,
-            auto_resize: true,
             beta_icons: false,
             filmstrip: false,
             always_on_top: false,
@@ -383,6 +428,24 @@ impl Settings {
         write_dword("PdfMarker", value.marker);
         write_dword("PdfSide", value.side);
         write_dword("PdfSideWidth", value.side_width);
+    }
+
+    /// The window takes the size of each file. Otherwise it keeps its own, also
+    /// for the next session. Every open window follows the change.
+    pub fn fits_window() -> bool {
+        read_dword("AutoResize") != Some(0)
+    }
+
+    pub fn set_fits_window(enabled: bool) {
+        write_dword("AutoResize", u32::from(enabled));
+    }
+
+    pub fn window_place() -> Option<WindowPlace> {
+        WindowPlace::parse(&read_string("WindowPlace")?)
+    }
+
+    pub fn set_window_place(place: WindowPlace) {
+        write_string("WindowPlace", &place.to_text());
     }
 
     pub fn strip_metadata() -> bool {
@@ -567,7 +630,6 @@ impl Settings {
         Self {
             language: Self::saved_language(),
             theme: Self::saved_theme(),
-            auto_resize: read_dword("AutoResize").map(|v| v != 0).unwrap_or(true),
             beta_icons: read_dword("BetaIcons").is_some_and(|v| v != 0),
             filmstrip: read_dword("Filmstrip").is_some_and(|v| v != 0),
             always_on_top: read_dword("AlwaysOnTop").map(|v| v != 0).unwrap_or(false),
@@ -608,7 +670,6 @@ impl Settings {
                 ThemeMode::Dark => 2,
             },
         );
-        write_dword("AutoResize", self.auto_resize as u32);
         write_dword("BetaIcons", self.beta_icons as u32);
         write_dword("Filmstrip", self.filmstrip as u32);
         write_dword("AlwaysOnTop", self.always_on_top as u32);
@@ -819,6 +880,27 @@ fn system_uses_dark_mode() -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn window_place_survives_the_registry_and_rejects_nonsense() {
+        let place = WindowPlace {
+            left: -1920,
+            top: 40,
+            width: 1280,
+            height: 720,
+            maximized: true,
+        };
+        assert_eq!(WindowPlace::parse(&place.to_text()), Some(place));
+        for text in [
+            "",
+            "1,2,3,4",
+            "0,0,0,0,0",
+            "0,0,x,600,0",
+            "0,0,800,2000000,0",
+        ] {
+            assert_eq!(WindowPlace::parse(text), None);
+        }
+    }
 
     #[test]
     fn freeze_preference_switches_between_live_and_frozen() {

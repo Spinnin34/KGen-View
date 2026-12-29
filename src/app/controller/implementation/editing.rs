@@ -553,6 +553,7 @@ impl AppState {
         // good: making them again would leave the old frame on screen meanwhile.
         unsafe {
             if !self.fullscreen {
+                self.remember_window();
                 let mut placement = WINDOWPLACEMENT {
                     length: size_of::<WINDOWPLACEMENT>() as u32,
                     ..Default::default()

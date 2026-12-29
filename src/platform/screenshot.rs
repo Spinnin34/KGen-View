@@ -142,6 +142,7 @@ const HOST_START_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_PENDING_SAVES: usize = 3;
 const HOST_RUN_ARGUMENT: &str = "--capture-background";
 const APP_USER_MODEL_ID: &str = "KGen.View";
+const CAPTURE_PREFIX: &str = "Captura";
 const DESKTOP_SHADE_ALPHA: u8 = 120;
 
 struct CaptureMutex(HANDLE);
@@ -802,11 +803,11 @@ fn save_capture(
 ) -> Result<(), String> {
     // Paste works right away, even when the disk is slow.
     let copied = copy_capture(owner, job_id, &pixels);
-    let saved = (|| {
+    let saved: Result<PathBuf, String> = (|| {
         let destination = Folder::Captures.path()?;
         fs::create_dir_all(&destination)
             .map_err(|error| format!("No se pudo crear {}: {error}", destination.display()))?;
-        let path = unique_path(&destination, "Captura", "png", captured_at);
+        let path = unique_path(&destination, CAPTURE_PREFIX, "png", captured_at);
         save_png(
             &path,
             pixels.width,
@@ -814,7 +815,8 @@ fn save_capture(
             &mut pixels.bgra,
             &capture_author(),
             captured_at,
-        )
+        )?;
+        Ok(path)
     })();
     drop(pixels);
     // Independent of UI feedback and of the notification service.
@@ -822,8 +824,8 @@ fn save_capture(
         super::sounds::play(super::sounds::Sound::Capture);
     }
     match (saved, copied) {
-        (Ok(()), copied) => {
-            notify_capture(spanish, copied.is_ok());
+        (Ok(path), copied) => {
+            notify_capture(spanish, copied.is_ok(), &path);
             Ok(())
         }
         (Err(error), Ok(())) => {
@@ -916,18 +918,57 @@ fn save_png(
     result
 }
 
-fn notify_capture(spanish: bool, copied: bool) {
+fn notify_capture(spanish: bool, copied: bool, path: &std::path::Path) {
     let (title, body) = match (spanish, copied) {
         (true, true) => ("Captura guardada", "Copiada al portapapeles"),
         (false, true) => ("Screenshot saved", "Copied to clipboard"),
         (true, false) => ("Captura guardada", "No se pudo copiar al portapapeles"),
         (false, false) => ("Screenshot saved", "Could not copy to the clipboard"),
     };
-    notify(title, body, None);
+    // A click on the notification opens the image. Only the installer registers
+    // the links of KGen View, so a portable copy uses the default program.
+    let link = super::updater::is_installed_copy()
+        .then(|| capture_link(path))
+        .flatten()
+        .unwrap_or_else(|| recorder::file_url(path));
+    notify(title, body, &link);
+}
+
+const CAPTURE_LINK: &str = "kgen-view://capture?file=";
+
+fn capture_link(path: &std::path::Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    is_capture_name(name).then(|| format!("{CAPTURE_LINK}{name}"))
+}
+
+/// The capture that a notification asks for. Any web page can use these links,
+/// so they only carry a name and never leave the folder of the captures.
+pub fn linked_capture(argument: &str) -> Option<PathBuf> {
+    let name = linked_capture_name(argument)?;
+    Some(Folder::Captures.path().ok()?.join(name))
+}
+
+fn linked_capture_name(argument: &str) -> Option<&str> {
+    // Windows can add a slash after the host.
+    let name = argument
+        .strip_prefix(CAPTURE_LINK)
+        .or_else(|| argument.strip_prefix("kgen-view://capture/?file="))?;
+    is_capture_name(name).then_some(name)
+}
+
+fn is_capture_name(name: &str) -> bool {
+    name.strip_prefix(CAPTURE_PREFIX)
+        .and_then(|rest| rest.strip_suffix(".png"))
+        .is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
 }
 
 /// Shows a Windows notification. A click opens `link`, which must be a URL.
-fn notify(title: &str, body: &str, link: Option<&str>) {
+fn notify(title: &str, body: &str, link: &str) {
     let escape = |text: &str| {
         text.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -937,12 +978,9 @@ fn notify(title: &str, body: &str, link: Option<&str>) {
         return;
     }
     let notification = (|| {
-        let launch = link.map_or_else(String::new, |link| {
-            format!(" activationType=\"protocol\" launch=\"{}\"", escape(link))
-        });
-        let (title, body) = (escape(title), escape(body));
+        let (title, body, link) = (escape(title), escape(body), escape(link));
         let xml = format!(
-            "<toast{launch}><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual><audio silent=\"true\"/></toast>"
+            "<toast activationType=\"protocol\" launch=\"{link}\"><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual><audio silent=\"true\"/></toast>"
         );
         let document = XmlDocument::new()?;
         document.LoadXml(&windows::core::HSTRING::from(xml))?;
@@ -1140,6 +1178,32 @@ mod tests {
             };
             unsafe { UnregisterHotKey(None, BACKUP_HOTKEY_ID) }.unwrap();
             assert!(collision.is_err());
+        }
+    }
+
+    #[test]
+    fn notification_links_only_open_captures() {
+        let name = unique_path(
+            std::path::Path::new("C:\\Imágenes\\KGen"),
+            CAPTURE_PREFIX,
+            "png",
+            unsafe { GetSystemTime() },
+        );
+        let link = capture_link(&name).unwrap();
+        let expected = name.file_name().unwrap().to_str();
+        assert_eq!(linked_capture_name(&link), expected);
+        let with_slash = link.replace("capture?", "capture/?");
+        assert_eq!(linked_capture_name(&with_slash), expected);
+        for other in [
+            "Captura-1/../../secreto.png",
+            "Captura-..\\secreto.png",
+            "Captura-1.png:flujo.png",
+            "Captura-%2e%2e%5csecreto.png",
+            "Captura.png",
+            "foto.png",
+            "C:\\Captura-1.png",
+        ] {
+            assert!(linked_capture_name(&format!("{CAPTURE_LINK}{other}")).is_none());
         }
     }
 
