@@ -96,6 +96,8 @@ struct Records {
     views: Vec<(Item, SavedView)>,
     /// Last page of each comic.
     pages: Vec<(Item, String)>,
+    /// Where each video was left, in milliseconds. Zero forgets it.
+    positions: Vec<(Item, i64)>,
 }
 
 fn put<T>(list: &mut Vec<(Item, T)>, item: Item, value: T, limit: usize) {
@@ -124,6 +126,11 @@ impl Records {
                 .filter_map(|value| Some((Item::read(value)?, value["page"].as_str()?.to_owned())))
                 .take(MAX_VIEWS)
                 .collect(),
+            positions: list("positions")
+                .iter()
+                .filter_map(|value| Some((Item::read(value)?, value["ms"].as_i64()?.max(0))))
+                .take(MAX_VIEWS)
+                .collect(),
         }
     }
 
@@ -143,7 +150,23 @@ impl Records {
                 value
             })
             .collect();
-        json!({ "version": 1, "recent": recent, "views": views, "pages": pages }).to_string()
+        let positions: Vec<_> = self
+            .positions
+            .iter()
+            .map(|(item, position)| {
+                let mut value = item.write();
+                value["ms"] = (*position).into();
+                value
+            })
+            .collect();
+        json!({
+            "version": 1,
+            "recent": recent,
+            "views": views,
+            "pages": pages,
+            "positions": positions,
+        })
+        .to_string()
     }
 
     fn merge(&mut self, newer: Self) {
@@ -156,6 +179,10 @@ impl Records {
         for (item, page) in newer.pages.into_iter().rev() {
             put(&mut self.pages, item, page, MAX_VIEWS);
         }
+        for (item, position) in newer.positions.into_iter().rev() {
+            put(&mut self.positions, item, position, MAX_VIEWS);
+        }
+        self.positions.retain(|(_, position)| *position > 0);
         // Images that fit the window are the normal case.
         self.views.retain(|(_, view)| view.kind != ViewKind::Fit);
     }
@@ -258,6 +285,28 @@ impl History {
         put(&mut self.changes.pages, item, page, MAX_VIEWS);
     }
 
+    /// Where a video was left, in milliseconds.
+    pub fn position(&self, item: &Item) -> Option<i64> {
+        // Another window can have played it.
+        let mut records = self.stored();
+        records.merge(self.changes.clone());
+        records
+            .positions
+            .into_iter()
+            .find(|(known, _)| known == item)
+            .map(|(_, position)| position)
+    }
+
+    /// `None` starts the video from the beginning the next time.
+    pub fn set_position(&mut self, item: Item, position: Option<i64>) {
+        put(
+            &mut self.changes.positions,
+            item,
+            position.unwrap_or(0).max(0),
+            MAX_VIEWS,
+        );
+    }
+
     pub fn forget_views(&mut self) {
         self.update(|records| records.views.clear());
     }
@@ -334,6 +383,25 @@ mod tests {
         assert_eq!(history.recent()[..2], ["8.png", "12.png"]);
         history.forget_recent(None);
         assert!(history.recent().is_empty() && !history.has_new_files());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn videos_remember_where_they_were_left() {
+        let (mut first, path) = history("positions");
+        first.set_position(item("a.mp4"), Some(65_000));
+        first.set_position(item("b.mp4"), Some(9_000));
+        first.save();
+        let mut second = History {
+            file: Some(path.clone()),
+            ..Default::default()
+        };
+        assert_eq!(second.position(&item("a.mp4")), Some(65_000));
+        second.set_position(item("a.mp4"), None);
+        assert_eq!(second.position(&item("a.mp4")), None);
+        second.save();
+        assert_eq!(first.position(&item("a.mp4")), None);
+        assert_eq!(first.position(&item("b.mp4")), Some(9_000));
         fs::remove_file(path).unwrap();
     }
 

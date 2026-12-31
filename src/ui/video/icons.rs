@@ -1,8 +1,8 @@
 use super::{ID2D1Bitmap, ID2D1DCRenderTarget, PxRect, Result};
 use crate::ui::screenshot::{atlas, draw_cell, variants};
 
-#[derive(Clone, Copy)]
-pub(super) enum Icon {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
     Play,
     Pause,
     Speaker,
@@ -14,9 +14,20 @@ pub(super) enum Icon {
     Back,
     Check,
     Chevron,
+    Minus,
+    Plus,
+    Up,
+    Down,
+    Subtitles,
+    Picture,
+    Chapters,
+    List,
+    Mini,
+    Folder,
+    Info,
 }
 
-const SOURCES: [&[u8]; Icon::Chevron as usize + 1] = [
+const SOURCES: [&[u8]; Icon::Info as usize + 1] = [
     include_bytes!("../../../resources/capture-icons/play-button.svg"),
     include_bytes!("../../../resources/capture-icons/pause.svg"),
     include_bytes!("../../../resources/capture-icons/speaker.svg"),
@@ -28,6 +39,17 @@ const SOURCES: [&[u8]; Icon::Chevron as usize + 1] = [
     include_bytes!("../../../resources/video-icons/back.svg"),
     include_bytes!("../../../resources/capture-icons/check.svg"),
     include_bytes!("../../../resources/video-icons/chevron.svg"),
+    include_bytes!("../../../resources/video-icons/minus.svg"),
+    include_bytes!("../../../resources/video-icons/plus.svg"),
+    include_bytes!("../../../resources/video-icons/up.svg"),
+    include_bytes!("../../../resources/video-icons/down.svg"),
+    include_bytes!("../../../resources/video-icons/subtitles.svg"),
+    include_bytes!("../../../resources/video-icons/picture.svg"),
+    include_bytes!("../../../resources/video-icons/chapters.svg"),
+    include_bytes!("../../../resources/video-icons/list.svg"),
+    include_bytes!("../../../resources/video-icons/mini.svg"),
+    include_bytes!("../../../resources/video-icons/folder.svg"),
+    include_bytes!("../../../resources/video-icons/info.svg"),
 ];
 
 pub(super) struct VideoIcons {

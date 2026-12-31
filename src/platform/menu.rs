@@ -282,6 +282,14 @@ impl ThemedMenu {
                 "Open image link or catalog..."
             },
         )?;
+        self.item(
+            file,
+            cmd::OPEN_VIDEO_LINK,
+            language.pick(
+                "Abrir vídeo de internet...\tCtrl+U",
+                "Open internet video...\tCtrl+U",
+            ),
+        )?;
         self.item(file, cmd::SAVE_AS, tr(language, Text::SaveAs))?;
         if pdf_mode {
             self.item(

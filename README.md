@@ -46,7 +46,7 @@ Abre una imagen y recorre su carpeta con las flechas. Pulsa `G` para ver todas l
 
 ### Vídeo
 
-Reproduce MP4, MKV, WebM, MOV, AVI y otros formatos con los controles sobre la imagen. Pasa el ratón por la línea de tiempo y verás cada momento antes de saltar a él. También puedes cambiar la velocidad, los subtítulos y la pista de audio.
+Reproduce MP4, MKV, WebM, MOV, AVI y otros formatos con los controles sobre la imagen. Pasa el ratón por la línea de tiempo y verás cada momento antes de saltar a él. Continúa donde lo dejaste, carga subtítulos, repite un tramo, prepara una lista o deja el vídeo en una ventana pequeña mientras haces otra cosa.
 
 <p align="center">
   <img src="docs/capturas/video.webp" alt="Vídeo con los controles y la vista previa de la línea de tiempo" width="900">
@@ -170,7 +170,7 @@ KGen View es una aplicación Win32 nativa escrita en Rust. Decodifica con Window
 - Cambio de idioma entre español e inglés.
 - Arrastrar y soltar, apertura desde el Explorador y apertura por línea de comandos.
 - Navegación circular por las imágenes en el orden de la vista de la carpeta en el Explorador de archivos. Si la vista no está disponible, las imágenes se ordenan por nombre de forma natural (`imagen2.png` antes de `imagen10.png`). Los vídeos usan su propia lista por nombre.
-- Reproducción de vídeos locales con sonido y controles flotantes, bucle, búsqueda por arrastre, velocidad y pantalla completa.
+- Reproducción de vídeos locales y de enlaces directos, con controles flotantes, subtítulos externos, repetición de un tramo, lista, minirreproductor y pantalla completa.
 - Apertura de archivos ZIP y CBZ: indexado rápido y extracción bajo demanda mientras se navega por las imágenes.
 - Lector PDF con barra de iconos, desplazamiento continuo o doble página, miniaturas, índice, resultados de búsqueda, enlaces, resaltado, subrayado, tachado, color de letra y modo noche.
 - Formularios PDF que se rellenan sobre la propia página, extracción de páginas, copia de páginas como imagen, guardado e impresión.
@@ -268,6 +268,19 @@ El instalador y el ZIP portátil incluyen LibVLC 3 para reproducir archivos loca
 
 Al encadenar saltos, la barra conserva el último destino y muestra «Buscando…» si tarda en llegar la imagen.
 
+El botón de configuración del reproductor abre un menú corto con una sección por tema. Cada una muestra su valor actual, y los ajustes con `−` y `+` se cambian sin salir del menú. Con el teclado, usa las flechas, `Intro`, `Retroceso` para volver y `Esc` para cerrar.
+
+- **Continuar donde lo dejé:** los vídeos de un minuto o más vuelven a abrirse en el mismo punto. `0` va al principio. Se desactiva en **Opciones**.
+- **Reproducción:** velocidad, repetición del vídeo o de un tramo, ir a un momento escrito, como `12:35`, y avance o retroceso de un fotograma. Mantén pulsado el botón izquierdo sobre la imagen para ver el vídeo a 2×; al soltarlo vuelve a la velocidad anterior.
+- **Subtítulos:** carga un archivo SRT, ASS, SSA, VTT o SUB, o arrástralo sobre el vídeo. Puedes adelantarlos o retrasarlos y cambiar su tamaño, color, fondo y altura. Los subtítulos ASS conservan los estilos que trae el archivo.
+- **Imagen:** formato original, 16:9, 4:3 o 21:9, relleno de la ventana, zoom, giro y volteo. **Rellenar** recorta la imagen para quitar las bandas que añade la ventana; si las bandas forman parte del propio vídeo, usa el zoom. Estos cambios solo duran hasta el siguiente vídeo.
+- **Lista:** añade vídeos o arrastra varios a la vez, cambia su orden o mézclalos. La lista tiene prioridad sobre la carpeta, continúa sola hasta el final y no se guarda al cerrar.
+- **Minirreproductor:** ventana pequeña y sin bordes, siempre por encima de las demás. Se mueve arrastrando la imagen y cambia de tamaño desde los bordes. `I` lo activa y lo desactiva.
+- **Abrir enlace:** reproduce direcciones que llevan directamente a un vídeo o a una emisión, como MP4 o HLS (`.m3u8`). Las páginas web, como las de YouTube, no son enlaces directos y no se pueden abrir.
+- **Información técnica:** códecs, resolución, fotogramas por segundo, tasa de bits, audio y HDR, cuando el archivo lo indica.
+
+Las teclas multimedia del teclado o de los auriculares y el panel multimedia de Windows controlan el vídeo abierto.
+
 ### PDF
 
 La barra superior solo usa iconos, repartidos a los dos lados; al detener el ratón sobre uno aparece su nombre y su atajo. En ventanas estrechas desaparecen primero los iconos menos usados. El panel lateral reúne las miniaturas, el índice, los resultados de búsqueda y la información del documento, y su ancho se puede cambiar arrastrando el borde.
@@ -283,7 +296,7 @@ Los PDF se abren en una ventana maximizada, salvo con **Mantener el tamaño de l
 
 El instalador y el ZIP portátil incluyen PDFium para Windows x64 junto con sus licencias y avisos de terceros. La copia portable necesita la carpeta `pdfium` junto a `KGenView.exe`. Los tipos de campo más especializados, como las firmas, se muestran pero no se editan.
 
-Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo o dejarlo quieto queda una línea naranja con la posición del vídeo. La línea de tiempo muestra la posición con milisegundos junto al puntero. Al arrastrar, el vídeo muestra fotogramas de la posición elegida. También puedes pulsar una marca para saltar a un capítulo. En **Más opciones → Avance automático** puedes activar la reproducción del siguiente vídeo de la carpeta. Se detiene al terminar el último. Esta preferencia se guarda y es incompatible con **Repetir vídeo**. En **Más opciones → Sonidos de interfaz** puedes activar los sonidos del reproductor. La línea de tiempo y el volumen responden al iniciar, mover y soltar el control. La miniatura anterior permanece visible mientras se calcula la siguiente y el tiempo sigue al puntero. La preferencia se conserva entre sesiones. El lateral derecho muestra el volumen vertical de 0 a 200 %, con una marca en el 100 %. Usa la rueda en ese lateral para ajustar el volumen. Los botones **Más opciones**, **Velocidad** y **Pistas y capítulos** abren un panel del reproductor. Desde ahí puedes ajustar la velocidad, elegir el audio o los subtítulos, ir a un capítulo, avanzar un fotograma o volver al punto anterior tras un salto. Usa la rueda o las flechas para recorrer la lista y Escape para cerrarla. El ajuste automático adapta la ventana al tamaño y orientación del vídeo dentro del monitor. Alt + izquierda/derecha, la rueda sobre el vídeo, Inicio y Fin recorren el tipo de archivo abierto.
+Acerca el ratón al borde inferior para ver los controles flotantes. Al alejarlo o dejarlo quieto queda una línea naranja con la posición del vídeo. La línea de tiempo muestra la posición con milisegundos junto al puntero. Al arrastrar, el vídeo muestra fotogramas de la posición elegida. También puedes pulsar una marca para saltar a un capítulo. En **Opciones → Pasar al siguiente de la carpeta** puedes activar la reproducción del siguiente vídeo de la carpeta. Se detiene al terminar el último. Esta preferencia se guarda y es incompatible con **Repetir vídeo**. En **Opciones → Sonidos de interfaz** puedes activar los sonidos del reproductor. La línea de tiempo y el volumen responden al iniciar, mover y soltar el control. La miniatura anterior permanece visible mientras se calcula la siguiente y el tiempo sigue al puntero. La preferencia se conserva entre sesiones. El lateral derecho muestra el volumen vertical de 0 a 200 %, con una marca en el 100 %. Usa la rueda en ese lateral para ajustar el volumen. El ajuste automático adapta la ventana al tamaño y orientación del vídeo dentro del monitor. Alt + izquierda/derecha, la rueda sobre el vídeo, Inicio y Fin recorren el tipo de archivo abierto.
 
 ### Exportación
 
@@ -376,7 +389,14 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Retroceder o avanzar 5 segundos en un vídeo | `RePág` / `AvPág` |
 | Retroceder o avanzar 1 segundo en un vídeo | `Mayús + RePág` / `Mayús + AvPág` |
 | Retroceder o avanzar 10 segundos en un vídeo | `J` / `L` |
-| Avanzar un fotograma en vídeo | `E` |
+| Retroceder o avanzar un fotograma en vídeo | `,` / `.` (también `Mayús + E` / `E`) |
+| Ir a un momento del vídeo | `G` |
+| Repetir un tramo: inicio, final y quitar | `R` |
+| Reproducir a 2× | Mantener pulsado el botón izquierdo |
+| Adelantar o retrasar los subtítulos 0,1 s | `Z` / `X` |
+| Acercar o alejar la imagen del vídeo | `+` / `-` |
+| Activar o desactivar el minirreproductor | `I` |
+| Abrir un vídeo de internet | `Ctrl + U` |
 | Saltar al inicio o al 10–90 % del vídeo | `0`–`9` |
 | Subir o bajar el volumen del vídeo | `↑` / `↓` |
 | Silenciar o recuperar el sonido del vídeo | `M` |

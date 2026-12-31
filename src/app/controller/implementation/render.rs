@@ -41,7 +41,7 @@ impl AppState {
     }
 
     pub(super) fn keeps_window_size(&self) -> bool {
-        self.fullscreen || unsafe { IsZoomed(self.hwnd).as_bool() }
+        self.fullscreen || self.video_is_mini() || unsafe { IsZoomed(self.hwnd).as_bool() }
     }
 
     pub(super) unsafe fn ensure_target(&mut self) -> Result<(), WinError> {

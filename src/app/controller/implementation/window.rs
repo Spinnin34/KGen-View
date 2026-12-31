@@ -353,6 +353,7 @@ impl AppState {
     /// them before it starts.
     pub(super) fn remember_window(&self) {
         if !self.fullscreen
+            && !self.video_is_mini()
             && !Settings::fits_window()
             && let Some(place) = WindowPlace::of(self.hwnd)
         {

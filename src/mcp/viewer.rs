@@ -969,6 +969,40 @@ pub(crate) const TOOLS: &[ViewerTool] = &[
                     ("chapter", integer("Go to a chapter, from 1.", 1, 10_000)),
                     ("auto_next", flag("Continue with the next video.")),
                     ("sounds", flag("Sounds of the controls.")),
+                    ("previous_frame", flag("Go back one frame, paused.")),
+                    (
+                        "repeat_from",
+                        number("Start in seconds of a part that repeats.", 0.0, 1_000_000.0),
+                    ),
+                    (
+                        "repeat_to",
+                        number("End in seconds of that part.", 0.0, 1_000_000.0),
+                    ),
+                    ("stop_repeating_part", flag("Play the whole video again.")),
+                    ("mini", flag("Small window over the others.")),
+                    (
+                        "aspect",
+                        one_of(
+                            "Shape of the picture. fill removes black bars.",
+                            &["original", "fill", "16:9", "4:3", "21:9"],
+                        ),
+                    ),
+                    (
+                        "zoom",
+                        integer("100, 110, 125, 150, 200, 250 or 300 percent.", 100, 300),
+                    ),
+                    (
+                        "subtitle_file",
+                        text("Path of a srt, ass, ssa, vtt or sub file to load."),
+                    ),
+                    (
+                        "subtitle_delay",
+                        number(
+                            "Seconds. Positive shows the subtitles later.",
+                            -600.0,
+                            600.0,
+                        ),
+                    ),
                 ],
             )
         },

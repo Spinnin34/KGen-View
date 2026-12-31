@@ -12,6 +12,7 @@ impl AppState {
             fast_preview: None,
             fast_preview_bitmap: None,
             video: None,
+            playlist: playlist::Playlist::default(),
             pdf: None,
             export_formats: None,
             selected_export_format: 0,

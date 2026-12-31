@@ -48,6 +48,8 @@ try {
     )
     $Plugins = @(
         'access/libfilesystem_plugin.dll', 'access/libattachment_plugin.dll',
+        # Vídeos y emisiones de internet: HTTP, HTTPS, HLS y DASH.
+        'access/libhttp_plugin.dll', 'access/libhttps_plugin.dll', 'misc/libgnutls_plugin.dll',
         'keystore/libmemory_keystore_plugin.dll',
         'logger/libconsole_logger_plugin.dll', 'misc/libxml_plugin.dll',
         'spu/liblogo_plugin.dll', 'spu/libmarq_plugin.dll',
@@ -62,7 +64,7 @@ try {
         } elseif ($Parts.Count -eq 4 -and $Parts[1] -eq 'plugins' -and
             $Parts[3] -match '^lib[a-zA-Z0-9_-]+_plugin\.dll$' -and
             ($Parts[2] -in $Groups -or "$($Parts[2])/$($Parts[3])" -in $Plugins) -and
-            $Parts[3] -notin @('libplaylist_plugin.dll', 'libadaptive_plugin.dll')) {
+            $Parts[3] -ne 'libplaylist_plugin.dll') {
             $Destination = Join-Path $Runtime "plugins\$($Parts[2])\$($Parts[3])"
         } else {
             continue

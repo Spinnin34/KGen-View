@@ -195,6 +195,45 @@ impl Drop for Preview {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicRange {
+    Standard,
+    Pq,
+    Hlg,
+}
+
+/// What Windows says about the brightness of the video. None when the file does not tell it.
+/// It can wait for the disk: do not call it from the window.
+pub fn dynamic_range(path: &std::path::Path) -> Option<DynamicRange> {
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }.ok()?;
+    let _apartment = Apartment;
+    unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.ok()?;
+    let read = || -> Result<u32> {
+        let mut path = super::explorer::shell_path_units(path);
+        path.push(0);
+        unsafe {
+            let source = MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), None)?;
+            source
+                .GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)?
+                .GetUINT32(&MF_MT_TRANSFER_FUNCTION)
+        }
+    };
+    let transfer = read().ok();
+    let _ = unsafe { MFShutdown() };
+    match MFVideoTransferFunction(transfer? as i32) {
+        value if value == MFVideoTransFunc_Unknown => None,
+        value if value == MFVideoTransFunc_2084 => Some(DynamicRange::Pq),
+        value if value == MFVideoTransFunc_HLG => Some(DynamicRange::Hlg),
+        _ => Some(DynamicRange::Standard),
+    }
+}
+
 struct Reader {
     source: IMFSourceReader,
     width: u32,

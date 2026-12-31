@@ -78,6 +78,7 @@ windows = { version = "0.62.2", features = [
     "UI_Notifications",
     "Globalization",
     "Graphics_Imaging",
+    "Media",
     "Media_Control",
     "Media_Ocr",
     "Storage_Streams",

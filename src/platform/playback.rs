@@ -26,8 +26,12 @@ use windows::{
 
 use crate::mailbox::Mailbox;
 
+mod look;
 mod seek;
+mod source;
+pub use look::{Aspect, Framing, Look, SubtitleStyle};
 use seek::{Output, Seek, Seeks};
+pub use source::{checked_link, is_video_link, link, link_name};
 
 pub const WM_PLAYBACK: u32 = WM_APP + 11;
 pub const WM_PLAYBACK_CLOSED: u32 = WM_APP + 12;
@@ -35,6 +39,8 @@ pub const MAX_VOLUME: i32 = 200;
 pub const MEDIA_ITEM_LIMIT: usize = 256;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(80);
 const OPEN_REFRESH_INTERVAL: Duration = Duration::from_millis(16);
+/// The end of a repeated part has to be noticed soon.
+const SECTION_REFRESH_INTERVAL: Duration = Duration::from_millis(25);
 const OPEN_REFRESH_LIMIT: Duration = Duration::from_secs(1);
 /// A paused or finished video only changes after a request, which wakes the thread.
 const REST_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
@@ -93,11 +99,32 @@ pub struct Chapter {
     pub name: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoInfo {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames_per_second: Option<f64>,
+    /// Bits per second. Zero when the file does not say it.
+    pub bitrate: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioInfo {
+    pub codec: String,
+    pub channels: u32,
+    pub rate: u32,
+    pub bitrate: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct MediaDetails {
     pub audio: Vec<Track>,
     pub subtitles: Vec<Track>,
     pub chapters: Vec<Chapter>,
+    pub video_info: Option<VideoInfo>,
+    /// The audio that plays, or the first one.
+    pub audio_info: Option<AudioInfo>,
 }
 
 type PlaybackUpdate = (u64, PlaybackStatus, Option<Arc<MediaDetails>>);
@@ -107,9 +134,28 @@ pub enum Control {
     NextFrame,
     AudioTrack(i32),
     SubtitleTrack(i32),
-    Audio { volume: i32, muted: bool },
+    Audio {
+        volume: i32,
+        muted: bool,
+    },
     Loop(bool),
     Rate(f32),
+    /// Speed while a button is held. The preference does not change.
+    Boost(Option<f32>),
+    /// Repeats the part between two moments.
+    Section(Option<(i64, i64)>),
+    AddSubtitles(String),
+    /// Positive values show the subtitles later.
+    SubtitleDelay(i64),
+    Framing(Framing),
+}
+
+/// What a video needs before it starts.
+#[derive(Clone, Copy, Default)]
+pub struct Start {
+    pub position_ms: i64,
+    pub look: Look,
+    pub framing: Framing,
 }
 
 #[derive(Clone, Copy)]
@@ -134,9 +180,16 @@ impl Default for Preferences {
     }
 }
 
-fn refresh_interval(busy: bool, status: Option<PlaybackStatus>, unchanged: Duration) -> Duration {
+fn refresh_interval(
+    busy: bool,
+    section: bool,
+    status: Option<PlaybackStatus>,
+    unchanged: Duration,
+) -> Duration {
     if busy {
         OPEN_REFRESH_INTERVAL
+    } else if section && status.is_some_and(|status| status.phase == Phase::Playing) {
+        SECTION_REFRESH_INTERVAL
     } else if unchanged >= REST_AFTER
         && status.is_some_and(|status| {
             matches!(status.phase, Phase::Paused | Phase::Ended) && !status.buffering
@@ -153,7 +206,14 @@ enum Request {
         generation: u64,
         path: String,
         preferences: Preferences,
+        start: Start,
         queued_at: Instant,
+    },
+    /// Creates the engine again where the video was.
+    Look {
+        generation: u64,
+        look: Look,
+        position_ms: i64,
     },
     Input(u64, Control),
     Seek,
@@ -187,7 +247,7 @@ impl Playback {
                 let mut player: Option<Player> = None;
                 // The engine starts while the window prepares its controls. An error
                 // comes again, and is shown, when the video opens.
-                let mut prepared = Player::create(surface, false).ok();
+                let mut prepared = Player::create(surface, Look::default(), false).ok();
                 let mut generation = 0;
                 let mut previous = None;
                 let mut audio_pending = false;
@@ -198,7 +258,12 @@ impl Playback {
                     let request = if let Some(current) = &player {
                         let busy = current.seeks.busy()
                             || opening_until.is_some_and(|deadline| Instant::now() < deadline);
-                        let interval = refresh_interval(busy, previous, changed_at.elapsed());
+                        let interval = refresh_interval(
+                            busy,
+                            current.section.is_some(),
+                            previous,
+                            changed_at.elapsed(),
+                        );
                         match receiver.recv_timeout(interval) {
                             Ok(request) => Some(request),
                             Err(RecvTimeoutError::Timeout) => None,
@@ -217,6 +282,7 @@ impl Playback {
                             generation: requested,
                             path,
                             preferences,
+                            start,
                             queued_at,
                         }) if requested == latest.load(Ordering::Acquire) => {
                             crate::diagnostics::elapsed("video_queue", queued_at.elapsed());
@@ -229,6 +295,7 @@ impl Playback {
                                 surface,
                                 &path,
                                 preferences,
+                                start,
                                 false,
                             ) {
                                 Ok(opened) => {
@@ -237,6 +304,26 @@ impl Playback {
                                     opening_until = Some(Instant::now() + OPEN_REFRESH_LIMIT);
                                 }
                                 Err(error) => snapshot = Some(PlaybackStatus::new(error)),
+                            }
+                        }
+                        Some(Request::Look {
+                            generation: requested,
+                            look,
+                            position_ms,
+                        }) if requested == generation
+                            && requested == latest.load(Ordering::Acquire) =>
+                        {
+                            prepared = None;
+                            if let Some(current) = player.take() {
+                                match current.with_look(surface, look, position_ms) {
+                                    Ok(changed) => {
+                                        player = Some(changed);
+                                        details = None;
+                                        audio_pending = true;
+                                        opening_until = Some(Instant::now() + OPEN_REFRESH_LIMIT);
+                                    }
+                                    Err(error) => snapshot = Some(PlaybackStatus::new(error)),
+                                }
                             }
                         }
                         Some(Request::Input(requested, action))
@@ -271,20 +358,25 @@ impl Playback {
                     let mut details_changed = false;
                     if let Some(current) = &mut player {
                         let mut status = current.status();
+                        current.repeat_section(&status);
                         audio_pending |= current.update_seek(&mut status);
-                        if details.is_none()
+                        if (details.is_none() || current.subtitles_changed(details.as_deref()))
                             && status.video_ready
                             && matches!(status.phase, Phase::Playing | Phase::Paused)
                         {
                             let loaded = current.media_details();
-                            let selected = current.preferences.subtitle_track;
-                            if selected == -1
-                                || loaded.subtitles.iter().any(|track| track.id == selected)
-                            {
-                                current.control(Control::SubtitleTrack(selected));
+                            if details.is_none() {
+                                current.restore_tracks(&loaded);
                             }
                             details = Some(Arc::new(loaded));
                             details_changed = true;
+                        }
+                        if current.tracks_lost
+                            && status.video_ready
+                            && let Some(details) = &details
+                        {
+                            current.tracks_lost = false;
+                            current.restore_tracks(details);
                         }
                         if status.dimensions.is_some()
                             || matches!(status.phase, Phase::Ended | Phase::Failed)
@@ -305,6 +397,7 @@ impl Playback {
                                 status.phase = Phase::Failed;
                             }
                         }
+                        current.pause_restored(&mut status);
                         if audio_pending && matches!(status.phase, Phase::Playing | Phase::Paused) {
                             audio_pending = !current.apply_audio();
                         }
@@ -340,13 +433,22 @@ impl Playback {
         })
     }
 
-    pub fn open(&self, generation: u64, path: String, preferences: Preferences) {
+    pub fn open(&self, generation: u64, path: String, preferences: Preferences, start: Start) {
         self.latest_generation.store(generation, Ordering::Release);
         let _ = self.commands.send(Request::Open {
             generation,
             path,
             preferences,
+            start,
             queued_at: Instant::now(),
+        });
+    }
+
+    pub fn change_look(&self, generation: u64, look: Look, position_ms: i64) {
+        let _ = self.commands.send(Request::Look {
+            generation,
+            look,
+            position_ms,
         });
     }
 
@@ -445,6 +547,10 @@ libvlc_api! {
     libvlc_new: fn(c_int, *const *const c_char) -> Handle,
     libvlc_release: fn(Handle),
     libvlc_media_new_path: fn(Handle, *const c_char) -> Handle,
+    libvlc_media_new_location: fn(Handle, *const c_char) -> Handle,
+    libvlc_media_add_option: fn(Handle, *const c_char),
+    libvlc_media_slaves_add: fn(Handle, c_int, u32, *const c_char) -> c_int,
+    libvlc_media_get_codec_description: fn(c_int, u32) -> *const c_char,
     libvlc_media_release: fn(Handle),
     libvlc_media_get_stats: fn(Handle, *mut MediaStats) -> c_int,
     libvlc_media_tracks_get: fn(Handle, *mut *mut *const MediaTrack) -> u32,
@@ -474,6 +580,11 @@ libvlc_api! {
     libvlc_audio_get_track: fn(Handle) -> c_int,
     libvlc_audio_set_track: fn(Handle, c_int) -> c_int,
     libvlc_audio_get_track_description: fn(Handle) -> *mut TrackDescription,
+    libvlc_media_player_add_slave: fn(Handle, c_int, *const c_char, bool) -> c_int,
+    libvlc_video_set_aspect_ratio: fn(Handle, *const c_char),
+    libvlc_video_set_crop_geometry: fn(Handle, *const c_char),
+    libvlc_video_set_spu_delay: fn(Handle, i64) -> c_int,
+    libvlc_video_get_spu_count: fn(Handle) -> c_int,
     libvlc_video_get_spu: fn(Handle) -> c_int,
     libvlc_video_set_spu: fn(Handle, c_int) -> c_int,
     libvlc_video_get_spu_description: fn(Handle) -> *mut TrackDescription,
@@ -482,6 +593,10 @@ libvlc_api! {
     libvlc_chapter_descriptions_release: fn(*mut *mut ChapterDescription, u32),
 }
 
+const SUBTITLE_SLAVE: c_int = 0;
+const SELECTED_SLAVE: u32 = 4;
+const AUDIO_TRACK: c_int = 0;
+const VIDEO_TRACK: c_int = 1;
 const BUFFERING_EVENT: c_int = 0x103;
 
 // Prefix of libvlc_event_t through the buffering payload of its union.
@@ -554,16 +669,23 @@ unsafe fn media_name(name: *const c_char) -> String {
 }
 
 // Prefixes of the C structs in the LibVLC 3 media API. The details union
-// is read as a video pointer only for tracks flagged as video.
+// is read as a video or audio pointer only for tracks flagged as such.
 #[repr(C)]
 struct MediaTrack {
-    _codec: u32,
+    codec: u32,
     _original_codec: u32,
     id: c_int,
     kind: c_int,
     _profile: c_int,
     _level: c_int,
-    video: *const VideoTrack,
+    details: *const c_void,
+    bitrate: u32,
+}
+
+#[repr(C)]
+struct AudioTrack {
+    channels: u32,
+    rate: u32,
 }
 
 #[repr(C)]
@@ -572,12 +694,32 @@ struct VideoTrack {
     width: u32,
     sample_aspect_num: u32,
     sample_aspect_den: u32,
-    _frame_rate_num: u32,
-    _frame_rate_den: u32,
+    frame_rate_num: u32,
+    frame_rate_den: u32,
     orientation: c_int,
 }
 
+impl MediaTrack {
+    fn video(&self) -> Option<&VideoTrack> {
+        // The kind says which structure the pointer has.
+        (self.kind == VIDEO_TRACK)
+            .then(|| unsafe { self.details.cast::<VideoTrack>().as_ref() })
+            .flatten()
+    }
+
+    fn audio(&self) -> Option<&AudioTrack> {
+        (self.kind == AUDIO_TRACK)
+            .then(|| unsafe { self.details.cast::<AudioTrack>().as_ref() })
+            .flatten()
+    }
+}
+
 impl VideoTrack {
+    fn frames_per_second(&self) -> Option<f64> {
+        let rate = f64::from(self.frame_rate_num) / f64::from(self.frame_rate_den);
+        (1.0..=1000.0).contains(&rate).then_some(rate)
+    }
+
     fn display_dimensions(&self) -> Option<(u32, u32)> {
         if self.width == 0 || self.height == 0 {
             return None;
@@ -605,6 +747,23 @@ struct Player {
     player: Handle,
     media: Handle,
     preferences: Preferences,
+    path: String,
+    look: Look,
+    framing: Framing,
+    /// Moment where the present media starts.
+    start_ms: i64,
+    /// Files with subtitles that the user added.
+    external: Vec<String>,
+    /// Subtitle entries of the video itself.
+    embedded: Option<usize>,
+    subtitle_delay_ms: i64,
+    audio_track: Option<i32>,
+    section: Option<(i64, i64)>,
+    boost: Option<f32>,
+    /// The video was paused before the engine started again.
+    pause_at_start: bool,
+    /// The media started again and the choices have to be repeated.
+    tracks_lost: bool,
     end_ms: i64,
     had_output: bool,
     was_seekable: bool,
@@ -616,10 +775,11 @@ struct Player {
 }
 
 impl Player {
-    fn create(surface: HWND, headless: bool) -> Result<Self, Phase> {
+    fn create(surface: HWND, look: Look, headless: bool) -> Result<Self, Phase> {
         let api = Api::load().ok_or(Phase::MissingEngine)?;
         let _span = crate::diagnostics::Span::new("video_instance_create");
-        let mut options = [
+        let look_options = look.options();
+        let mut options = vec![
             c"--ignore-config".as_ptr(),
             c"--no-video-title-show".as_ptr(),
             c"--no-osd".as_ptr(),
@@ -627,17 +787,14 @@ impl Player {
             // Keep local file caching low so video opens in milliseconds while
             // still absorbing minor I/O jitter.
             c"--file-caching=150".as_ptr(),
-            c"--avcodec-hw=any".as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
         ];
-        let option_count = if headless { options.len() } else { 6 };
+        options.extend(look_options.iter().map(|option| option.as_ptr()));
         if headless {
-            options[6] = c"--vout=dummy".as_ptr();
-            options[7] = c"--aout=dummy".as_ptr();
+            options.push(c"--vout=dummy".as_ptr());
+            options.push(c"--aout=dummy".as_ptr());
         }
         unsafe {
-            let instance = (api.libvlc_new)(option_count as c_int, options.as_ptr());
+            let instance = (api.libvlc_new)(options.len() as c_int, options.as_ptr());
             if instance.is_null() {
                 report_failure("initialize LibVLC", 0);
                 return Err(Phase::MissingEngine);
@@ -667,6 +824,18 @@ impl Player {
                 player,
                 media: std::ptr::null_mut(),
                 preferences: Preferences::default(),
+                path: String::new(),
+                look,
+                framing: Framing::default(),
+                start_ms: 0,
+                external: Vec::new(),
+                embedded: None,
+                subtitle_delay_ms: 0,
+                audio_track: None,
+                section: None,
+                boost: None,
+                pause_at_start: false,
+                tracks_lost: false,
                 end_ms: 0,
                 had_output: false,
                 was_seekable: false,
@@ -684,21 +853,30 @@ impl Player {
         surface: HWND,
         path: &str,
         preferences: Preferences,
+        start: Start,
         headless: bool,
     ) -> Result<Self, Phase> {
-        let mut current = match previous {
+        let mut current = match previous.filter(|player| player.look == start.look) {
             Some(player) => {
                 unsafe { (player.api.libvlc_media_player_stop)(player.player) };
                 player
             }
-            None => Self::create(surface, headless)?,
+            None => Self::create(surface, start.look, headless)?,
         };
         let _span = crate::diagnostics::Span::new("video_media_open");
-        let path = CString::new(path).map_err(|_| Phase::Failed)?;
         current.preferences = Preferences {
             volume: preferences.volume.clamp(0, MAX_VOLUME),
             ..preferences
         };
+        current.path = path.to_owned();
+        current.framing = start.framing;
+        current.external.clear();
+        current.embedded = None;
+        current.subtitle_delay_ms = 0;
+        current.audio_track = None;
+        current.section = None;
+        current.boost = None;
+        current.pause_at_start = false;
         current.end_ms = 0;
         current.had_output = false;
         current.was_seekable = false;
@@ -706,31 +884,219 @@ impl Player {
         current.seeks = Seeks::default();
         current.playback_started = None;
         current.first_frame_started = None;
-        current.reset_buffer();
-        let api = &current.api;
+        current.begin(start.position_ms, headless)?;
+        Ok(current)
+    }
+
+    /// Creates the engine again with another look, in the same moment.
+    fn with_look(mut self, surface: HWND, look: Look, position_ms: i64) -> Result<Self, Phase> {
+        let state = unsafe { (self.api.libvlc_media_player_get_state)(self.player) };
+        let paused = self.pause_at_start || state == 4;
+        let ended = matches!(state, 5 | 6);
+        let turned = self.look.swaps_sides() != look.swaps_sides();
+        let path = std::mem::take(&mut self.path);
+        let external = std::mem::take(&mut self.external);
+        let (preferences, framing, seeks) = (
+            self.preferences,
+            self.framing,
+            std::mem::take(&mut self.seeks),
+        );
+        let (embedded, delay, audio, section) = (
+            self.embedded,
+            self.subtitle_delay_ms,
+            self.audio_track,
+            self.section,
+        );
+        let (end_ms, was_seekable) = (self.end_ms, self.was_seekable);
+        let dimensions = self.dimensions.map(|(width, height)| {
+            if turned {
+                (height, width)
+            } else {
+                (width, height)
+            }
+        });
+        // Two engines cannot draw in the same window.
+        drop(self);
+        let mut current = Self::create(surface, look, false)?;
+        current.preferences = preferences;
+        current.framing = framing;
+        current.path = path;
+        current.external = external;
+        current.embedded = embedded;
+        current.subtitle_delay_ms = delay;
+        current.audio_track = audio;
+        current.section = section;
+        current.pause_at_start = paused || ended;
+        current.end_ms = end_ms;
+        current.was_seekable = was_seekable;
+        current.dimensions = dimensions;
+        current.seeks = seeks;
+        current.seeks.finish();
+        // The very end would finish the video again.
+        let last = (end_ms - 500).max(0);
+        current.begin(position_ms.clamp(0, last), false)?;
+        Ok(current)
+    }
+
+    /// Loads the media and starts it at a moment.
+    fn begin(&mut self, position_ms: i64, headless: bool) -> Result<(), Phase> {
+        self.reset_buffer();
+        self.start_ms = position_ms.max(0);
+        let path = CString::new(self.path.as_str()).map_err(|_| Phase::Failed)?;
+        let api = &self.api;
         unsafe {
-            let media = (api.libvlc_media_new_path)(current.instance, path.as_ptr());
+            let media = if link(Path::new(&self.path)).is_some() {
+                (api.libvlc_media_new_location)(self.instance, path.as_ptr())
+            } else {
+                (api.libvlc_media_new_path)(self.instance, path.as_ptr())
+            };
             if media.is_null() {
                 report_failure("create LibVLC media", 0);
                 return Err(Phase::Failed);
             }
-            (api.libvlc_media_player_set_media)(current.player, media);
-            let old_media = std::mem::replace(&mut current.media, media);
+            if self.start_ms > 0
+                && let Ok(option) =
+                    CString::new(format!(":start-time={:.3}", self.start_ms as f64 / 1000.0))
+            {
+                (api.libvlc_media_add_option)(media, option.as_ptr());
+            }
+            for file in &self.external {
+                if let Ok(uri) = CString::new(source::file_uri(file)) {
+                    (api.libvlc_media_slaves_add)(
+                        media,
+                        SUBTITLE_SLAVE,
+                        SELECTED_SLAVE,
+                        uri.as_ptr(),
+                    );
+                }
+            }
+            (api.libvlc_media_player_set_media)(self.player, media);
+            let old_media = std::mem::replace(&mut self.media, media);
             if !old_media.is_null() {
                 (api.libvlc_media_release)(old_media);
             }
-            (api.libvlc_media_player_set_rate)(current.player, preferences.rate);
+            // The framing depends on the size of each video.
+            (api.libvlc_video_set_aspect_ratio)(self.player, std::ptr::null());
+            (api.libvlc_video_set_crop_geometry)(self.player, std::ptr::null());
+            (api.libvlc_media_player_set_rate)(self.player, self.rate());
             let playback_started = Instant::now();
-            current.playback_started = Some(playback_started);
-            current.first_frame_started =
+            self.playback_started = Some(playback_started);
+            self.first_frame_started =
                 (!headless && crate::diagnostics::enabled()).then_some(playback_started);
-            if (api.libvlc_media_player_play)(current.player) != 0 {
+            if (api.libvlc_media_player_play)(self.player) != 0 {
                 report_failure("start LibVLC playback", 0);
                 return Err(Phase::Failed);
             }
         }
-        current.apply_audio();
-        Ok(current)
+        self.apply_audio();
+        if self.dimensions.is_some() {
+            self.apply_framing();
+        }
+        Ok(())
+    }
+
+    fn rate(&self) -> f32 {
+        self.boost.unwrap_or(self.preferences.rate)
+    }
+
+    /// Goes back to the first moment when the repeated part ends.
+    fn repeat_section(&mut self, status: &PlaybackStatus) {
+        let Some((from, to)) = self.section else {
+            return;
+        };
+        let finished = match status.phase {
+            Phase::Playing => status.elapsed_ms >= to,
+            Phase::Ended => true,
+            _ => false,
+        };
+        if finished && status.seekable && !self.seeks.busy() {
+            // The viewer did not ask for this one, so it repeats the last number.
+            self.seeks.queue(Seek {
+                id: self.seeks.completed,
+                position_ms: from,
+                requested_at: Instant::now(),
+            });
+        }
+    }
+
+    fn subtitles_changed(&self, details: Option<&MediaDetails>) -> bool {
+        let count = unsafe { (self.api.libvlc_video_get_spu_count)(self.player) };
+        details.is_some_and(|details| {
+            usize::try_from(count)
+                .is_ok_and(|count| count > details.subtitles.len() && count <= MEDIA_ITEM_LIMIT)
+        })
+    }
+
+    /// LibVLC forgets the choices every time that a media starts.
+    fn restore_tracks(&mut self, details: &MediaDetails) {
+        let selected = self.preferences.subtitle_track;
+        if selected == -1 || details.subtitles.iter().any(|track| track.id == selected) {
+            self.control(Control::SubtitleTrack(selected));
+        }
+        if let Some(track) = self.audio_track {
+            unsafe { (self.api.libvlc_audio_set_track)(self.player, track) };
+        }
+        if self.subtitle_delay_ms != 0 {
+            self.control(Control::SubtitleDelay(self.subtitle_delay_ms));
+        }
+    }
+
+    fn pause_restored(&mut self, status: &mut PlaybackStatus) {
+        if !self.pause_at_start {
+            return;
+        }
+        if status.phase == Phase::Playing {
+            let mut stats = MediaStats::default();
+            let shown = unsafe { (self.api.libvlc_media_get_stats)(self.media, &mut stats) } != 0
+                && stats.displayed_pictures > 0;
+            let waited = self
+                .playback_started
+                .is_some_and(|started| started.elapsed() >= OPEN_REFRESH_LIMIT);
+            if shown || waited {
+                unsafe { (self.api.libvlc_media_player_pause)(self.player) };
+                self.pause_at_start = false;
+            }
+        }
+        // It never stopped being paused for the viewer.
+        if matches!(status.phase, Phase::Playing | Phase::Opening) {
+            status.phase = Phase::Paused;
+            status.elapsed_ms = self.start_ms;
+        }
+    }
+
+    fn apply_framing(&self) {
+        let crop = self.video_track(|track| {
+            let shown = track.display_dimensions()?;
+            let stored = if (4..=7).contains(&track.orientation) {
+                (track.height, track.width)
+            } else {
+                (track.width, track.height)
+            };
+            let turn = |(width, height): (u32, u32)| {
+                if self.look.swaps_sides() {
+                    (height, width)
+                } else {
+                    (width, height)
+                }
+            };
+            self.framing.crop(turn(stored), turn(shown))
+        });
+        let geometry = crop.and_then(|crop| {
+            CString::new(format!(
+                "{}x{}+{}+{}",
+                crop.size.0, crop.size.1, crop.origin.0, crop.origin.1
+            ))
+            .ok()
+        });
+        let ratio = crop.and_then(|crop| {
+            CString::new(format!("{}:10000", (crop.ratio * 10_000.0) as u32)).ok()
+        });
+        let pointer =
+            |text: &Option<CString>| text.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
+        unsafe {
+            (self.api.libvlc_video_set_crop_geometry)(self.player, pointer(&geometry));
+            (self.api.libvlc_video_set_aspect_ratio)(self.player, pointer(&ratio));
+        }
     }
 
     fn status(&mut self) -> PlaybackStatus {
@@ -750,6 +1116,9 @@ impl Player {
             }
             if video_ready && self.dimensions.is_none() {
                 self.dimensions = self.video_dimensions();
+                if self.dimensions.is_some() && !self.framing.is_default() {
+                    self.apply_framing();
+                }
             }
             let duration = (api.libvlc_media_player_get_length)(player);
             if duration > 0 {
@@ -773,6 +1142,8 @@ impl Player {
                 phase,
                 elapsed_ms: if phase == Phase::Ended {
                     self.end_ms
+                } else if elapsed == 0 && !self.seeks.busy() && phase == Phase::Opening {
+                    self.start_ms
                 } else {
                     elapsed
                 },
@@ -793,32 +1164,77 @@ impl Player {
     }
 
     fn video_dimensions(&self) -> Option<(u32, u32)> {
-        const VIDEO_TRACK: c_int = 1;
-        let api = &self.api;
+        let (width, height) = self.video_track(VideoTrack::display_dimensions)?;
+        Some(if self.look.swaps_sides() {
+            (height, width)
+        } else {
+            (width, height)
+        })
+    }
+
+    fn video_track<T>(&self, read: impl FnOnce(&VideoTrack) -> Option<T>) -> Option<T> {
+        let selected = unsafe { (self.api.libvlc_video_get_track)(self.player) };
+        self.with_tracks(|tracks| {
+            selected_track(tracks, VIDEO_TRACK, selected)
+                .and_then(MediaTrack::video)
+                .and_then(read)
+        })
+    }
+
+    fn with_tracks<T>(&self, read: impl FnOnce(&[*const MediaTrack]) -> Option<T>) -> Option<T> {
+        let mut tracks = std::ptr::null_mut();
         unsafe {
-            let mut tracks = std::ptr::null_mut();
-            let count = (api.libvlc_media_tracks_get)(self.media, &mut tracks);
+            let count = (self.api.libvlc_media_tracks_get)(self.media, &mut tracks);
             if tracks.is_null() {
                 return None;
             }
-            let selected = (api.libvlc_video_get_track)(self.player);
-            let mut videos = std::slice::from_raw_parts(tracks, count as usize)
-                .iter()
-                .filter_map(|&track| track.as_ref())
-                .filter(|track| track.kind == VIDEO_TRACK);
-            let track = videos
-                .clone()
-                .find(|track| track.id == selected)
-                .or_else(|| videos.next());
-            let dimensions = track
-                .and_then(|track| track.video.as_ref())
-                .and_then(VideoTrack::display_dimensions);
-            (api.libvlc_media_tracks_release)(tracks, count);
-            dimensions
+            let result = read(std::slice::from_raw_parts(tracks, count as usize));
+            (self.api.libvlc_media_tracks_release)(tracks, count);
+            result
         }
     }
 
-    fn media_details(&self) -> MediaDetails {
+    fn stream_info(&self) -> (Option<VideoInfo>, Option<AudioInfo>) {
+        let api = &self.api;
+        let codec = |track: &MediaTrack| unsafe {
+            media_name((api.libvlc_media_get_codec_description)(
+                track.kind,
+                track.codec,
+            ))
+        };
+        let (video, audio) = unsafe {
+            (
+                (api.libvlc_video_get_track)(self.player),
+                (api.libvlc_audio_get_track)(self.player),
+            )
+        };
+        self.with_tracks(|tracks| {
+            let video = selected_track(tracks, VIDEO_TRACK, video).and_then(|track| {
+                let details = track.video()?;
+                Some(VideoInfo {
+                    codec: codec(track),
+                    width: details.width,
+                    height: details.height,
+                    frames_per_second: details.frames_per_second(),
+                    bitrate: track.bitrate,
+                })
+            });
+            let audio = selected_track(tracks, AUDIO_TRACK, audio).and_then(|track| {
+                let details = track.audio()?;
+                Some(AudioInfo {
+                    codec: codec(track),
+                    channels: details.channels,
+                    rate: details.rate,
+                    bitrate: track.bitrate,
+                })
+            });
+            Some((video, audio))
+        })
+        .unwrap_or_default()
+    }
+
+    fn media_details(&mut self) -> MediaDetails {
+        let (video_info, audio_info) = self.stream_info();
         let api = &self.api;
         let player = self.player;
         let tracks = |head: *mut TrackDescription| {
@@ -862,10 +1278,25 @@ impl Player {
             }
             chapters.sort_by_key(|chapter| chapter.start_ms);
             chapters.dedup_by_key(|chapter| chapter.start_ms);
+            let mut subtitles = tracks((api.libvlc_video_get_spu_description)(player));
+            // The files that were added go after the subtitles of the video.
+            let embedded = *self.embedded.get_or_insert(subtitles.len());
+            for (track, file) in subtitles
+                .iter_mut()
+                .filter(|track| track.id >= 0)
+                .skip(embedded.saturating_sub(1))
+                .zip(&self.external)
+            {
+                if let Some(name) = Path::new(file).file_name() {
+                    track.name = name.to_string_lossy().into_owned();
+                }
+            }
             MediaDetails {
                 audio: tracks((api.libvlc_audio_get_track_description)(player)),
-                subtitles: tracks((api.libvlc_video_get_spu_description)(player)),
+                subtitles,
                 chapters,
+                video_info,
+                audio_info,
             }
         }
     }
@@ -953,21 +1384,13 @@ impl Player {
         restarted || held_audio != self.seeks.holds_audio()
     }
 
-    fn restart(&self) -> bool {
-        unsafe {
-            (self.api.libvlc_media_player_stop)(self.player);
-            self.reset_buffer();
-            (self.api.libvlc_media_player_set_rate)(self.player, self.preferences.rate);
-            if (self.api.libvlc_media_player_play)(self.player) != 0 {
-                return false;
-            }
-            self.apply_audio();
-            if self.preferences.subtitle_track >= -1 {
-                let _ =
-                    (self.api.libvlc_video_set_spu)(self.player, self.preferences.subtitle_track);
-            }
-            true
+    fn restart(&mut self) -> bool {
+        unsafe { (self.api.libvlc_media_player_stop)(self.player) };
+        if self.begin(0, false).is_err() {
+            return false;
         }
+        self.tracks_lost = true;
+        true
     }
 
     fn control(&mut self, action: Control) -> bool {
@@ -986,7 +1409,11 @@ impl Player {
                     }
                 }
                 Control::AudioTrack(id) => {
-                    return (api.libvlc_audio_set_track)(player, id) == 0 && id >= 0;
+                    let changed = (api.libvlc_audio_set_track)(player, id) == 0;
+                    if changed {
+                        self.audio_track = Some(id);
+                    }
+                    return changed && id >= 0;
                 }
                 Control::SubtitleTrack(id) => {
                     if (api.libvlc_video_set_spu)(player, id) == 0 {
@@ -1003,6 +1430,34 @@ impl Player {
                     if (api.libvlc_media_player_set_rate)(player, rate) == 0 {
                         self.preferences.rate = rate;
                     }
+                }
+                Control::Boost(rate) => {
+                    self.boost = rate;
+                    let _ = (api.libvlc_media_player_set_rate)(player, self.rate());
+                }
+                Control::Section(section) => self.section = section,
+                Control::AddSubtitles(file) => {
+                    let Ok(uri) = CString::new(source::file_uri(&file)) else {
+                        return false;
+                    };
+                    if (api.libvlc_media_player_add_slave)(
+                        player,
+                        SUBTITLE_SLAVE,
+                        uri.as_ptr(),
+                        true,
+                    ) == 0
+                    {
+                        self.external.push(file);
+                        self.preferences.subtitle_track = -2;
+                    }
+                }
+                Control::SubtitleDelay(delay_ms) => {
+                    self.subtitle_delay_ms = delay_ms;
+                    let _ = (api.libvlc_video_set_spu_delay)(player, delay_ms * 1000);
+                }
+                Control::Framing(framing) => {
+                    self.framing = framing;
+                    self.apply_framing();
                 }
             }
         }
@@ -1023,6 +1478,21 @@ impl Drop for Player {
     }
 }
 
+fn selected_track(
+    tracks: &[*const MediaTrack],
+    kind: c_int,
+    selected: c_int,
+) -> Option<&MediaTrack> {
+    // LibVLC owns the tracks until the list that holds them is released.
+    let mut same = tracks
+        .iter()
+        .filter_map(|&track| unsafe { track.as_ref() })
+        .filter(|track| track.kind == kind);
+    same.clone()
+        .find(|track| track.id == selected)
+        .or_else(|| same.next())
+}
+
 /// Runs a fresh, headless LibVLC playback and reports startup to the first
 /// decoded video frame. The dummy outputs keep the probe away from the user's
 /// desktop and audio devices.
@@ -1031,8 +1501,15 @@ pub fn benchmark_video(path: &Path) -> Result<(), String> {
         .to_str()
         .ok_or_else(|| "La ruta del vídeo no se puede convertir a UTF-8.".to_owned())?;
     let started = Instant::now();
-    let mut player = Player::open(None, HWND::default(), path, Preferences::default(), true)
-        .map_err(|phase| format!("LibVLC no pudo abrir el vídeo: {phase:?}."))?;
+    let mut player = Player::open(
+        None,
+        HWND::default(),
+        path,
+        Preferences::default(),
+        Start::default(),
+        true,
+    )
+    .map_err(|phase| format!("LibVLC no pudo abrir el vídeo: {phase:?}."))?;
     let playback_started = player.playback_started.unwrap_or_else(Instant::now);
     let mut video_output_ready_ms = None;
     loop {
@@ -1092,25 +1569,25 @@ mod tests {
         let (soon, later) = (Duration::from_millis(80), REST_AFTER);
         for phase in [Phase::Paused, Phase::Ended] {
             assert_eq!(
-                refresh_interval(false, status(phase), later),
+                refresh_interval(false, false, status(phase), later),
                 REST_REFRESH_INTERVAL
             );
             assert_eq!(
-                refresh_interval(false, status(phase), soon),
+                refresh_interval(false, false, status(phase), soon),
                 REFRESH_INTERVAL
             );
             assert_eq!(
-                refresh_interval(true, status(phase), later),
+                refresh_interval(true, true, status(phase), later),
                 OPEN_REFRESH_INTERVAL
             );
         }
         for phase in [Phase::Opening, Phase::Playing] {
             assert_eq!(
-                refresh_interval(false, status(phase), later),
+                refresh_interval(false, false, status(phase), later),
                 REFRESH_INTERVAL
             );
         }
-        assert_eq!(refresh_interval(false, None, later), REFRESH_INTERVAL);
+        assert_eq!(refresh_interval(false, true, None, later), REFRESH_INTERVAL);
     }
 
     #[test]
@@ -1120,8 +1597,8 @@ mod tests {
             height: 576,
             sample_aspect_num: 16,
             sample_aspect_den: 15,
-            _frame_rate_num: 0,
-            _frame_rate_den: 0,
+            frame_rate_num: 0,
+            frame_rate_den: 0,
             orientation: 0,
         };
         assert_eq!(track.display_dimensions(), Some((768, 576)));

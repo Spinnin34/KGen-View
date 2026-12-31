@@ -116,7 +116,11 @@ pub(super) fn command_line_paths() -> Vec<PathBuf> {
             .to_str()
             .and_then(crate::platform::screenshot::linked_capture);
         let path = linked.unwrap_or_else(|| PathBuf::from(argument));
-        if path.exists() {
+        // A video of internet comes back after an update.
+        let video_link = path
+            .to_str()
+            .is_some_and(|text| crate::platform::playback::checked_link(text).is_some());
+        if video_link || path.exists() {
             paths.push(path);
         } else if path.is_absolute() {
             missing.get_or_insert(path);

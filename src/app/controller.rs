@@ -104,6 +104,7 @@ mod file_service;
 mod folder_watch;
 mod history;
 mod loader;
+mod playlist;
 mod tag_service;
 mod thumbnails;
 use archive::ArchiveSession;
@@ -299,6 +300,7 @@ struct AppState {
     fast_preview: Option<FastPreviewPayload>,
     fast_preview_bitmap: Option<FastPreviewBitmap>,
     video: Option<Box<implementation::VideoView>>,
+    playlist: playlist::Playlist,
     pdf: Option<implementation::PdfView>,
     export_formats: Option<Vec<crate::imaging::ExportFormat>>,
     selected_export_format: usize,

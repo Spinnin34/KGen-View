@@ -69,7 +69,8 @@ impl Drop for Watch {
 }
 
 fn allowed(source: &str, kind: Option<MediaPlaybackType>, music_only: bool) -> bool {
-    if kind == Some(MediaPlaybackType::Image) {
+    // The videos of this player are not the music of another one.
+    if kind == Some(MediaPlaybackType::Image) || source.contains("kgen-view") {
         return false;
     }
     if !music_only {
@@ -368,6 +369,11 @@ mod tests {
             true
         ));
         assert!(!allowed("unknown", None, true));
+        assert!(!allowed(
+            "kgen-view.exe",
+            Some(MediaPlaybackType::Video),
+            false
+        ));
         assert!(!allowed("player", Some(MediaPlaybackType::Video), true));
         assert!(allowed("player", Some(MediaPlaybackType::Video), false));
         assert_eq!(rank(Status::Stopped, None, true, true), None);

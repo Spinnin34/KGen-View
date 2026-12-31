@@ -33,7 +33,10 @@ pub enum MediaKind {
 
 impl MediaKind {
     pub fn of(path: &Path) -> Self {
-        if is_pdf(path) {
+        // Only the player opens links by themselves.
+        if crate::platform::playback::link(path).is_some() {
+            Self::Video
+        } else if is_pdf(path) {
             Self::Pdf
         } else if is_video(path) {
             Self::Video

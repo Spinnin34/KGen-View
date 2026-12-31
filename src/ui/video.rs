@@ -31,7 +31,8 @@ use super::{layout::PxRect, theme::rgb};
 
 mod edge;
 mod icons;
-use icons::{Icon, VideoIcons};
+pub use icons::Icon;
+use icons::VideoIcons;
 mod layer;
 mod menu;
 pub use edge::{EdgeLayout, EdgeZone, ProgressLine, VolumeHit, VolumeLayout, VolumePainter};
@@ -46,6 +47,8 @@ const ACCENT: D2D1_COLOR_F = rgb(0xffffff);
 const HOT_ACCENT: D2D1_COLOR_F = rgb(0xffffff);
 const INK: D2D1_COLOR_F = rgb(0xf4f4f4);
 const MUTED: D2D1_COLOR_F = rgb(0xb4b4b8);
+/// Marks of the part that repeats.
+const SECTION: D2D1_COLOR_F = rgb(0xffc857);
 const TRACK: D2D1_COLOR_F = rgb(0x494950);
 const PANEL: D2D1_COLOR_F = D2D1_COLOR_F {
     a: 0.96,
@@ -268,6 +271,8 @@ pub struct Model<'a> {
     pub preferences: Preferences,
     pub language: Language,
     pub fullscreen: bool,
+    /// The small window over the others.
+    pub mini: bool,
     pub volume_open: bool,
     pub update_available: bool,
     pub hover: Option<Hit>,
@@ -279,6 +284,10 @@ pub struct Model<'a> {
     pub drag: Option<f32>,
     pub activity: Option<Activity>,
     pub notice: Option<&'a str>,
+    /// A short answer to the last action.
+    pub hint: Option<&'a str>,
+    /// Start and end of the part that repeats.
+    pub section: (Option<i64>, Option<i64>),
     pub media: Option<&'a MediaDetails>,
 }
 
@@ -299,6 +308,7 @@ impl Model<'_> {
                 _ => ("Reproducir", "Play"),
             },
             Action::Volume => ("Volumen", "Volume"),
+            Action::Fullscreen if self.mini => ("Volver a la ventana", "Back to the window"),
             Action::Fullscreen if self.fullscreen => {
                 ("Salir de pantalla completa", "Exit full screen")
             }
@@ -473,11 +483,13 @@ impl Painter {
                     Activity::Buffering => ("Cargando…", "Buffering…"),
                 })
             });
-            if let Some(activity) = activity
+            let badge_text = activity.or(model.hint);
+            if let Some(activity) = badge_text
                 && preview.is_none()
             {
                 let center = layout.body.right * 0.5;
-                let half_width = (activity.chars().count() as f32 * 3.2 + 8.0) * scale;
+                let half_width =
+                    ((activity.chars().count() as f32 * 3.2 + 8.0) * scale).min(center);
                 let badge = PxRect::new(
                     center - half_width,
                     (layout.seek.top - 24.0 * scale).max(0.0),
@@ -528,6 +540,30 @@ impl Painter {
                         );
                         target.FillRectangle(&tick.as_d2d(), brush);
                         last_x = marker;
+                    }
+                }
+            }
+            if model.status.duration_ms > 0 {
+                let place = |moment: i64| {
+                    seek.left
+                        + (seek.right - seek.left) * time_fraction(moment, model.status.duration_ms)
+                };
+                let (start, end) = model.section;
+                unsafe {
+                    brush.SetColor(&SECTION);
+                    if let Some((start, end)) = start.zip(end) {
+                        let part =
+                            PxRect::new(place(start), y - half, place(end), y - half + 1.4 * scale);
+                        target.FillRectangle(&part.as_d2d(), brush);
+                    }
+                    for x in [start, end].into_iter().flatten().map(place) {
+                        let mark = PxRect::new(
+                            x - 1.2 * scale,
+                            y - 7.0 * scale,
+                            x + 1.2 * scale,
+                            y + 7.0 * scale,
+                        );
+                        target.FillRoundedRectangle(&mark.as_rounded(1.2 * scale), brush);
                     }
                 }
             }
@@ -703,6 +739,7 @@ impl Painter {
         if model.seek_hover.is_none()
             && model.drag.is_none()
             && model.activity.is_none()
+            && model.hint.is_none()
             && let Some(action) = match model.hover {
                 Some(Hit::Button(action)) => Some(action),
                 _ => model.focus,
@@ -783,9 +820,51 @@ pub fn time_label(ms: i64) -> String {
     }
 }
 
+/// Reads a moment such as `12:35`, `1:02:03`, `90` or `4:05.5`, in milliseconds.
+pub fn parse_time(text: &str) -> Option<i64> {
+    let text = text.trim().replace(',', ".");
+    let parts: Vec<&str> = text.split(':').collect();
+    let (seconds, higher) = parts.split_last()?;
+    if higher.len() > 2 || seconds.starts_with(['+', '-']) {
+        return None;
+    }
+    let seconds: f64 = seconds.parse().ok()?;
+    if !(0.0..1e7).contains(&seconds) || (!higher.is_empty() && seconds >= 60.0) {
+        return None;
+    }
+    let mut minutes = 0i64;
+    for (index, part) in higher.iter().enumerate() {
+        let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        let value = part.parse::<i64>().ok().filter(|_| digits)?;
+        if value > 100_000 || (index > 0 && value >= 60) {
+            return None;
+        }
+        minutes = minutes * 60 + value;
+    }
+    Some(minutes * 60_000 + (seconds * 1000.0).round() as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moments_are_read_as_people_write_them() {
+        for (text, expected) in [
+            ("12:35", 755_000),
+            (" 1:02:03 ", 3_723_000),
+            ("90", 90_000),
+            ("4:05,5", 245_500),
+            ("75:00", 4_500_000),
+        ] {
+            assert_eq!(parse_time(text), Some(expected), "{text}");
+        }
+        for text in [
+            "", "a", "1:60", "-5", "1:2:3:4", "1:75:00", ":30", "nan", "inf",
+        ] {
+            assert_eq!(parse_time(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn thumbnails_fit_the_available_space_without_distortion() {

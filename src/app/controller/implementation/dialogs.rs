@@ -101,6 +101,35 @@ impl AppState {
             .then(|| PathBuf::from(OsString::from_wide(&buffer[..nul_pos(&buffer)])))
     }
 
+    /// Several files of one kind. The list is empty when the user cancels.
+    pub(super) fn choose_files(&self, label: &str, patterns: &str, multiple: bool) -> Vec<PathBuf> {
+        let all = self.lang().pick("Todos los archivos", "All files");
+        let filter = wide_with_nuls(&format!("{label}\0{patterns}\0{all}\0*.*\0\0"));
+        let mut buffer = vec![0u16; if multiple { 262_144 } else { 32_768 }];
+        let mut flags = OFN_EXPLORER
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_HIDEREADONLY
+            | OFN_NOCHANGEDIR;
+        if multiple {
+            flags |= windows::Win32::UI::Controls::Dialogs::OFN_ALLOWMULTISELECT;
+        }
+        let mut dialog = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: self.hwnd,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(buffer.as_mut_ptr()),
+            nMaxFile: buffer.len() as u32,
+            Flags: flags,
+            ..Default::default()
+        };
+        if unsafe { GetOpenFileNameW(&mut dialog) }.as_bool() {
+            chosen_paths(&buffer)
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(super) fn save_as_dialog(&mut self) -> bool {
         if self.pdf.is_some() {
             return self.pdf_save_as();
@@ -634,4 +663,28 @@ impl AppState {
         self.update_title();
         self.update_status(None);
     }
+}
+
+/// One full path, or a folder followed by the names of its files.
+fn chosen_paths(buffer: &[u16]) -> Vec<PathBuf> {
+    let mut parts = buffer
+        .split(|unit| *unit == 0)
+        .take_while(|part| !part.is_empty())
+        .map(|part| PathBuf::from(OsString::from_wide(part)));
+    let Some(first) = parts.next() else {
+        return Vec::new();
+    };
+    let names: Vec<_> = parts.map(|name| first.join(name)).collect();
+    if names.is_empty() { vec![first] } else { names }
+}
+
+#[test]
+fn a_dialog_returns_one_path_or_a_folder_with_names() {
+    let paths = |text: &str| chosen_paths(&text.encode_utf16().collect::<Vec<_>>());
+    assert_eq!(paths("C:\\a.mp4\0\0"), [PathBuf::from("C:\\a.mp4")]);
+    assert_eq!(
+        paths("C:\\v\0a.mp4\0b.mp4\0\0x"),
+        [PathBuf::from("C:\\v\\a.mp4"), PathBuf::from("C:\\v\\b.mp4")]
+    );
+    assert!(paths("\0").is_empty());
 }

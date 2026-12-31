@@ -1,11 +1,15 @@
 use super::super::pdf::{TIMER_PDF_CLOCK, TIMER_PDF_SCROLL};
-use super::super::video::TIMER_VIDEO_PANEL;
+use super::super::video::{TIMER_VIDEO_LOOK, TIMER_VIDEO_PANEL};
 use super::*;
 use crate::platform::playback::{WM_PLAYBACK, WM_PLAYBACK_CLOSED};
 use crate::ui::layout::OVERFLOW_MENU_INDEX;
 use crate::ui::video::{
     WM_PANEL_INPUT, WM_VIDEO_MENU_INPUT, WM_VOLUME_INPUT, set_video_cursor_hidden,
     video_cursor_hidden,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_OEM_COMMA, VK_OEM_PERIOD};
+use windows::Win32::UI::WindowsAndMessaging::{
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_SIZING,
 };
 use windows::Win32::UI::{
     Controls::WM_MOUSELEAVE,
@@ -187,6 +191,23 @@ pub(super) unsafe extern "system" fn window_proc(
         WM_ACTIVATEAPP if wparam.0 == 0 => {
             state.video_activation_changed(false);
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_NCCALCSIZE if wparam.0 != 0 && state.video_is_mini() => LRESULT(0),
+        // Without borders there is nothing to paint around the picture.
+        WM_NCACTIVATE if state.video_is_mini() => unsafe {
+            DefWindowProcW(hwnd, message, wparam, LPARAM(-1))
+        },
+        WM_NCHITTEST if state.video_is_mini() => {
+            LRESULT(state.mini_video_hit(point_from_lparam(lparam)) as isize)
+        }
+        WM_SIZING if state.video_is_mini() => {
+            let area = unsafe { &mut *(lparam.0 as *mut RECT) };
+            *area = state.mini_video_sizing(wparam.0 as u32, *area);
+            LRESULT(1)
+        }
+        crate::platform::media_keys::WM_MEDIA_KEY => {
+            state.media_key(wparam.0);
+            LRESULT(0)
         }
         WM_SETCURSOR if video_cursor_hidden() => {
             unsafe { SetCursor(None) };
@@ -406,6 +427,7 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_MOUSEMOVE => {
             if state.video().is_some() {
+                state.canvas_press_moved(point_from_lparam(lparam));
                 return LRESULT(0);
             }
             let point = point_from_lparam(lparam);
@@ -470,6 +492,12 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_LBUTTONUP => {
             if state.video().is_some() {
+                state.end_canvas_press(true);
+                unsafe {
+                    if GetCapture() == hwnd {
+                        let _ = ReleaseCapture();
+                    }
+                }
                 return LRESULT(0);
             }
             if state.compare_release() {
@@ -520,6 +548,7 @@ pub(super) unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
+            state.end_canvas_press(false);
             state.pdf_cancel_grab();
             state.compare_release();
             let menu = state.chrome.menu.pressed.take();
@@ -559,17 +588,24 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_DROPFILES => {
             let drop = windows::Win32::UI::Shell::HDROP(wparam.0 as *mut c_void);
-            let length = unsafe { DragQueryFileW(drop, 0, None) };
-            if (1..=32_767).contains(&length) {
-                let mut buffer = vec![0u16; length as usize + 1];
-                unsafe {
-                    DragQueryFileW(drop, 0, Some(&mut buffer));
-                }
-                let path = PathBuf::from(OsString::from_wide(&buffer[..length as usize]));
+            let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+            let paths: Vec<_> = (0..count.min(playlist::Playlist::LIMIT as u32))
+                .filter_map(|index| {
+                    let length = unsafe { DragQueryFileW(drop, index, None) };
+                    (1..=32_767).contains(&length).then(|| {
+                        let mut buffer = vec![0u16; length as usize + 1];
+                        unsafe {
+                            DragQueryFileW(drop, index, Some(&mut buffer));
+                        }
+                        PathBuf::from(OsString::from_wide(&buffer[..length as usize]))
+                    })
+                })
+                .collect();
+            if !paths.is_empty() {
                 state
                     .catalog_loader
                     .prefer_explorer_window(unsafe { GetForegroundWindow() });
-                state.open_file(path);
+                state.open_dropped(paths);
                 unsafe {
                     if IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -803,6 +839,8 @@ pub(super) unsafe extern "system" fn window_proc(
                 state.pdf_clock();
             } else if wparam.0 == TIMER_VIDEO_PANEL {
                 state.video_tick();
+            } else if wparam.0 == TIMER_VIDEO_LOOK {
+                state.apply_video_look();
             } else if wparam.0 == TIMER_VIDEO_PREFERENCES {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_VIDEO_PREFERENCES);
@@ -896,6 +934,7 @@ pub(super) unsafe extern "system" fn window_proc(
             // Windows ends the process without closing the window.
             if wparam.0 != 0 {
                 state.remember_window();
+                state.remember_video_place();
             }
             LRESULT(0)
         }
@@ -1080,15 +1119,15 @@ fn handle_key(state: &mut AppState, key: u32) {
     if state.gallery_key(key, ctrl) || state.compare_key(key, ctrl) {
         return;
     }
+    if state.video().is_some() && !ctrl && state.video_menu_key(key, shift) {
+        return;
+    }
     if state.video().is_some()
         && let Some(direction) = arrow_direction(key)
     {
         return state.video_seek_relative(i64::from(direction) * 10_000);
     }
     if state.video().is_some() && !ctrl {
-        if state.video_menu_key(key, shift) {
-            return;
-        }
         let short_seek_ms = if shift { 1_000 } else { 5_000 };
         match key {
             k if k == VK_PRIOR.0 as u32 => return state.video_seek_relative(-short_seek_ms),
@@ -1099,7 +1138,28 @@ fn handle_key(state: &mut AppState, key: u32) {
             k if k == VK_RETURN.0 as u32 => return state.video_activate_focus(),
             0x30..=0x39 if !shift => return state.video_seek_percent((key - 0x30) * 10),
             0x42 => return state.video_loop(),
+            0x45 if shift => return state.video_previous_frame(),
             0x45 => return state.video_next_frame(),
+            0x47 => return state.video_go_to(),
+            0x49 => return state.toggle_mini_video(),
+            0x52 => return state.video_section(),
+            0x58 => return state.video_subtitle_delay(100),
+            0x5A => return state.video_subtitle_delay(-100),
+            k if k == VK_OEM_COMMA.0 as u32 => {
+                return state.video_previous_frame();
+            }
+            k if k == VK_OEM_PERIOD.0 as u32 => {
+                return state.video_next_frame();
+            }
+            k if k == VK_ADD.0 as u32 || k == VK_OEM_PLUS.0 as u32 => {
+                return state.video_zoom_step(1);
+            }
+            k if k == VK_SUBTRACT.0 as u32 || k == VK_OEM_MINUS.0 as u32 => {
+                return state.video_zoom_step(-1);
+            }
+            k if k == VK_ESCAPE.0 as u32 && state.video_is_mini() => {
+                return state.leave_mini_video();
+            }
             0x4A => return state.video_seek_relative(-10_000),
             0x4C => return state.video_seek_relative(10_000),
             0x4D => return state.video_audio(0, true),
@@ -1139,6 +1199,7 @@ fn handle_key(state: &mut AppState, key: u32) {
         0x54 if !ctrl => state.handle_command(cmd::FILMSTRIP),
         0x49 if !ctrl => state.info(),
         0x4F if ctrl => state.open_dialog(),
+        0x55 if ctrl => state.open_video_link(),
         0x4F => state.handle_command(cmd::READ_TEXT),
         0x53 if ctrl && shift => state.handle_command(cmd::SAVE_AS),
         k if k == VK_F2.0 as u32 => state.handle_command(cmd::RENAME),

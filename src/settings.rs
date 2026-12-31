@@ -14,7 +14,7 @@ use windows::{
 use crate::{
     catalog::{SortKey, SortOrder},
     i18n::Language,
-    platform::wallpaper::WallpaperMode,
+    platform::{playback::SubtitleStyle, wallpaper::WallpaperMode},
     ui::color_text::ColorFormat,
 };
 
@@ -129,6 +129,9 @@ pub struct Settings {
     pub video_auto_next: bool,
     pub video_rate_percent: u32,
     pub video_subtitle_track: i32,
+    /// Continue each video where it was left.
+    pub video_resume: bool,
+    pub video_subtitle_style: SubtitleStyle,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -399,6 +402,8 @@ impl Default for Settings {
             video_auto_next: false,
             video_rate_percent: 100,
             video_subtitle_track: -2,
+            video_resume: true,
+            video_subtitle_style: SubtitleStyle::default(),
         }
     }
 }
@@ -650,6 +655,8 @@ impl Settings {
             video_auto_next: read_dword("VideoAutoNext").is_some_and(|v| v != 0),
             video_looping: read_dword("VideoLooping").is_some_and(|value| value != 0),
             video_rate_percent,
+            video_resume: read_dword("VideoResume") != Some(0),
+            video_subtitle_style: read_subtitle_style(),
             video_subtitle_track: read_dword("VideoSubtitleTrack")
                 .map(|value| value as i32)
                 .filter(|value| *value >= -2)
@@ -693,6 +700,12 @@ impl Settings {
         write_dword("VideoLooping", self.video_looping as u32);
         write_dword("VideoRatePercent", self.video_rate_percent);
         write_dword("VideoSubtitleTrack", self.video_subtitle_track as u32);
+        write_dword("VideoResume", self.video_resume as u32);
+        let style = self.video_subtitle_style;
+        write_dword("VideoSubtitleSize", style.size_percent);
+        write_dword("VideoSubtitleColor", style.color);
+        write_dword("VideoSubtitleBackground", style.background);
+        write_dword("VideoSubtitleRaise", style.raise);
     }
 
     pub fn is_dark(&self) -> bool {
@@ -711,6 +724,17 @@ impl Settings {
         };
         self.save();
     }
+}
+
+fn read_subtitle_style() -> SubtitleStyle {
+    let default = SubtitleStyle::default();
+    SubtitleStyle {
+        size_percent: read_dword("VideoSubtitleSize").unwrap_or(default.size_percent),
+        color: read_dword("VideoSubtitleColor").unwrap_or(default.color),
+        background: read_dword("VideoSubtitleBackground").unwrap_or(default.background),
+        raise: read_dword("VideoSubtitleRaise").unwrap_or(default.raise),
+    }
+    .checked()
 }
 
 fn set_startup_entry(value_name: &str, enabled: bool, argument: &str) -> Result<(), String> {

@@ -396,9 +396,11 @@ impl AppState {
                         .to_string_lossy();
                     format!("{archive_name} — {member} — KGen View")
                 } else {
-                    path.file_name()
-                        .map(|name| format!("{} — KGen View", name.to_string_lossy()))
-                        .unwrap_or_else(|| "KGen View".into())
+                    let name = crate::platform::playback::link(path).map_or_else(
+                        || path.file_name().map(|name| name.to_string_lossy()),
+                        |link| Some(crate::platform::playback::link_name(link).into()),
+                    );
+                    name.map_or_else(|| "KGen View".into(), |name| format!("{name} — KGen View"))
                 }
             },
         );
@@ -416,6 +418,10 @@ impl AppState {
     pub(super) fn navigate(&mut self, offset: isize) {
         self.cancel_wheel_navigation();
         if self.turn_page(offset) {
+            return;
+        }
+        if let Some(path) = self.playlist_neighbour(offset, true) {
+            self.request_leave(PendingAction::Load(path));
             return;
         }
         if let Some(path) = self.upcoming_image(offset) {
@@ -505,6 +511,9 @@ impl AppState {
     pub(super) fn perform_action(&mut self, action: PendingAction) {
         match action {
             PendingAction::Load(path) => self.start_load(path),
+            PendingAction::Remote(url) if crate::platform::playback::is_video_link(&url) => {
+                self.start_load(PathBuf::from(url.trim()));
+            }
             PendingAction::Remote(url) => self.begin_remote_open(url),
             PendingAction::AcceptRemoteResult => self.apply_pending_remote_result(),
             PendingAction::DownloadUpdate => self.download_update(),

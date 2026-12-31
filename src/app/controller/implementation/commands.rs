@@ -237,6 +237,7 @@ impl AppState {
             cmd::COPY if self.pdf_is_active() => self.pdf_copy_text(),
             cmd::COPY => self.copy_image(),
             cmd::COPY_URL => self.open_remote_link(),
+            cmd::OPEN_VIDEO_LINK => self.open_video_link(),
             cmd::CROP => self.crop(),
             cmd::ADJUST => self.open_adjust(),
             cmd::READ_TEXT => self.start_picker(Picker::Text),

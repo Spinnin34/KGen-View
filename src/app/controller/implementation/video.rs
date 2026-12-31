@@ -1,13 +1,13 @@
 use super::*;
 use crate::{
     platform::playback::{
-        Control, MAX_VOLUME, MediaDetails, Phase, Playback, PlaybackStatus, Preferences,
-        report_failure,
+        Control, Framing, Look, MAX_VOLUME, MediaDetails, Phase, Playback, PlaybackStatus,
+        Preferences, Start, link, report_failure,
     },
     platform::sounds::{self, DragFeedback, Sound},
     platform::video_preview::{Frame as PreviewFrame, Preview},
     ui::video::{
-        Action, Activity, EdgeLayout, EdgeZone, Hit, Layer, LayerKind, MenuCommand, MenuHit,
+        Action, Activity, EdgeLayout, EdgeZone, Hit, Icon, Layer, LayerKind, MenuCommand, MenuHit,
         MenuPage, MenuRow, Model, Painter, PanelLayout, ProgressLine, RATES, VideoMenu, VolumeHit,
         VolumeLayout, VolumePainter, rate_label, time_label,
     },
@@ -24,8 +24,12 @@ use windows::Win32::UI::{
 
 mod assistant;
 mod clock;
+mod extras;
+mod information;
 mod menu;
+mod mini;
 use clock::Playhead;
+pub(super) use extras::TIMER_VIDEO_LOOK;
 
 const VIDEO_SURFACE_CLASS: PCWSTR = windows::core::w!("KGenView.VideoSurface");
 pub(super) const TIMER_VIDEO_PANEL: usize = 12;
@@ -171,6 +175,19 @@ pub(in crate::app::controller) struct VideoView {
     panel: Option<VideoPanel>,
     notice: Option<String>,
     preview: Option<Preview>,
+    /// The window is small and over the others.
+    mini: Option<mini::MiniWindow>,
+    press: Option<extras::CanvasPress>,
+    hint: Option<(String, Instant)>,
+    /// Start and end of the part that repeats.
+    section: (Option<i64>, Option<i64>),
+    subtitle_delay_ms: i64,
+    look: Look,
+    framing: Framing,
+    place_saved: Instant,
+    information: information::Information,
+    media_keys: Option<crate::platform::media_keys::MediaKeys>,
+    media_keys_tried: bool,
 }
 
 struct VideoPanel {
@@ -474,14 +491,23 @@ impl VideoView {
             preferences: Preferences::default(),
             notice: None,
             preview: None,
+            mini: None,
+            press: None,
+            hint: None,
+            section: (None, None),
+            subtitle_delay_ms: 0,
+            look: Look::default(),
+            framing: Framing::default(),
+            place_saved: Instant::now(),
+            information: information::Information::default(),
+            media_keys: None,
+            media_keys_tried: false,
         })
     }
 
     fn display_status(&self, now: Instant) -> PlaybackStatus {
         PlaybackStatus {
-            elapsed_ms: self
-                .playhead
-                .position(self.status, self.preferences.rate, now),
+            elapsed_ms: self.playhead.position(self.status, self.rate(), now),
             ..self.status
         }
     }
@@ -513,6 +539,10 @@ impl VideoView {
     fn controls_pinned(&self, activity: Option<Activity>) -> bool {
         self.failed()
             || self.notice.is_some()
+            || self
+                .press
+                .as_ref()
+                .is_some_and(extras::CanvasPress::boosting)
             || activity.is_some()
             || (self.status.phase == Phase::Opening && self.status.dimensions.is_none())
     }
@@ -533,6 +563,13 @@ impl AppState {
     }
 
     pub(super) fn start_video(&mut self, path: PathBuf) {
+        self.remember_video_place();
+        self.end_canvas_press(false);
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_VIDEO_LOOK);
+        }
+        let place = self.video_place(&path);
+        let subtitle_style = self.settings.video_subtitle_style;
         self.loading_path = None;
         self.fast_preview = None;
         self.fast_preview_bitmap = None;
@@ -563,7 +600,10 @@ impl AppState {
         self.crop_selection = None;
         self.set_animation_timer();
         self.refresh_restart_registration();
-        let watched_folder = path.parent().map(Path::to_path_buf);
+        let watched_folder = path
+            .parent()
+            .filter(|_| link(&path).is_none())
+            .map(Path::to_path_buf);
         if self.folder_watcher.watch(watched_folder.clone()) {
             self.folder_watch_supported = watched_folder.is_none();
             self.folder_watch_retry_delay_ms = FOLDER_REFRESH_INTERVAL_MS;
@@ -604,10 +644,24 @@ impl AppState {
             return;
         };
         view.active = true;
-        view.preview = Preview::new(path.clone()).ok();
+        view.preview = link(&path)
+            .is_none()
+            .then(|| Preview::new(path.clone()).ok())
+            .flatten();
         view.preferences = saved_preferences;
         view.media = None;
-        view.previous_position = None;
+        // The start is one step away when the video continues.
+        view.previous_position = place.map(|_| 0);
+        view.hint = None;
+        view.section = (None, None);
+        view.subtitle_delay_ms = 0;
+        view.look = Look::default().with_subtitles(subtitle_style);
+        view.framing = Framing {
+            window: view.framing.window,
+            ..Framing::default()
+        };
+        view.place_saved = Instant::now();
+        view.information = information::Information::default();
         view.started = started;
         view.resize_pending = true;
         view.notice = None;
@@ -627,9 +681,22 @@ impl AppState {
         self.layout_video();
         let view = self.video.as_deref().unwrap();
         if let Some(playback) = &view.playback {
-            playback.open(self.generation, display_path(&path), view.preferences);
+            playback.open(
+                self.generation,
+                display_path(&path),
+                view.preferences,
+                Start {
+                    position_ms: place.unwrap_or(0),
+                    look: view.look,
+                    framing: view.framing,
+                },
+            );
         } else {
             self.present_startup_window();
+        }
+        self.show_media_keys();
+        if let Some(place) = place {
+            self.resume_hint(place);
         }
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
@@ -637,6 +704,9 @@ impl AppState {
     }
 
     pub(super) fn stop_video(&mut self) {
+        self.remember_video_place();
+        self.end_canvas_press(false);
+        self.leave_mini_video();
         if let Some(view) = self.video.as_deref_mut().filter(|view| view.active) {
             view.active = false;
             view.preview = None;
@@ -671,13 +741,20 @@ impl AppState {
             if let Some(playback) = &view.playback {
                 playback.stop(self.generation);
             }
+            if let Some(keys) = &mut view.media_keys {
+                keys.show(None);
+            }
             unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_VIDEO_LOOK);
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
         }
     }
 
     pub(super) fn close_video(&mut self) -> bool {
+        if self.video().is_some_and(|view| !view.closing) {
+            self.remember_video_place();
+        }
         let Some(view) = self.video.as_deref_mut() else {
             return false;
         };
@@ -703,6 +780,7 @@ impl AppState {
             }
             crate::ui::video::set_video_cursor_hidden(false);
             playback.close();
+            view.media_keys = None;
         }
         true
     }
@@ -731,6 +809,17 @@ impl AppState {
                     client.bottom,
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
+            }
+        }
+        if let Some(view) = self.video.as_deref_mut()
+            && client.right > 0
+            && client.bottom > 0
+            && view.framing.window != (client.right, client.bottom)
+        {
+            view.framing.window = (client.right, client.bottom);
+            let framing = view.framing;
+            if !framing.is_default() {
+                self.send_video_control(Control::Framing(framing));
             }
         }
         self.layout_video_panel();
@@ -785,7 +874,9 @@ impl AppState {
         {
             crate::diagnostics::elapsed("video_output_ready", started.elapsed());
         }
-        let new_size = status.dimensions.is_some() && view.status.dimensions.is_none();
+        let new_size = status.dimensions.is_some() && view.status.dimensions != status.dimensions;
+        // Turning the picture exchanges its sides.
+        view.resize_pending |= new_size && view.status.dimensions.is_some();
         let was_failed = view.failed();
         let now = Instant::now();
         if status.buffering {
@@ -798,27 +889,46 @@ impl AppState {
                 elapsed_ms: view.status.elapsed_ms,
                 ..status
             };
-        view.playhead
-            .sample(view.status, status, view.preferences.rate, now);
+        let rate = view.rate();
+        view.playhead.sample(view.status, status, rate, now);
         let menu_state_changed = view.status.phase != status.phase
             || view.status.buffering != status.buffering
             || view.status.completed_seek != status.completed_seek
             || view.status.audio_track != status.audio_track
             || view.status.subtitle_track != status.subtitle_track;
-        let advance = self.settings.video_auto_next
-            && !view.preferences.looping
-            && should_advance(
-                view.status.phase,
-                status.phase,
-                self.catalog.index,
-                self.catalog.files.len(),
-            );
+        let previous_phase = view.status.phase;
+        let alone = !view.preferences.looping && view.section.1.is_none();
         view.status = status;
+        // A list always continues. The folder does it only when the user wants.
+        let advance = alone
+            && if self.in_playlist() {
+                previous_phase != Phase::Ended
+                    && status.phase == Phase::Ended
+                    && self.playlist_neighbour(1, false).is_some()
+            } else {
+                self.settings.video_auto_next
+                    && should_advance(
+                        previous_phase,
+                        status.phase,
+                        self.catalog.index,
+                        self.catalog.files.len(),
+                    )
+            };
+        if previous_phase != status.phase {
+            self.show_media_keys();
+            if status.phase == Phase::Ended {
+                self.remember_video_place();
+            }
+        }
         if advance {
             self.close_video_menu();
             self.navigate(1);
             return;
         }
+        self.refresh_video_place();
+        let Some(view) = self.video.as_deref_mut() else {
+            return;
+        };
         if new_size || was_failed != view.failed() {
             self.layout_video();
         } else if media_changed
@@ -866,6 +976,17 @@ impl AppState {
     ) -> Model<'a> {
         Model {
             status: view.display_status(now),
+            mini: view.mini.is_some(),
+            hint: if view
+                .press
+                .as_ref()
+                .is_some_and(extras::CanvasPress::boosting)
+            {
+                Some(if view.rate() > 2.5 { "3×" } else { "2×" })
+            } else {
+                view.hint_at(now)
+            },
+            section: view.section,
             preferences: view.preferences,
             language,
             fullscreen,
@@ -902,7 +1023,8 @@ impl AppState {
         let now = Instant::now();
         let status = view.display_status(now);
         let activity = view.activity(now);
-        let show = interactive && panel.wants_visible(view.controls_pinned(activity), now);
+        let pinned = view.controls_pinned(activity) || view.hint_at(now).is_some();
+        let show = interactive && panel.wants_visible(pinned, now);
         if show && let Some(layout) = &panel.layout {
             let mut model = Self::video_model(
                 view,
@@ -969,7 +1091,11 @@ impl AppState {
                 menu.close();
             }
         }
-        let interval = panel.pace(status, activity, view.preferences.rate, now);
+        let interval = if view.press.is_some() {
+            ACTIVE_INTERVAL_MS
+        } else {
+            panel.pace(status, activity, view.rate(), now)
+        };
         if !view.closing && !unsafe { IsIconic(self.hwnd).as_bool() } {
             panel.set_timer(self.hwnd, interval);
         } else {
@@ -982,6 +1108,17 @@ impl AppState {
     }
 
     pub(super) fn video_tick(&mut self) {
+        self.canvas_press_tick();
+        self.refresh_video_information();
+        // The answer to the last action goes away by itself.
+        let now = Instant::now();
+        if let Some(view) = self.video.as_deref_mut()
+            && view.hint.is_some()
+            && view.hint_at(now).is_none()
+        {
+            view.hint = None;
+            self.render_video_panel();
+        }
         let Some(view) = self
             .video
             .as_deref_mut()
@@ -989,10 +1126,10 @@ impl AppState {
         else {
             return;
         };
-        let now = Instant::now();
         let activity = view.activity(now);
-        let pinned = view.controls_pinned(activity);
+        let pinned = view.controls_pinned(activity) || view.hint.is_some();
         let status = view.display_status(now);
+        let rate = view.rate();
         let chapters = view
             .media
             .as_ref()
@@ -1175,7 +1312,11 @@ impl AppState {
             && now.duration_since(panel.cursor_activity) >= HIDE_AFTER;
         crate::ui::video::set_video_cursor_hidden(hide_cursor);
         if !redraw {
-            let interval = panel.pace(status, activity, view.preferences.rate, now);
+            let interval = if view.press.is_some() {
+                ACTIVE_INTERVAL_MS
+            } else {
+                panel.pace(status, activity, rate, now)
+            };
             panel.set_timer(self.hwnd, interval);
         }
         if let Some(value) = set_volume {
@@ -1212,6 +1353,7 @@ impl AppState {
             self.video_tick();
             self.render_video_panel();
         } else {
+            self.end_canvas_press(false);
             self.hide_video_panel();
         }
     }
@@ -1279,7 +1421,7 @@ impl AppState {
         let action = canvas_click_action(point, view.panel.as_ref().and_then(|panel| panel.edges));
         match action {
             CanvasClick::RevealControls => self.reveal_video_panel(),
-            CanvasClick::TogglePlayback => self.video_pause(),
+            CanvasClick::TogglePlayback => self.begin_canvas_press(point),
         }
         true
     }
@@ -1617,8 +1759,9 @@ impl AppState {
 
     fn video_rate(&mut self, rate: f32) {
         if let Some(view) = self.video.as_deref_mut().filter(|view| view.active) {
+            let old_rate = view.rate();
             view.playhead
-                .change_rate(view.status, view.preferences.rate, Instant::now());
+                .change_rate(view.status, old_rate, Instant::now());
             view.preferences.rate = rate;
             self.send_video_control(Control::Rate(rate));
             self.reveal_video_panel();
@@ -1689,6 +1832,7 @@ impl AppState {
             Action::Play => self.video_pause(),
             Action::Volume => self.reveal_video_volume(),
             Action::More => self.video_menu(),
+            Action::Fullscreen if self.video_is_mini() => self.leave_mini_video(),
             Action::Fullscreen => self.toggle_fullscreen(),
         }
     }

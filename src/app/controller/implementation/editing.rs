@@ -549,6 +549,7 @@ impl AppState {
 
     pub(super) fn toggle_fullscreen(&mut self) {
         self.present_startup_window();
+        self.leave_mini_video();
         // The render target follows the new size in WM_SIZE. Its images are still
         // good: making them again would leave the old frame on screen meanwhile.
         unsafe {

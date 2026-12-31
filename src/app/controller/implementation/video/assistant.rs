@@ -1,7 +1,18 @@
 //! The player for an assistant.
 use super::*;
+use crate::platform::playback::Aspect;
 use crate::tools::args::Args;
 use serde_json::{Value, json};
+
+fn aspect_name(aspect: Aspect) -> &'static str {
+    match aspect {
+        Aspect::Original => "original",
+        Aspect::Fill => "fill",
+        Aspect::Wide => "16:9",
+        Aspect::Classic => "4:3",
+        Aspect::Cinema => "21:9",
+    }
+}
 
 impl AppState {
     pub(in super::super) fn video_busy(&self) -> Option<&'static str> {
@@ -23,9 +34,15 @@ impl AppState {
         let playing = view.status.phase == Phase::Playing;
         let looping = view.preferences.looping;
         let (volume, muted) = (view.preferences.volume, view.preferences.muted);
-        let moves = ["seconds", "percent", "chapter"]
-            .iter()
-            .any(|name| args.get(name).is_some());
+        let moves = [
+            "seconds",
+            "percent",
+            "chapter",
+            "repeat_from",
+            "previous_frame",
+        ]
+        .iter()
+        .any(|name| args.get(name).is_some());
         if moves && !view.status.seekable {
             return Err("This video cannot change its position.".into());
         }
@@ -39,6 +56,44 @@ impl AppState {
                     .ok_or_else(|| format!("The video has {} chapters.", chapters.len()))
             })
             .transpose()?;
+        let subtitles = args
+            .text("subtitle_file")
+            .map(PathBuf::from)
+            .map(|file| {
+                if extras::is_subtitle(&file) && file.is_file() {
+                    Ok(file)
+                } else {
+                    Err("subtitle_file has to be an existing srt, ass, ssa, vtt or sub file.")
+                }
+            })
+            .transpose()?;
+        let part = match (args.number("repeat_from"), args.number("repeat_to")) {
+            (None, None) => None,
+            (Some(from), Some(to)) => {
+                let last = view.status.duration_ms - 250;
+                let (from, to) = ((from * 1000.0) as i64, ((to * 1000.0) as i64).min(last));
+                if to < from + 500 {
+                    return Err("The part has to last at least half a second.".into());
+                }
+                Some((Some(from), Some(to)))
+            }
+            _ => return Err("Use repeat_from and repeat_to together.".into()),
+        };
+        let zoom = args
+            .integer("zoom")
+            .map(|zoom| {
+                Some(zoom)
+                    .filter(|zoom| Framing::ZOOMS.contains(zoom))
+                    .ok_or("The zooms are 100, 110, 125, 150, 200, 250 and 300.")
+            })
+            .transpose()?;
+        let aspect = args.text("aspect").and_then(|name| {
+            Aspect::ALL
+                .into_iter()
+                .find(|aspect| aspect_name(*aspect) == name)
+        });
+        let framing = view.framing;
+        let mini = view.mini.is_some();
         let rate = args
             .number("rate")
             .map(|wanted| {
@@ -96,6 +151,36 @@ impl AppState {
         if let Some(percent) = args.number("percent") {
             self.video_seek_percent(percent as u32);
         }
+        if let Some(file) = subtitles {
+            self.add_video_subtitles(&file);
+        }
+        if let Some(seconds) = args.number("subtitle_delay") {
+            self.set_video_subtitle_delay((seconds * 1000.0) as i64);
+        }
+        if aspect.is_some() || zoom.is_some() {
+            self.video_framing(
+                aspect.unwrap_or(framing.aspect),
+                zoom.unwrap_or(framing.zoom_percent),
+            );
+        }
+        if let Some(part) = part {
+            self.set_video_section(part);
+        } else if args.flag("stop_repeating_part") {
+            self.set_video_section((None, None));
+        }
+        if args
+            .get("mini")
+            .and_then(Value::as_bool)
+            .is_some_and(|wanted| wanted != mini)
+        {
+            self.toggle_mini_video();
+        }
+        if args.flag("previous_frame") {
+            if playing {
+                return Err("Pause the video first with playing: false.".into());
+            }
+            self.video_previous_frame();
+        }
         if args.flag("next_frame") {
             if playing {
                 return Err("Pause the video first with playing: false.".into());
@@ -124,6 +209,10 @@ impl AppState {
             "muted": view.preferences.muted,
             "rate": view.preferences.rate,
             "loop": view.preferences.looping,
+            "mini": view.mini.is_some(),
+            "aspect": aspect_name(view.framing.aspect),
+            "zoom": view.framing.zoom_percent,
+            "subtitle_delay": seconds(view.subtitle_delay_ms),
         });
         if let Some((width, height)) = status.dimensions {
             state["width"] = json!(width);

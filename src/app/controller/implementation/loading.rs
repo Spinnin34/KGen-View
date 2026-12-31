@@ -74,7 +74,8 @@ impl AppState {
             self.accept_prefetch(payload);
             self.loader.ack_prefetch();
         }
-        let opening_archive = archive::is_archive_path(&path);
+        let linked = crate::platform::playback::link(&path).is_some();
+        let opening_archive = !linked && archive::is_archive_path(&path);
         let known_archive = if opening_archive {
             None
         } else {
@@ -160,9 +161,12 @@ impl AppState {
                 self.catalog = FolderCatalog::default();
                 self.catalog_stamp = None;
                 self.keep_catalog_order = false;
-                self.pending_catalog = Some((generation, path.clone()));
-                self.catalog_loader
-                    .submit(generation, path.clone(), self.hwnd);
+                // A link has no folder around it.
+                if !linked {
+                    self.pending_catalog = Some((generation, path.clone()));
+                    self.catalog_loader
+                        .submit(generation, path.clone(), self.hwnd);
+                }
             }
         }
         if !opening_archive && !is_archive_member && kind == MediaKind::Video {
