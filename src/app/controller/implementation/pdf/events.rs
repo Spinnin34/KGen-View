@@ -163,7 +163,7 @@ impl AppState {
                 }
             }
             PdfEvent::FieldChanged(result) => self.accept_pdf_edit(result),
-            PdfEvent::Highlighted(result) => self.accept_pdf_edit(result.map(|_| ())),
+            PdfEvent::Marked(result) => self.accept_pdf_edit(result),
             PdfEvent::Saved {
                 path,
                 result: Ok(size),

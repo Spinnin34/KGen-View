@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use super::PdfView;
-use crate::pdf::{PageDetails, PageRect, PdfMark, PdfTextChar, TextPosition};
+use crate::pdf::{MarkStyle, PageDetails, PageRect, PdfMark, PdfTextChar, TextPosition};
 use windows::Win32::Foundation::POINT;
 
 /// Both ends are included.
@@ -90,7 +90,7 @@ pub(super) fn field_at(details: &PageDetails, (x, y): (f32, f32)) -> Option<usiz
         .rposition(|field| field.rect.contains(x, y))
 }
 
-/// First and last character of a highlight.
+/// First and last character of a mark.
 fn mark_range(chars: &[PdfTextChar], mark: &PdfMark) -> Option<(usize, usize)> {
     let inside = |index: &usize| {
         chars[*index].rect.is_some_and(|rect| {
@@ -98,7 +98,16 @@ fn mark_range(chars: &[PdfTextChar], mark: &PdfMark) -> Option<(usize, usize)> {
                 (rect.left + rect.right) / 2.0,
                 (rect.top + rect.bottom) / 2.0,
             );
-            mark.rects.iter().any(|mark| mark.contains(x, y))
+            mark.rects.iter().any(|mark| {
+                // The mark of some letters only covers their ink, lower than the whole line.
+                let middle = (
+                    (mark.left + mark.right) / 2.0,
+                    (mark.top + mark.bottom) / 2.0,
+                );
+                mark.contains(x, y)
+                    || mark.contains(x, middle.1) && rect.contains(x, middle.1)
+                    || mark.contains(middle.0, y) && rect.contains(middle.0, y)
+            })
         })
     };
     Some((
@@ -108,7 +117,7 @@ fn mark_range(chars: &[PdfTextChar], mark: &PdfMark) -> Option<(usize, usize)> {
 }
 
 impl PdfView {
-    /// Highlights that the selection touches, on the pages that are already read.
+    /// Marks that the selection touches, on the pages that are already read.
     pub(super) fn selected_marks(&self) -> impl Iterator<Item = (usize, &PdfMark)> {
         self.selection.into_iter().flat_map(move |selection| {
             let (start, end) = selection.ordered();
@@ -134,15 +143,24 @@ impl PdfView {
         })
     }
 
-    /// The highlight that is exactly the selection.
-    pub(super) fn selected_mark(&self) -> Option<&PdfMark> {
+    /// The last mark that is exactly the selection, of any kind or of one.
+    pub(super) fn selected_mark(&self, style: Option<MarkStyle>) -> Option<&PdfMark> {
         let (start, end) = self.selection?.ordered();
-        let (page, mark) = self.selected_marks().next()?;
-        let (first, last) = mark_range(&self.details(page)?.chars, mark)?;
-        (start == (page, first) && end == (page, last)).then_some(mark)
+        self.selected_marks()
+            .filter(|(page, mark)| {
+                style.is_none_or(|style| style == mark.style)
+                    && self
+                        .details(*page)
+                        .and_then(|details| mark_range(&details.chars, mark))
+                        .is_some_and(|(first, last)| {
+                            start == (*page, first) && end == (*page, last)
+                        })
+            })
+            .last()
+            .map(|(_, mark)| mark)
     }
 
-    /// All the text of the highlight at a point of the window.
+    /// All the text of the mark at a point of the window.
     pub(super) fn mark_under(&self, point: POINT) -> Option<Selection> {
         let (page, (x, y)) = self
             .geometry
@@ -214,6 +232,7 @@ mod tests {
         assert_eq!((boxes[1].left, boxes[1].right), (0.0, 20.0));
         assert_eq!(page_text(&chars, 5..=usize::MAX), "undo");
         let mark = PdfMark {
+            style: MarkStyle::Highlight,
             rects: boxes,
             color: Some(1),
         };

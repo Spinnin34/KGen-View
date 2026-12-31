@@ -26,6 +26,28 @@ fn photo(width: u32, height: u32) -> String {
 }
 
 #[test]
+fn every_block_takes_its_colors() {
+    let output = make(&json!({
+        "title": "Colores", "theme": {"base": "corporate", "heading_colors": ["azul", "#d92d20"]},
+        "content": [
+            {"type": "heading", "text": "Uno"},
+            "Texto <span style=\"color:red;font-size:16pt\">grande</span> y <mark color=\"lime\">marcado</mark>.",
+            {"type": "paragraph", "text": [{"text": "suelto", "color": "teal", "highlight": "#ffe0e0", "size": 14}]},
+            {"type": "list", "items": ["a", {"text": "b", "items": ["c"]}], "color": "green", "marker_color": "orange"},
+            {"type": "quote", "text": "Corta", "color": "purple"},
+            {"type": "callout", "text": "Aviso", "color": "teal"},
+            {"type": "stats", "items": [{"label": "Ventas", "value": "12", "color": "green"}]},
+            {"type": "table", "columns": ["A", {"header": "B", "color": "red"}], "header_fill": "navy",
+             "rows": [["uno", 2], {"cells": ["dos", 3], "color": "blue"}], "footer": ["Total", 5]},
+        ],
+    }));
+    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+    let faint =
+        make(&json!({"title": "x", "content": ["<span style=\"color:#fff\">invisible</span>"]}));
+    assert!(faint.warnings.iter().any(|text| text.contains("invisible")));
+}
+
+#[test]
 fn a_report_has_its_contents_outline_and_text() {
     let output = make(&json!({
         "title": "Informe", "author": "Ana", "cover": true, "toc": true, "number_headings": true,

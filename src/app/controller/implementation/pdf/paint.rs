@@ -186,9 +186,15 @@ impl PdfView {
             Button::FitPage => self.geometry.mode() == PdfZoomMode::FitPage,
             Button::Facing => self.geometry.facing(),
             Button::Highlight => self.marker,
-            Button::Yellow | Button::Green | Button::Blue | Button::Pink => {
-                MARKERS.get(self.mark_color) == Some(&button)
+            Button::Marker | Button::Underline | Button::Strike | Button::TextColor => {
+                STYLES.get(self.mark_style as usize) == Some(&button)
             }
+            Button::Yellow
+            | Button::Green
+            | Button::Blue
+            | Button::Pink
+            | Button::Red
+            | Button::Purple => MARKERS.get(self.mark_color) == Some(&button),
             Button::Pages | Button::Outline | Button::Results | Button::Info => {
                 self.side.tab == Some(button)
             }
@@ -375,21 +381,35 @@ impl PdfView {
         let marking = self.marking.filter(|_| waiting);
         // The marker already shows its color while it moves.
         let painting = self.marker && matches!(self.grab, Some(Grab::Select { .. }));
-        let on_mark = self.selected_mark().is_some();
+        let on_mark = self.selected_mark(None).is_some();
         let selection = self.selection.map(|selection| {
-            let color = painting.then_some(self.mark_color);
+            let color = painting.then_some((self.mark_style, self.mark_color));
             (selection, color)
         });
-        let marking = marking.map(|(selection, color)| (selection, Some(color)));
+        let marking = marking.map(|(selection, style, color)| (selection, Some((style, color))));
         for (selection, color) in marking.into_iter().chain(selection) {
             let (value, alpha) = match color {
-                Some(color) => (MARK_COLORS[color], if night { 0.30 } else { 0.42 }),
+                Some((MarkStyle::Highlight, color)) => {
+                    (MARK_COLORS[color], if night { 0.30 } else { 0.42 })
+                }
+                Some((MarkStyle::Text, color)) => (MarkStyle::Text.colors()[color], 0.24),
+                Some((style, color)) => (style.colors()[color], 1.0),
                 // The color of a highlight has to be seen to choose another.
                 None if on_mark => (0x2f7cf6, 0.12),
                 None => (0x2f7cf6, if night { 0.45 } else { 0.30 }),
             };
             for rect in selection.boxes(page, &details.chars) {
-                if let Some(rect) = self.geometry.mark(page, &rect) {
+                if let Some(mut rect) = self.geometry.mark(page, &rect) {
+                    // The lines look as they will be.
+                    let line = ((rect.bottom - rect.top) * 0.06).max(1.0);
+                    match color {
+                        Some((MarkStyle::Underline, _)) => rect.top = rect.bottom - line,
+                        Some((MarkStyle::Strike, _)) => {
+                            rect.top = (rect.top + rect.bottom - line) / 2.0;
+                            rect.bottom = rect.top + line;
+                        }
+                        _ => {}
+                    }
                     ink.fill(rect, value, alpha);
                 }
             }
@@ -527,7 +547,7 @@ impl PdfView {
                     ink.round(dot(size), size, ink.colors.text, 0.85 * active);
                     ink.round(dot(size - 1.6), size - 1.6, ink.colors.surface, active);
                 }
-                ink.round(dot(8.0), 8.0, MARK_COLORS[color], 1.0);
+                ink.round(dot(8.0), 8.0, self.mark_style.colors()[color], 1.0);
             } else if let Some(icons) = &self.icons {
                 // Without its color it is clear that it does nothing now.
                 let tint = if enabled { tint } else { ink.colors.text };

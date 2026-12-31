@@ -4,6 +4,38 @@ use super::json::Fields;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Color(pub [u8; 3]);
 
+/// Names of the colors. Most of them are dark enough for text over white paper.
+const COLORS: [(&[&str], u32); 28] = [
+    (&["black", "negro"], 0x000000),
+    (&["white", "blanco"], 0xffffff),
+    (&["gray", "grey", "gris"], 0x6b7280),
+    (&["silver", "plata"], 0xa8adb5),
+    (&["red", "rojo"], 0xd92d20),
+    (&["crimson", "carmesí", "carmesi"], 0xb5122f),
+    (&["maroon", "burgundy", "granate"], 0x8c1c2b),
+    (&["coral"], 0xe05a3f),
+    (&["orange", "naranja"], 0xd0590a),
+    (&["amber", "ámbar", "ambar"], 0xb86e00),
+    (&["gold", "dorado"], 0xa67c1a),
+    (&["yellow", "amarillo"], 0xf2c200),
+    (&["olive", "oliva"], 0x69701a),
+    (&["lime", "lima"], 0x4d8f0e),
+    (&["green", "verde"], 0x15803d),
+    (&["teal", "verde azulado"], 0x0f766e),
+    (&["turquoise", "turquesa"], 0x0a8f9c),
+    (&["cyan", "cian"], 0x0884a8),
+    (&["sky", "celeste"], 0x0b7fd0),
+    (&["blue", "azul"], 0x1d5fd1),
+    (&["navy", "azul marino"], 0x14294a),
+    (&["indigo", "índigo", "añil"], 0x4338ca),
+    (&["purple", "morado"], 0x7c3aed),
+    (&["violet", "violeta"], 0x8b3fd9),
+    (&["magenta"], 0xc026a3),
+    (&["pink", "rosa"], 0xd6246e),
+    (&["brown", "marrón", "marron"], 0x7b4a21),
+    (&["beige"], 0xf1e7d3),
+];
+
 impl Color {
     pub const WHITE: Self = Self([255; 3]);
 
@@ -12,8 +44,24 @@ impl Color {
         Self([red, green, blue])
     }
 
+    /// "#rrggbb", "#rgb", "rgb(200, 30, 30)" or a name in English or Spanish.
     pub fn parse(text: &str) -> Option<Self> {
-        let digits = text.trim().trim_start_matches('#');
+        let text = text.trim().to_lowercase();
+        if let Some((_, color)) = COLORS.iter().find(|(names, _)| names.contains(&&*text)) {
+            return Some(Self::hex(*color));
+        }
+        if let Some(parts) = text
+            .strip_prefix("rgb(")
+            .and_then(|text| text.strip_suffix(')'))
+        {
+            let parts: Vec<u8> = parts
+                .split([',', ' '])
+                .filter(|part| !part.is_empty())
+                .map(|part| part.parse().ok())
+                .collect::<Option<_>>()?;
+            return parts.try_into().ok().map(Self);
+        }
+        let digits = text.trim_start_matches('#');
         if !digits.is_ascii() {
             return None;
         }
@@ -71,6 +119,13 @@ impl Color {
             .map(|step| self.mix(end, step as f32 / 10.0))
             .find(|color| color.contrast(paper) >= 4.5)
             .unwrap_or(end)
+    }
+}
+
+impl std::fmt::Display for Color {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [red, green, blue] = self.0;
+        write!(formatter, "#{red:02x}{green:02x}{blue:02x}")
     }
 }
 
@@ -149,6 +204,8 @@ pub(super) struct Theme {
     pub classic: bool,
     pub justify: bool,
     pub number_headings: bool,
+    /// Colors of the headings of each level. The last one is for the rest.
+    pub heading_colors: Vec<Color>,
 }
 
 pub(super) const NAMES: [(&str, &str); 8] = [
@@ -213,6 +270,7 @@ impl Default for Theme {
             classic: false,
             justify: false,
             number_headings: false,
+            heading_colors: Vec::new(),
         }
     }
 }
@@ -371,6 +429,13 @@ impl Theme {
                 }
             }
         }
+        if let Some(list) = fields.list("heading_colors")? {
+            theme.heading_colors = list
+                .iter()
+                .map(|value| value.as_str().and_then(Color::parse))
+                .collect::<Option<_>>()
+                .ok_or("theme.heading_colors must be a list of colors.")?;
+        }
         if let Some(value) = fields.number("font_size", 6.0..=24.0)? {
             theme.size = value;
         }
@@ -437,7 +502,11 @@ mod tests {
     fn colors_accept_short_and_long_notation() {
         assert_eq!(Color::parse("#0af"), Some(Color([0, 170, 255])));
         assert_eq!(Color::parse("112233"), Some(Color([0x11, 0x22, 0x33])));
-        assert_eq!(Color::parse("red"), None);
+        assert_eq!(Color::parse("rgb(17, 34 51)"), Some(Color::hex(0x112233)));
+        assert_eq!(Color::parse(" Rojo"), Color::parse("red"));
+        for bad in ["", "reddish", "rgb(1,2)", "rgb(1,2,300)", "#12345"] {
+            assert_eq!(Color::parse(bad), None, "{bad}");
+        }
         assert_eq!(Color::parse("ñññ"), None);
     }
 }

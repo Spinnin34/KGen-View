@@ -2,6 +2,7 @@ use super::culling::Destination;
 use super::*;
 use crate::platform::{menu::ViewerMenu, wallpaper::WallpaperMode};
 use crate::{
+    pdf::MarkStyle,
     settings::ViewMemory,
     ui::{color_text::ColorFormat, pdf::Button},
 };
@@ -123,8 +124,11 @@ impl AppState {
             cmd::PDF_BACK => self.pdf_history(false),
             cmd::PDF_FORWARD => self.pdf_history(true),
             cmd::PDF_NIGHT => self.pdf_toggle_night(),
-            cmd::PDF_HIGHLIGHT => self.pdf_highlight(),
-            cmd::PDF_UNHIGHLIGHT => self.pdf_unhighlight(),
+            cmd::PDF_HIGHLIGHT => self.pdf_mark(MarkStyle::Highlight),
+            cmd::PDF_UNDERLINE => self.pdf_mark(MarkStyle::Underline),
+            cmd::PDF_STRIKE => self.pdf_mark(MarkStyle::Strike),
+            cmd::PDF_TEXT_COLOR => self.pdf_mark(MarkStyle::Text),
+            cmd::PDF_UNHIGHLIGHT => self.pdf_unmark(),
             cmd::PDF_SELECT_ALL => self.pdf_select_all(),
             cmd::PDF_OPTION_FIRST..=cmd::PDF_OPTION_LAST => {
                 self.pdf_choose_option(id - cmd::PDF_OPTION_FIRST);

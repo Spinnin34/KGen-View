@@ -46,6 +46,11 @@ pub enum Button {
     Copy,
     LeaveFullscreen,
     Erase,
+    // What the marker does.
+    Marker,
+    Underline,
+    Strike,
+    TextColor,
     /// Closed part of the outline.
     Arrow,
     // Colors of the marker, without a picture.
@@ -53,10 +58,26 @@ pub enum Button {
     Green,
     Blue,
     Pink,
+    Red,
+    Purple,
 }
 
 /// In the order of the colors of the document.
-pub const MARKERS: [Button; 4] = [Button::Yellow, Button::Green, Button::Blue, Button::Pink];
+pub const MARKERS: [Button; 6] = [
+    Button::Yellow,
+    Button::Green,
+    Button::Blue,
+    Button::Pink,
+    Button::Red,
+    Button::Purple,
+];
+/// In the order of `MarkStyle::ALL`.
+pub const STYLES: [Button; 4] = [
+    Button::Marker,
+    Button::Underline,
+    Button::Strike,
+    Button::TextColor,
+];
 
 const ICONS: [&[u8]; Button::Arrow as usize + 1] = [
     include_bytes!("../../resources/pdf-icons/sidebar.png"),
@@ -84,6 +105,10 @@ const ICONS: [&[u8]; Button::Arrow as usize + 1] = [
     include_bytes!("../../resources/toolbar/copy.svg"),
     include_bytes!("../../resources/pdf-icons/leave-fullscreen.svg"),
     include_bytes!("../../resources/toolbar/trash.svg"),
+    include_bytes!("../../resources/pdf-icons/highlight.png"),
+    include_bytes!("../../resources/pdf-icons/underline.svg"),
+    include_bytes!("../../resources/pdf-icons/strike.svg"),
+    include_bytes!("../../resources/pdf-icons/text-color.svg"),
     include_bytes!("../../resources/pdf-icons/arrow.svg"),
 ];
 
@@ -137,6 +162,7 @@ const GROUP_START: &[Button] = &[
     Button::Print,
     Button::Fullscreen,
     Button::FindPrevious,
+    Button::Marker,
     Button::Yellow,
 ];
 
@@ -154,7 +180,7 @@ impl Button {
             Self::FitPage => ("Ajustar a la página", "Fit the page", "F"),
             Self::Facing => ("Doble página", "Facing pages", "D"),
             Self::Rotate => ("Girar", "Rotate", "R"),
-            Self::Highlight => ("Resaltar texto", "Highlight text", "H"),
+            Self::Highlight => ("Marcar texto", "Mark text", "H"),
             Self::Colors => ("Modo noche", "Night mode", "N"),
             Self::Day => ("Modo claro", "Light mode", "N"),
             Self::Print => ("Imprimir", "Print", "Ctrl+P"),
@@ -172,11 +198,17 @@ impl Button {
             Self::Close => ("Cerrar", "Close", "Esc"),
             Self::Copy => ("Copiar", "Copy", "Ctrl+C"),
             Self::Arrow => ("Desplegar", "Unfold", ""),
-            Self::Erase => ("Quitar el resaltado", "Remove the highlight", ""),
+            Self::Erase => ("Quitar la marca", "Remove the mark", ""),
+            Self::Marker => ("Resaltar", "Highlight", "H"),
+            Self::Underline => ("Subrayar", "Underline", "U"),
+            Self::Strike => ("Tachar", "Strike through", "S"),
+            Self::TextColor => ("Color de letra", "Text color", "C"),
             Self::Yellow => ("Amarillo", "Yellow", ""),
             Self::Green => ("Verde", "Green", ""),
             Self::Blue => ("Azul", "Blue", ""),
             Self::Pink => ("Rosa", "Pink", ""),
+            Self::Red => ("Rojo", "Red", ""),
+            Self::Purple => ("Morado", "Purple", ""),
         };
         (if spanish { spanish_name } else { english }, shortcut)
     }
@@ -190,7 +222,10 @@ impl Button {
             Self::FitPage | Self::FitWidth | Self::Pages => 0x45d3c0,
             Self::Facing | Self::Copy => 0xc27bff,
             Self::Rotate => 0xf584d8,
-            Self::Highlight | Self::Day => 0xffdc5e,
+            Self::Highlight | Self::Marker | Self::Day => 0xffdc5e,
+            Self::Underline => 0x5bb2ff,
+            Self::Strike => 0xf584d8,
+            Self::TextColor => 0xff8a5c,
             Self::Colors => 0x8fa2ff,
             Self::Print => 0x64c8f5,
             Self::Outline => 0x8ddb6e,
@@ -306,18 +341,24 @@ impl Bar {
 
     /// What can be done with the selected text, next to it.
     pub fn selection(canvas: PxRect, text: PxRect, scale: f32, marked: bool) -> Option<Self> {
-        let mut items = vec![Button::Copy, Button::Search];
-        items.extend(MARKERS);
-        if marked {
-            items.push(Button::Erase);
-        }
+        // Without room for everything, the menu keeps the kinds of mark.
+        let room = canvas.right - canvas.left;
+        let items = [&STYLES[..], &[]].into_iter().find_map(|styles| {
+            let mut items = vec![Button::Copy, Button::Search];
+            items.extend(styles);
+            items.extend(MARKERS);
+            if marked {
+                items.push(Button::Erase);
+            }
+            ((Self::span(&items) + 26.0) * scale <= room).then_some(items)
+        })?;
         let (width, height) = ((Self::span(&items) + 10.0) * scale, 42.0 * scale);
         let margin = 8.0 * scale;
         let mut top = text.top - height - margin;
         if top < canvas.top + margin {
             top = text.bottom + margin;
         }
-        if top < canvas.top || top + height > canvas.bottom || canvas.right - canvas.left < width {
+        if top < canvas.top || top + height > canvas.bottom {
             return None;
         }
         let left = ((text.left + text.right - width) / 2.0)
@@ -330,14 +371,17 @@ impl Bar {
         ))
     }
 
-    /// Colors of the marker, at the right and below the search.
+    /// Kinds and colors of the marker, at the right and below the search.
     pub fn marker(canvas: PxRect, scale: f32, find: Option<PxRect>) -> Option<Self> {
-        let (width, height) = ((Self::span(&MARKERS) + 10.0) * scale, 42.0 * scale);
         let right = canvas.right - 18.0 * scale;
+        let items = [[&STYLES[..], &MARKERS[..]].concat(), MARKERS.to_vec()]
+            .into_iter()
+            .find(|items| right - (Self::span(items) + 10.0) * scale > canvas.left)?;
+        let (width, height) = ((Self::span(&items) + 10.0) * scale, 42.0 * scale);
         let top = find.map_or(canvas.top + 12.0 * scale, |find| find.bottom + 8.0 * scale);
-        (right - width > canvas.left && top + height < canvas.bottom).then(|| {
+        (top + height < canvas.bottom).then(|| {
             let area = PxRect::new(right - width, top, right, top + height);
-            Self::panel(area, &MARKERS, scale)
+            Self::panel(area, &items, scale)
         })
     }
 
@@ -600,6 +644,17 @@ mod tests {
         assert!(text.right <= bar.buttons[0].1.left);
         let marker = Bar::marker(canvas, 1.0, Some(bar.area)).unwrap();
         assert!(inside(marker.area) && marker.area.top > bar.area.bottom);
+        // A narrow window keeps the colors.
+        let narrow = PxRect::new(0.0, 0.0, 330.0, 400.0);
+        let text = PxRect::new(20.0, 200.0, 90.0, 214.0);
+        for (bar, count) in [
+            (Bar::marker(narrow, 1.0, None).unwrap(), 6),
+            (Bar::selection(narrow, text, 1.0, false).unwrap(), 8),
+        ] {
+            separate(&bar);
+            assert!(bar.area.left >= 0.0 && bar.area.right <= 330.0);
+            assert_eq!(bar.buttons.len(), count);
+        }
         assert!(Bar::find(PxRect::new(0.0, 0.0, 150.0, 400.0), 1.0).is_none());
     }
 

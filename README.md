@@ -62,7 +62,7 @@ Abre un CBZ o un ZIP sin descomprimirlo. Léelo a doble página, de derecha a iz
 
 ### PDF
 
-Lee a una o dos páginas, busca un texto y ve todos los resultados al lado, subraya en cuatro colores y rellena formularios. El modo noche oscurece las páginas y respeta las fotos.
+Lee a una o dos páginas, busca un texto y ve todos los resultados al lado, resalta, subraya, tacha o cambia el color de las letras en seis colores y rellena formularios. El modo noche oscurece las páginas y respeta las fotos.
 
 <table>
   <tr>
@@ -172,7 +172,7 @@ KGen View es una aplicación Win32 nativa escrita en Rust. Decodifica con Window
 - Navegación circular por las imágenes en el orden de la vista de la carpeta en el Explorador de archivos. Si la vista no está disponible, las imágenes se ordenan por nombre de forma natural (`imagen2.png` antes de `imagen10.png`). Los vídeos usan su propia lista por nombre.
 - Reproducción de vídeos locales con sonido y controles flotantes, bucle, búsqueda por arrastre, velocidad y pantalla completa.
 - Apertura de archivos ZIP y CBZ: indexado rápido y extracción bajo demanda mientras se navega por las imágenes.
-- Lector PDF con barra de iconos, desplazamiento continuo o doble página, miniaturas, índice, resultados de búsqueda, enlaces, resaltado y modo noche.
+- Lector PDF con barra de iconos, desplazamiento continuo o doble página, miniaturas, índice, resultados de búsqueda, enlaces, resaltado, subrayado, tachado, color de letra y modo noche.
 - Formularios PDF que se rellenan sobre la propia página, extracción de páginas, copia de páginas como imagen, guardado e impresión.
 - Al abrir desde el Explorador una imagen dentro de un ZIP, carga el archivo completo y se sitúa en esa imagen.
 - Redimensionado automático de la ventana para aprovechar el espacio disponible. Con **Opciones → Mantener el tamaño de la ventana**, desactivada de forma predeterminada, la ventana no cambia al abrir imágenes, vídeos o PDF, y KGen guarda su tamaño, su posición y si estaba maximizada para la próxima vez.
@@ -274,7 +274,7 @@ La barra superior solo usa iconos, repartidos a los dos lados; al detener el rat
 
 - **Lectura:** ajuste al ancho o a la página, zoom de 10 a 1600 % con `Ctrl + rueda` sobre el punto del ratón, doble página con o sin portada, giro y modo noche, que conserva las fotos y las zonas que ya eran oscuras. El desplazamiento y los cambios de vista son animados, salvo que Windows tenga las animaciones desactivadas. Cada documento se abre por la última página leída.
 - **Búsqueda:** muestra las coincidencias sobre la página y en el panel lateral. Las mayúsculas y las tildes no importan.
-- **Texto:** arrastra para seleccionar, haz doble clic para elegir una palabra y usa la barra que aparece para copiar, buscar o resaltar en amarillo, verde, azul o rosa. Con `H` cada arrastre resalta directamente. Haz clic en un resaltado para cambiar su color o quitarlo. Sin selección, `Ctrl + C` copia la página actual. Los PDF escaneados sin capa de texto no permiten seleccionar su contenido.
+- **Texto:** arrastra para seleccionar, haz doble clic para elegir una palabra y usa la barra que aparece para copiar, buscar o marcar en amarillo, verde, azul, rosa, rojo o morado. En la misma barra eliges si el color resalta, subraya, tacha o cambia las letras. Con `H`, `U`, `S` o `C` cada arrastre marca directamente. Haz clic en una marca para cambiar su color o quitarla. Son anotaciones estándar del PDF: el texto original no cambia y se deshacen con `Ctrl + Z`. Sin selección, `Ctrl + C` copia la página actual. Los PDF escaneados sin capa de texto no permiten seleccionar su contenido.
 - **Formularios:** los campos de texto, las casillas, los botones de opción y las listas se rellenan sobre la página. `Tab` pasa al siguiente campo de texto y `Ctrl + Z` deshace los cambios.
 - **Enlaces:** los internos permiten volver con `Alt + ←`. Los que no usan HTTPS piden confirmación antes de abrirse.
 - **Más opciones:** extraer páginas a otro PDF, copiar una página como imagen o guardarla en PNG.
@@ -354,7 +354,8 @@ Los botones permiten retroceder, pausar o reanudar y pasar a la siguiente canci�
 | Panel lateral / miniaturas / información del PDF | `Ctrl + B` / `T` / `I` |
 | Ajustar el PDF al ancho / a la página | `W` / `F` |
 | Doble página / girar / modo noche del PDF | `D` / `R` / `N` |
-| Resaltar texto del PDF | `H` |
+| Resaltar, subrayar o tachar texto del PDF | `H` / `U` / `S` |
+| Cambiar el color de letra del PDF | `C` |
 | Deshacer un cambio del PDF | `Ctrl + Z` |
 | Abrir el menú principal | `Alt` o `F10` |
 | Guardar como | `Ctrl + Shift + S` |
@@ -527,7 +528,7 @@ En otros clientes que usan `mcpServers`:
 | Grupo | Qué puede hacer |
 | --- | --- |
 | Creación de PDF | `pdf_create`, `pdf_from_images` y la guía de diseño `pdf_guide` |
-| PDF existentes | Leer texto, buscar, exportar páginas, unir, dividir, reordenar, girar, numerar, poner marcas de agua, rellenar formularios, resaltar y extraer fotos |
+| PDF existentes | Leer texto, buscar, exportar páginas, unir, dividir, reordenar, girar, numerar, poner marcas de agua, rellenar formularios, resaltar, subrayar, tachar, cambiar el color de las letras (`pdf_color`), poner logos o firmas (`pdf_add_image`) y extraer fotos |
 | Imágenes | Ver, comparar, convertir, editar por pasos, leer texto y hacer hojas de contactos |
 | Modelos de IA | Ver los modelos, instalarlos y ampliar imágenes con la tarjeta gráfica |
 | Archivos | Listar carpetas, buscar duplicados, leer y cambiar estrellas y etiquetas, abrir ZIP y CBZ, y capturar la pantalla |

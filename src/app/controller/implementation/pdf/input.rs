@@ -634,10 +634,10 @@ impl AppState {
                         .selection
                         .is_some_and(|selection| selection.anchor == selection.head)
                 {
-                    // On a highlight it selects all of it, to change it or remove it.
+                    // On a mark it selects all of it, to change it or remove it.
                     view.selection = view.mark_under(point);
                 } else if view.marker {
-                    self.pdf_highlight_selection();
+                    self.pdf_mark_selection();
                 }
             }
             Grab::SideEdge => {
@@ -873,6 +873,12 @@ impl AppState {
             entries.extend([
                 MenuEntry::item(cmd::PDF_COPY_TEXT, pick("Copiar\tCtrl+C", "Copy\tCtrl+C")),
                 MenuEntry::item(cmd::PDF_HIGHLIGHT, pick("Resaltar\tH", "Highlight\tH")),
+                MenuEntry::item(cmd::PDF_UNDERLINE, pick("Subrayar\tU", "Underline\tU")),
+                MenuEntry::item(cmd::PDF_STRIKE, pick("Tachar\tS", "Strike through\tS")),
+                MenuEntry::item(
+                    cmd::PDF_TEXT_COLOR,
+                    pick("Color de letra\tC", "Text color\tC"),
+                ),
                 MenuEntry::item(
                     cmd::PDF_SEARCH,
                     pick("Buscar la selección", "Find the selection"),
@@ -882,7 +888,7 @@ impl AppState {
         if marked {
             entries.push(MenuEntry::item(
                 cmd::PDF_UNHIGHLIGHT,
-                pick("Quitar el resaltado", "Remove the highlight"),
+                pick("Quitar la marca", "Remove the mark"),
             ));
         }
         if !entries.is_empty() {
@@ -1070,12 +1076,15 @@ impl AppState {
             0x31 => self.pdf_set_zoom_mode(PdfZoomMode::Actual),
             0x44 => self.pdf_toggle_facing(),
             0x46 => self.pdf_set_zoom_mode(PdfZoomMode::FitPage),
-            0x48 => self.pdf_highlight(),
+            0x43 => self.pdf_mark(MarkStyle::Text),
+            0x48 => self.pdf_mark(MarkStyle::Highlight),
             0x49 => self.pdf_toggle_tab(Button::Info),
             0x4E => self.pdf_toggle_night(),
             0x50 => self.pdf_print(),
             0x52 => self.pdf_rotate(if shift { -1 } else { 1 }),
+            0x53 => self.pdf_mark(MarkStyle::Strike),
             0x54 => self.pdf_toggle_tab(Button::Pages),
+            0x55 => self.pdf_mark(MarkStyle::Underline),
             0x57 => self.pdf_set_zoom_mode(PdfZoomMode::FitWidth),
             _ if is(VK_LEFT) || is(VK_RIGHT) => {
                 let forward = is(VK_RIGHT);

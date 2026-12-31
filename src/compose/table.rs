@@ -32,12 +32,14 @@ struct Row {
     cells: Vec<Cell>,
     fill: Option<Color>,
     bold: bool,
+    color: Option<Color>,
 }
 
 #[derive(Default)]
 struct ColumnSpec {
     align: Option<Align>,
     width: Option<f32>,
+    color: Option<Color>,
 }
 
 /// Numbers, amounts and percentages go to the right.
@@ -182,8 +184,8 @@ impl Composer {
     }
 
     fn row(&self, value: &Value, path: String) -> Result<Row, String> {
-        let (cells, fill, bold) = match value {
-            Value::Array(cells) => (cells, None, false),
+        let (cells, fill, bold, color) = match value {
+            Value::Array(cells) => (cells, None, false, None),
             _ => {
                 let mut fields = Fields::new(value, path.clone(), &self.warnings)?;
                 let cells = fields.required_list("cells")?;
@@ -191,6 +193,7 @@ impl Composer {
                     cells,
                     fields.color("fill")?,
                     fields.flag("bold")?.unwrap_or(false),
+                    fields.color("color")?,
                 );
                 fields.finish();
                 row
@@ -204,6 +207,7 @@ impl Composer {
                 .collect::<Result<_, _>>()?,
             fill,
             bold,
+            color,
         })
     }
 
@@ -230,6 +234,7 @@ impl Composer {
                 let spec = ColumnSpec {
                     align: column.choice("align", &ALIGNS)?,
                     width: column.number("width", 0.02..=1.0)?,
+                    color: column.color("color")?,
                 };
                 let title = column
                     .take("header")
@@ -290,6 +295,8 @@ impl Composer {
             * fields
                 .number("font_scale", 0.4..=2.0)?
                 .unwrap_or(if count > 7 { 0.82 } else { 0.93 });
+        let header_fill = fields.color("header_fill")?;
+        let header_color = fields.color("header_color")?;
         let first_header = fields.flag("row_headers")?.unwrap_or(false);
         let base = self
             .style(scope)
@@ -323,13 +330,10 @@ impl Composer {
                 0.85
             };
         let pad_y = size * if compact { 0.24 } else { 0.5 };
+        let flush = look == TableStyle::Lines && header_fill.is_none();
         let edge = |column: usize| {
             // Without vertical lines the text meets the margins of the page.
-            if look == TableStyle::Lines && column == 0 {
-                0.0
-            } else {
-                pad_x
-            }
+            if flush && column == 0 { 0.0 } else { pad_x }
         };
 
         let mut minimum = vec![size; count];
@@ -338,6 +342,7 @@ impl Composer {
             cells: header,
             fill: None,
             bold: true,
+            color: None,
         };
         for row in std::iter::once(&header_row).chain(&body) {
             let mut column = 0;
@@ -411,13 +416,20 @@ impl Composer {
             aligns: &aligns,
             pad_x,
             pad_y,
-            look,
+            flush,
+            colors: &[],
         };
         let radius = theme.radius.min(5.0);
         if !header_row.cells.is_empty() {
-            let filled = look != TableStyle::Lines;
-            let paper = if filled { theme.surface } else { scope.paper };
-            let ink = if filled { theme.text } else { scope.ink };
+            let filled = look != TableStyle::Lines || header_fill.is_some();
+            let paper = header_fill.unwrap_or(if filled { theme.surface } else { scope.paper });
+            let ink = header_color.unwrap_or(if header_fill.is_some() {
+                paper.ink()
+            } else if filled {
+                theme.text
+            } else {
+                scope.ink
+            });
             let group = self.tree.add(table, Role::TableHead);
             let style = base.weight(600).color(ink).on(paper);
             let mut chunk = self.table_row(&header_row, &style, &lines, group, Kind::Header)?;
@@ -449,7 +461,14 @@ impl Composer {
         }
         lines.pad_y = pad_y;
         let group = self.tree.add(table, Role::TableBody);
+        let columns: Vec<_> = specs.iter().map(|spec| spec.color).collect();
         for (index, row) in body.iter().enumerate() {
+            // The totals and the rows with their own color do not follow the columns.
+            lines.colors = if row.color.is_some() || index >= first_foot {
+                &[]
+            } else {
+                &columns
+            };
             let foot = index >= first_foot;
             let band = look == TableStyle::Striped && index % 2 == 1 && !foot && total > 6;
             let paper = row.fill.unwrap_or(if foot && look != TableStyle::Lines {
@@ -459,11 +478,11 @@ impl Composer {
             } else {
                 scope.paper
             });
-            let ink = if paper.contrast(scope.ink) >= 4.5 {
+            let ink = row.color.unwrap_or(if paper.contrast(scope.ink) >= 4.5 {
                 scope.ink
             } else {
                 paper.ink()
-            };
+            });
             let style = base
                 .weight(if foot || row.bold { 600 } else { 400 })
                 .color(ink)
@@ -572,7 +591,7 @@ impl Composer {
                 _ => Role::Cell(span),
             };
             let cell_node = self.tree.add(node, role);
-            let left = if spec.look == TableStyle::Lines && column == 0 {
+            let left = if spec.flush && column == 0 {
                 0.0
             } else {
                 spec.pad_x
@@ -584,6 +603,9 @@ impl Composer {
             );
             if matches!(kind, Kind::RowHeader) && column == 0 {
                 style = style.weight(600);
+            }
+            if let Some(color) = spec.colors.get(column).copied().flatten() {
+                style = style.color(color);
             }
             if let Some(fill) = cell.fill {
                 style = style.on(fill);
@@ -673,7 +695,10 @@ struct LineSpec<'a> {
     aligns: &'a [Align],
     pad_x: f32,
     pad_y: f32,
-    look: TableStyle,
+    /// The first column starts at the margin.
+    flush: bool,
+    /// Letters of each column.
+    colors: &'a [Option<Color>],
 }
 
 #[derive(Clone, Copy)]

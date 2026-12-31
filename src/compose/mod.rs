@@ -268,6 +268,11 @@ pub(crate) fn compose(source: &Value, base: &Path) -> Result<Output, String> {
 }
 
 /// Names of the fonts installed in Windows.
+/// Red, green and blue of a color written as "#rrggbb", "rgb(...)" or with its name.
+pub(crate) fn color(text: &str) -> Option<[u8; 3]> {
+    Color::parse(text).map(|color| color.0)
+}
+
 pub(crate) fn font_families() -> Vec<String> {
     fonts::families()
 }

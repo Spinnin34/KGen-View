@@ -347,9 +347,14 @@ impl AppState {
                 // Fields with the same name can be on any page.
                 0..=last_page
             }
-            Undo::Highlight { start, end, color } => {
+            Undo::Mark {
+                start,
+                end,
+                style,
+                color,
+            } => {
                 self.pdf_service
-                    .highlight(view.generation, start, end, color);
+                    .mark(view.generation, start, end, style, color);
                 start.0..=end.0.min(last_page)
             }
         };
@@ -371,69 +376,132 @@ impl AppState {
         }
     }
 
-    /// Highlights the selection, or turns on the marker when there is none.
-    pub(in super::super) fn pdf_highlight(&mut self) {
+    /// Marks the selection, or turns the marker on and off when there is none.
+    pub(super) fn pdf_marker(&mut self) {
         let spanish = self.spanish();
         let Some(view) = self.pdf.as_mut().filter(|view| view.ready()) else {
             return;
         };
         if view.selection.is_some() {
-            self.pdf_highlight_selection();
+            self.pdf_mark_selection();
             return;
         }
         view.marker = !view.marker;
         if view.marker {
-            self.pdf_notice(if spanish {
-                "Arrastra sobre el texto para resaltarlo. Esc para terminar"
-            } else {
-                "Drag over the text to highlight it. Esc to finish"
-            });
+            self.pdf_marker_notice(spanish);
         }
         self.invalidate();
     }
 
-    /// Uses the color for the selected text, if there is any, and for the next highlights.
+    fn pdf_marker_notice(&mut self, spanish: bool) {
+        let Some(style) = self.pdf.as_ref().map(|view| view.mark_style) else {
+            return;
+        };
+        self.pdf_notice(match (style, spanish) {
+            (MarkStyle::Highlight, true) => {
+                "Arrastra sobre el texto para resaltarlo. Esc para terminar"
+            }
+            (MarkStyle::Highlight, false) => "Drag over the text to highlight it. Esc to finish",
+            (MarkStyle::Underline, true) => {
+                "Arrastra sobre el texto para subrayarlo. Esc para terminar"
+            }
+            (MarkStyle::Underline, false) => "Drag over the text to underline it. Esc to finish",
+            (MarkStyle::Strike, true) => "Arrastra sobre el texto para tacharlo. Esc para terminar",
+            (MarkStyle::Strike, false) => "Drag over the text to strike it through. Esc to finish",
+            (MarkStyle::Text, true) => {
+                "Arrastra sobre el texto para cambiar su color. Esc para terminar"
+            }
+            (MarkStyle::Text, false) => "Drag over the text to change its color. Esc to finish",
+        });
+    }
+
+    /// The same with a given kind of mark. The marker only turns off with its own kind.
+    pub(in super::super) fn pdf_mark(&mut self, style: MarkStyle) {
+        let spanish = self.spanish();
+        let Some(view) = self.pdf.as_mut().filter(|view| view.ready()) else {
+            return;
+        };
+        let changed = view.mark_style != style;
+        view.mark_style = style;
+        if changed {
+            view.save_preferences();
+        }
+        if changed && view.marker && view.selection.is_none() {
+            self.pdf_marker_notice(spanish);
+            self.invalidate();
+        } else {
+            self.pdf_marker();
+        }
+    }
+
+    /// Changes what the colors do.
+    pub(super) fn pdf_choose_style(&mut self, style: MarkStyle) {
+        if let Some(view) = self.pdf.as_mut() {
+            view.mark_style = style;
+            view.save_preferences();
+        }
+        self.invalidate();
+    }
+
+    /// Uses the color for the selected text, if there is any, and for the next marks.
     pub(super) fn pdf_choose_marker(&mut self, color: usize) {
         if let Some(view) = self.pdf.as_mut() {
             view.mark_color = color;
             view.save_preferences();
             if view.selection.is_some() {
-                self.pdf_highlight_selection();
+                self.pdf_mark_selection();
             }
         }
     }
 
-    pub(super) fn pdf_highlight_selection(&mut self) {
+    pub(super) fn pdf_mark_selection(&mut self) {
         let Some(view) = self.pdf.as_mut() else {
             return;
         };
-        let color = view.mark_color;
-        // Changing the color of a highlight can go back to the color before.
-        let before = view.selected_mark().and_then(|mark| mark.color);
+        let (style, color) = (view.mark_style, view.mark_color);
+        // Changing the color of a mark can go back to the color before.
+        let before = view.selected_mark(Some(style)).and_then(|mark| mark.color);
         if let Some(selection) = view.selection.take() {
             let (start, end) = selection.ordered();
-            let edit = |color| Undo::Highlight { start, end, color };
+            let edit = |color| Undo::Mark {
+                start,
+                end,
+                style: Some(style),
+                color,
+            };
             self.pdf_submit(edit(Some(color)), Some(edit(before)));
             if let Some(view) = self.pdf.as_mut() {
-                view.marking = Some((selection, color));
+                view.marking = Some((selection, style, color));
             }
         }
     }
 
-    /// Removes the highlights of the selection, or the one under the mouse.
-    pub(in super::super) fn pdf_unhighlight(&mut self) {
+    /// Removes the marks of the selection, or the one under the mouse.
+    pub(in super::super) fn pdf_unmark(&mut self) {
         let Some(view) = self.pdf.as_mut() else {
             return;
         };
         if view.selected_marks().next().is_none() {
             view.selection = view.mark_under(view.pointer);
         }
-        // Without the whole highlight there is no exact way back.
-        let before = view.selected_mark().and_then(|mark| mark.color);
+        // Of several marks over the same text, the last one goes away first. Without the whole
+        // mark there is no exact way back.
+        let whole = view
+            .selected_mark(None)
+            .map(|mark| (mark.style, mark.color));
         if let Some(selection) = view.selection.take() {
             let (start, end) = selection.ordered();
-            let edit = |color| Undo::Highlight { start, end, color };
-            self.pdf_submit(edit(None), before.map(|color| edit(Some(color))));
+            let style = whole.map(|(style, _)| style);
+            let edit = |color| Undo::Mark {
+                start,
+                end,
+                style,
+                color,
+            };
+            let undo = whole
+                .and_then(|(_, color)| color)
+                .map(|color| edit(Some(color)));
+            self.pdf_submit(edit(None), undo);
         }
     }
 

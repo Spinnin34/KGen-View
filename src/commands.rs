@@ -140,6 +140,9 @@ pub const PDF_NIGHT: usize = 336;
 pub const PDF_HIGHLIGHT: usize = 339;
 pub const PDF_UNHIGHLIGHT: usize = 340;
 pub const PDF_SELECT_ALL: usize = 341;
+pub const PDF_UNDERLINE: usize = 342;
+pub const PDF_STRIKE: usize = 343;
+pub const PDF_TEXT_COLOR: usize = 344;
 /// Options of a list in a form.
 pub const PDF_OPTION_FIRST: usize = 1000;
 pub const PDF_OPTION_LAST: usize = 1999;

@@ -56,6 +56,8 @@ pub struct PdfPreferences {
     pub cover: bool,
     /// Color of the marker.
     pub marker: u32,
+    /// What the marker does: highlight, underline, strike or color the letters.
+    pub mark_style: u32,
     pub colors: u32,
     pub side: u32,
     pub side_width: u32,
@@ -411,6 +413,7 @@ impl Settings {
             cover: number("PdfCover") != 0,
             colors: number("PdfColors"),
             marker: number("PdfMarker"),
+            mark_style: number("PdfMarkStyle"),
             side: number("PdfSide"),
             side_width: read_dword("PdfSideWidth").unwrap_or(236),
         }
@@ -426,6 +429,7 @@ impl Settings {
         write_dword("PdfCover", u32::from(value.cover));
         write_dword("PdfColors", value.colors);
         write_dword("PdfMarker", value.marker);
+        write_dword("PdfMarkStyle", value.mark_style);
         write_dword("PdfSide", value.side);
         write_dword("PdfSideWidth", value.side_width);
     }

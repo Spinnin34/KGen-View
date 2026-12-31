@@ -1,5 +1,6 @@
 //! These tests need PDFium (`scripts/prepare-pdf-runtime.ps1`) and do nothing without it.
 use super::*;
+use crate::pdf::MarkStyle;
 
 const YES: &str = "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 24 >>\nstream\n0 0 0 rg 4 4 12 12 re f \nendstream";
 const OFF: &str =
@@ -376,7 +377,14 @@ fn highlights_are_visible_saved_and_removable() {
     for page in 0..2 {
         let document = worker.document.as_ref().unwrap();
         let fields = page_details(document, page).unwrap().fields.len();
-        highlight(document, (page, 0), (page, 3), Some(0)).unwrap();
+        marks::mark(
+            document,
+            (page, 0),
+            (page, 3),
+            Some(MarkStyle::Highlight),
+            Some(MARK_COLORS[0]),
+        )
+        .unwrap();
         worker.save(&sample.0).unwrap();
         let (saved, info) = sample.open();
         for document in [&saved, worker.document.as_ref().unwrap()] {
@@ -400,16 +408,127 @@ fn highlights_are_visible_saved_and_removable() {
         }
         let document = worker.document.as_ref().unwrap();
         // Another color takes the place of the first one.
-        highlight(document, (page, 0), (page, 3), Some(2)).unwrap();
+        marks::mark(
+            document,
+            (page, 0),
+            (page, 3),
+            Some(MarkStyle::Highlight),
+            Some(MARK_COLORS[2]),
+        )
+        .unwrap();
         // The color can also be read after the page has been drawn.
         let size = request(page, (400, 500));
         render_page(document, &size, &mut HashMap::new()).unwrap();
         let marks = page_details(document, page).unwrap().marks;
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].color, Some(2));
-        highlight(document, (page, 1), (page, 1), None).unwrap();
+        marks::mark(document, (page, 1), (page, 1), None, None).unwrap();
         assert!(page_details(document, page).unwrap().marks.is_empty());
     }
+}
+
+/// How many pixels of a part of a page are close to a color.
+fn count_color(document: &Document, page: usize, area: &PageRect, color: u32) -> usize {
+    let info = get_page(document, page).unwrap();
+    let (width, height) = (info.width().value, info.height().value);
+    let request = request(page, (width as u32 * 3, height as u32 * 3));
+    let pixels = render_page(document, &request, &mut HashMap::new()).unwrap();
+    let [_, red, green, blue] = color.to_be_bytes();
+    let (left, right) = ((area.left * 3.0) as usize, (area.right * 3.0) as usize);
+    let (top, bottom) = ((area.top * 3.0) as usize, (area.bottom * 3.0) as usize);
+    (top..bottom)
+        .flat_map(|y| (left..right).map(move |x| (y * pixels.width as usize + x) * 4))
+        .filter(|at| {
+            let near = |channel: usize, value: u8| pixels.bgra[at + channel].abs_diff(value) < 12;
+            near(0, blue) && near(1, green) && near(2, red)
+        })
+        .count()
+}
+
+#[test]
+fn letters_change_their_color_and_get_it_back() {
+    let Some(sample) = Sample::new("letters") else {
+        return;
+    };
+    let shared = shared();
+    let mut worker = worker(&shared, sample.open().0);
+    let style = Some(MarkStyle::Text);
+    for page in 0..2 {
+        let document = worker.document.as_ref().unwrap();
+        let chars = page_details(document, page).unwrap().chars;
+        let area = |range: std::ops::RangeInclusive<usize>| {
+            chars[range]
+                .iter()
+                .filter_map(|char| char.rect)
+                .reduce(|a, b| a.union(&b))
+                .unwrap()
+        };
+        let (word, rest) = (area(0..=2), area(5..=7));
+        let black = count_color(document, page, &word, 0);
+        assert!(black > 50);
+        // Black to red, and red to blue: neither can be done with one mix.
+        for (index, color) in [(4, 0xd92d20), (2, 0x1d5fd1)] {
+            let document = worker.document.as_ref().unwrap();
+            marks::mark(document, (page, 0), (page, 3), style, Some(color)).unwrap();
+            worker.save(&sample.0).unwrap();
+            let (saved, _) = sample.open();
+            for document in [&saved, worker.document.as_ref().unwrap()] {
+                assert!(count_color(document, page, &word, color) > black * 9 / 10);
+                assert_eq!(count_color(document, page, &word, 0), 0);
+                // The paper and the other words are the same.
+                assert!(count_color(document, page, &word, 0xffffff) > black);
+                assert!(count_color(document, page, &rest, 0) > 50);
+                let marks = page_details(document, page).unwrap().marks;
+                assert_eq!(marks.len(), 1);
+                assert_eq!(
+                    (marks[0].style, marks[0].color),
+                    (MarkStyle::Text, Some(index))
+                );
+            }
+        }
+        let document = worker.document.as_ref().unwrap();
+        // Part of the letters takes a third color over the second one.
+        marks::mark(document, (page, 0), (page, 0), style, Some(0xd92d20)).unwrap();
+        assert!(count_color(document, page, &area(0..=0), 0xd92d20) > 10);
+        assert_eq!(count_color(document, page, &area(0..=0), 0x1d5fd1), 0);
+        marks::mark(document, (page, 0), (page, 3), None, None).unwrap();
+        assert!(page_details(document, page).unwrap().marks.is_empty());
+        assert_eq!(count_color(document, page, &word, 0), black);
+    }
+}
+
+#[test]
+fn lines_live_together_with_highlights() {
+    let Some(sample) = Sample::new("lines") else {
+        return;
+    };
+    let (document, _) = sample.open();
+    let mark = |style, color| marks::mark(&document, (0, 0), (0, 3), style, color).unwrap();
+    for style in [
+        MarkStyle::Highlight,
+        MarkStyle::Underline,
+        MarkStyle::Strike,
+    ] {
+        mark(Some(style), Some(style.colors()[1]));
+        mark(Some(style), Some(style.colors()[4]));
+    }
+    let details = page_details(&document, 0).unwrap();
+    let seen: Vec<_> = details.marks.iter().map(|m| (m.style, m.color)).collect();
+    assert_eq!(
+        seen,
+        [
+            (MarkStyle::Highlight, Some(4)),
+            (MarkStyle::Underline, Some(4)),
+            (MarkStyle::Strike, Some(4))
+        ]
+    );
+    let area = details.marks[0].rects[0];
+    let red = MarkStyle::Strike.colors()[4];
+    assert!(count_color(&document, 0, &area, red) > 40);
+    mark(Some(MarkStyle::Underline), None);
+    assert_eq!(page_details(&document, 0).unwrap().marks.len(), 2);
+    mark(None, None);
+    assert!(page_details(&document, 0).unwrap().marks.is_empty());
 }
 
 #[test]

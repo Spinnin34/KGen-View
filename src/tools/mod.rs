@@ -220,16 +220,8 @@ fn hex([red, green, blue]: [u8; 3]) -> String {
 }
 
 fn parse_color(value: &str) -> Result<[u8; 3], String> {
-    let digits = value.trim().trim_start_matches('#');
-    let wrong = || format!("'{value}' is not a color. Use #rrggbb.");
-    let full = match digits.len() {
-        3 => digits.chars().flat_map(|digit| [digit, digit]).collect(),
-        6 => digits.to_owned(),
-        _ => return Err(wrong()),
-    };
-    let number = u32::from_str_radix(&full, 16).map_err(|_| wrong())?;
-    let [_, red, green, blue] = number.to_be_bytes();
-    Ok([red, green, blue])
+    crate::compose::color(value)
+        .ok_or_else(|| format!("'{value}' is not a color. Use #rrggbb or a name such as red."))
 }
 
 #[cfg(test)]

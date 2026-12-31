@@ -53,6 +53,8 @@ const FIRST_PAGE_WAIT: Duration = Duration::from_millis(500);
 /// Long tasks go in steps of this length, so new orders do not wait.
 const STEP: Duration = Duration::from_millis(15);
 
+#[path = "marks.rs"]
+mod marks;
 /// PDFium work outside the reader: the tools of the assistant and of the console.
 #[path = "ops.rs"]
 pub(crate) mod ops;
@@ -279,9 +281,14 @@ impl Worker<'_> {
                 annotation,
                 edit,
             } => PdfEvent::FieldChanged(self.edit_field(page, annotation, &edit)),
-            PdfCommand::Highlight { start, end, color } => PdfEvent::Highlighted(
+            PdfCommand::Mark {
+                start,
+                end,
+                style,
+                color,
+            } => PdfEvent::Marked(
                 self.open_document()
-                    .and_then(|document| highlight(document, start, end, color)),
+                    .and_then(|document| marks::mark(document, start, end, style, color)),
             ),
             PdfCommand::Save(path) => {
                 let result = self.save(&path);
@@ -769,11 +776,8 @@ fn page_details(document: &Document, index: usize) -> Result<PageDetails, String
         let Ok(annotation) = page.annotations().get(annotation_index) else {
             continue;
         };
-        if annotation.annotation_type() == PdfPageAnnotationType::Highlight {
-            details.marks.push(PdfMark {
-                rects: highlight_rects(&annotation, &space),
-                color: None,
-            });
+        if let Some(mark) = marks::read(&annotation, &space) {
+            details.marks.push(mark);
             continue;
         }
         let (Some(field), Ok(rect)) = (annotation.as_form_field(), annotation.bounds()) else {
@@ -824,7 +828,7 @@ fn page_details(document: &Document, index: usize) -> Result<PageDetails, String
         });
     }
     find_checked(document, index, &mut details.fields);
-    find_mark_colors(&page, &mut details.marks);
+    marks::find_mark_colors(&page, &mut details.marks);
     Ok(details)
 }
 
@@ -1127,151 +1131,6 @@ fn document_text(
         }
     }
     Ok(text)
-}
-
-fn highlight_rects(annotation: &impl PdfPageAnnotationCommon, space: &PageSpace) -> Vec<PageRect> {
-    let quads: Vec<_> = annotation
-        .attachment_points()
-        .iter()
-        .map(|quad| display_rect(space, &quad.to_rect()))
-        .collect();
-    if quads.is_empty() {
-        annotation
-            .bounds()
-            .map(|rect| vec![display_rect(space, &rect)])
-            .unwrap_or_default()
-    } else {
-        quads
-    }
-}
-
-fn mark_color(value: u32) -> PdfColor {
-    let part = |shift: u32| (value >> shift & 0xff) as u8;
-    PdfColor::new(part(16), part(8), part(0), 255)
-}
-
-/// Finds the color of each highlight in a picture of the page. The library reads it from the
-/// annotation as if it was another kind of object, which breaks the memory of PDFium.
-fn find_mark_colors(page: &PdfPage<'_>, marks: &mut [PdfMark]) {
-    if marks.is_empty() {
-        return;
-    }
-    let points = (page.width().value, page.height().value);
-    let size = fitted(points, points);
-    let Ok(picture) = render(page, size, (0, 0), size, 0, false) else {
-        return;
-    };
-    let (x, y) = (size.0 as f32 / points.0, size.1 as f32 / points.1);
-    for mark in marks {
-        let mut counts = [0_usize; MARK_COLORS.len()];
-        for rect in &mark.rects {
-            let columns = (rect.left * x).max(0.0) as u32..(rect.right * x).max(0.0) as u32;
-            let rows =
-                (rect.top * y).max(0.0) as u32..((rect.bottom * y).max(0.0) as u32).min(size.1);
-            for row in rows {
-                for column in columns.clone().take_while(|column| *column < size.0) {
-                    let at = (row as usize * size.0 as usize + column as usize) * 4;
-                    let Some(&[blue, green, red]) = picture.bgra.get(at..at + 3) else {
-                        break;
-                    };
-                    for (count, color) in counts.iter_mut().zip(MARK_COLORS) {
-                        let [_, r, g, b] = color.to_be_bytes();
-                        let far = red.abs_diff(r).max(green.abs_diff(g)).max(blue.abs_diff(b));
-                        *count += usize::from(far < 4);
-                    }
-                }
-            }
-        }
-        mark.color = (0..counts.len())
-            .max_by_key(|color| counts[*color])
-            .filter(|color| counts[*color] > 0);
-    }
-}
-
-/// Marks text with a standard highlight, or removes the ones that it touches when there is no
-/// color.
-fn highlight(
-    document: &Document,
-    start: TextPosition,
-    end: TextPosition,
-    color: Option<usize>,
-) -> Result<(), String> {
-    let message = |error: PdfiumError| error.to_string();
-    let last_page = end.0.min((document.pages().len().max(1) - 1) as usize);
-    for index in start.0..=last_page {
-        let mut page = get_page(document, index)?;
-        let space = page_space(&page);
-        let first = if index == start.0 { start.1 } else { 0 };
-        let last = if index == end.0 { end.1 } else { usize::MAX };
-        let rects = {
-            let text = page.text().map_err(message)?;
-            line_rects(
-                text.chars()
-                    .iter()
-                    .take(last.saturating_add(1).min(MAX_PAGE_CHARS))
-                    .skip(first)
-                    .filter(|char| char.unicode_char().is_some_and(|c| !c.is_whitespace()))
-                    .filter_map(|char| char.loose_bounds().ok())
-                    .map(|rect| display_rect(&space, &rect)),
-            )
-        };
-        let Some(bounds) = rects.iter().copied().reduce(|a, b| a.union(&b)) else {
-            continue;
-        };
-        // Marking the same text again only changes its color.
-        let replaced = |marks: Vec<PageRect>| {
-            let touches = |mark: &PageRect| {
-                rects
-                    .iter()
-                    .any(|rect| mark.is_inside(rect, color.is_some()))
-            };
-            if color.is_some() {
-                marks.iter().all(touches)
-            } else {
-                marks.iter().any(touches)
-            }
-        };
-        for annotation_index in (0..page.annotations().len()).rev() {
-            let Ok(annotation) = page.annotations_mut().get(annotation_index) else {
-                continue;
-            };
-            if annotation.annotation_type() == PdfPageAnnotationType::Highlight
-                && replaced(highlight_rects(&annotation, &space))
-            {
-                page.annotations_mut()
-                    .delete_annotation(annotation)
-                    .map_err(message)?;
-            }
-        }
-        let Some(color) = color.and_then(|color| MARK_COLORS.get(color)) else {
-            continue;
-        };
-        let mut annotation = page
-            .annotations_mut()
-            .create_highlight_annotation()
-            .map_err(message)?;
-        annotation
-            .set_stroke_color(mark_color(*color))
-            .map_err(message)?;
-        let (left, bottom, right, top) = space.user_rect(&bounds);
-        annotation
-            .set_bounds(PdfRect::new_from_values(bottom, left, top, right))
-            .map_err(message)?;
-        for rect in &rects {
-            // Some space between the lines.
-            let trim = (rect.bottom - rect.top) * 0.06;
-            let rect = PageRect::new(rect.left, rect.top + trim, rect.right, rect.bottom - trim);
-            let (left, bottom, right, top) = space.user_rect(&rect);
-            let points = [left, top, right, top, left, bottom, right, bottom].map(PdfPoints::new);
-            let [x1, y1, x2, y2, x3, y3, x4, y4] = points;
-            annotation
-                .attachment_points_mut()
-                .create_attachment_point_at_end(PdfQuadPoints::new(x1, y1, x2, y2, x3, y3, x4, y4))
-                .map_err(message)?;
-        }
-        let _ = annotation.set_is_printed(true);
-    }
-    Ok(())
 }
 
 /// The document with a field changed.

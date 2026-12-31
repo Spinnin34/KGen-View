@@ -31,6 +31,7 @@ use windows::{
 };
 
 use super::lock;
+use crate::pdf::{COLOR_NAMES, MarkStyle};
 use crate::tools::{
     self, Context, Effect, Picture, Reply,
     args::{Args, flag, integer, list, number, object, one_of, text, validate},
@@ -899,13 +900,20 @@ pub(crate) const TOOLS: &[ViewerTool] = &[
                     ),
                     (
                         "highlight",
-                        text("Highlight this text in the current page or in 'page'."),
+                        text("Mark this text in the current page or in 'page'. 'style' says how."),
+                    ),
+                    (
+                        "style",
+                        one_of(
+                            "What 'highlight' does: highlight by default, underline, strikeout, or text to change the color of the letters.",
+                            &MarkStyle::NAMES,
+                        ),
                     ),
                     (
                         "color",
                         one_of(
-                            "Color of the highlight. none removes it.",
-                            &["yellow", "green", "blue", "pink", "none"],
+                            "Color of the mark. none removes it.",
+                            &[&COLOR_NAMES[..], &["none"]].concat(),
                         ),
                     ),
                     (
@@ -930,7 +938,7 @@ pub(crate) const TOOLS: &[ViewerTool] = &[
                 ],
             )
         },
-        "Control the PDF that is open: page, zoom, search, side panel, selection, highlights and form. Save the changes with viewer_save. To work without a window use the pdf_* tools.",
+        "Control the PDF that is open: page, zoom, search, side panel, selection, highlights, underlines, color of the letters and form. Save the changes with viewer_save. To work without a window use the pdf_* tools.",
     ),
     tool(
         "viewer_video",

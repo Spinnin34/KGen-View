@@ -2,10 +2,12 @@
 //! to the reader.
 use std::path::{Path, PathBuf};
 
-use pdfium_render::prelude::{PdfPageObjectsCommon, PdfPageTextObject};
+use pdfium_render::prelude::{
+    PdfPageContentRegenerationStrategy, PdfPageImageObject, PdfPageObjectsCommon, PdfPageTextObject,
+};
 
 use super::*;
-use crate::pdf::{PageDetails as Details, Pixels};
+use crate::pdf::{MarkStyle, PageDetails as Details, Pixels};
 
 pub(crate) struct Pdf {
     document: Document,
@@ -26,11 +28,13 @@ pub(crate) struct Stamp {
     pub margin: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Place {
     Center,
     /// Horizontal and vertical: -1 is left or bottom, 0 center and 1 right or top.
     Edge(i8, i8),
+    /// Left and top edges, from the top left corner of the page.
+    At(f32, f32),
 }
 
 pub(crate) enum OpenError {
@@ -82,14 +86,103 @@ impl Pdf {
         render_at(&page, dpi, side)
     }
 
-    /// Highlights the parts of a page where a text appears.
-    pub fn highlight(&self, page: usize, query: &str, color: usize) -> Result<usize, String> {
+    /// Marks the parts of a page where a text appears.
+    pub fn mark(
+        &self,
+        page: usize,
+        query: &str,
+        style: MarkStyle,
+        color: u32,
+    ) -> Result<usize, String> {
         let needle = Needle::new(query).ok_or("The text to search is empty.")?;
         let found = needle.find(&page_chars(&self.document, page)?);
         for (first, last) in &found {
-            highlight(&self.document, (page, *first), (page, *last), Some(color))?;
+            marks::mark(
+                &self.document,
+                (page, *first),
+                (page, *last),
+                Some(style),
+                Some(color),
+            )?;
         }
         Ok(found.len())
+    }
+
+    /// Changes the color of the text itself, all but the light one or only the one with a color
+    /// close to `from`. Returns how many pieces changed and how many the file keeps out of reach, inside
+    /// shared drawings.
+    pub fn recolor(
+        &self,
+        page: usize,
+        from: Option<[u8; 3]>,
+        [red, green, blue]: [u8; 3],
+    ) -> Result<(usize, usize), String> {
+        let mut page = get_page(&self.document, page)?;
+        // Writing the page again after each piece would take minutes in a long one.
+        page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        let (mut changed, mut hidden) = (0, 0);
+        for mut object in page.objects().iter().take(MAX_PAGE_ITEMS) {
+            if let Some(form) = object.as_x_object_form_object() {
+                hidden += form
+                    .iter()
+                    .filter(|part| part.object_type() == PdfPageObjectType::Text)
+                    .count();
+            }
+            let Some(object) = object.as_text_object_mut() else {
+                continue;
+            };
+            let now = object.fill_color().map_err(text)?;
+            let far = |a: u8, b: u8| a.abs_diff(b) > 12;
+            let kept = match from {
+                Some([red, green, blue]) => {
+                    far(now.red(), red) || far(now.green(), green) || far(now.blue(), blue)
+                }
+                // Over a dark background the new color could be impossible to read.
+                None => marks::is_light(&now),
+            };
+            if kept {
+                continue;
+            }
+            object
+                .set_fill_color(PdfColor::new(red, green, blue, now.alpha()))
+                .map_err(text)?;
+            changed += 1;
+        }
+        if changed > 0 {
+            page.regenerate_content().map_err(text)?;
+        }
+        Ok((changed, hidden))
+    }
+
+    /// Draws a picture over a page: a logo, a stamp or a signature.
+    pub fn add_image(
+        &self,
+        page: usize,
+        image: &image::DynamicImage,
+        width: f32,
+        place: Place,
+        margin: f32,
+    ) -> Result<(), String> {
+        let mut page = get_page(&self.document, page)?;
+        let space = page_space(&page);
+        let height = width * image.height() as f32 / image.width().max(1) as f32;
+        let mut object = PdfPageImageObject::new_with_size(
+            &self.document,
+            image,
+            PdfPoints::new(width),
+            PdfPoints::new(height),
+        )
+        .map_err(text)?;
+        object
+            .translate(PdfPoints::new(-width / 2.0), PdfPoints::new(-height / 2.0))
+            .map_err(text)?;
+        object
+            .rotate_counter_clockwise_degrees(f32::from(space.quarters % 4) * 90.0)
+            .map_err(text)?;
+        let (x, y) = place_center(&space, place, margin, (width, height));
+        object.translate(x, y).map_err(text)?;
+        page.objects_mut().add_image_object(object).map_err(text)?;
+        Ok(())
     }
 
     pub fn edit_field(
@@ -145,27 +238,8 @@ impl Pdf {
         object
             .rotate_counter_clockwise_degrees(turn)
             .map_err(text)?;
-        let shown = if space.quarters % 2 == 1 {
-            (space.size.1, space.size.0)
-        } else {
-            space.size
-        };
-        let at = |side: i8, room: f32, size: f32| match side {
-            -1 => stamp.margin + size / 2.0,
-            1 => room - stamp.margin - size / 2.0,
-            _ => room / 2.0,
-        };
-        let (x, y) = match stamp.place {
-            Place::Center => (shown.0 / 2.0, shown.1 / 2.0),
-            Place::Edge(across, up) => (at(across, shown.0, width), at(-up, shown.1, height)),
-        };
-        let (left, bottom, right, top) = space.user_rect(&PageRect::new(x, y, x, y));
-        object
-            .translate(
-                PdfPoints::new((left + right) / 2.0),
-                PdfPoints::new((bottom + top) / 2.0),
-            )
-            .map_err(text)?;
+        let (x, y) = place_center(&space, stamp.place, stamp.margin, (width, height));
+        object.translate(x, y).map_err(text)?;
         page.objects_mut().add_text_object(object).map_err(text)?;
         Ok(())
     }
@@ -192,6 +266,35 @@ impl Pdf {
     pub fn is_whole(&self, pages: &[usize]) -> bool {
         pages.len() == self.page_count() && pages.iter().enumerate().all(|(at, page)| at == *page)
     }
+}
+
+/// Middle of something with the given size, in the coordinates of the page.
+fn place_center(
+    space: &PageSpace,
+    place: Place,
+    margin: f32,
+    (width, height): (f32, f32),
+) -> (PdfPoints, PdfPoints) {
+    let shown = if space.quarters % 2 == 1 {
+        (space.size.1, space.size.0)
+    } else {
+        space.size
+    };
+    let at = |side: i8, room: f32, size: f32| match side {
+        -1 => margin + size / 2.0,
+        1 => room - margin - size / 2.0,
+        _ => room / 2.0,
+    };
+    let (x, y) = match place {
+        Place::Center => (shown.0 / 2.0, shown.1 / 2.0),
+        Place::Edge(across, up) => (at(across, shown.0, width), at(-up, shown.1, height)),
+        Place::At(left, top) => (left + width / 2.0, top + height / 2.0),
+    };
+    let (left, bottom, right, top) = space.user_rect(&PageRect::new(x, y, x, y));
+    (
+        PdfPoints::new((left + right) / 2.0),
+        PdfPoints::new((bottom + top) / 2.0),
+    )
 }
 
 /// A new document with pages of others, in the given order.

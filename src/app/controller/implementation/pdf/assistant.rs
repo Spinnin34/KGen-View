@@ -1,12 +1,11 @@
 //! The PDF reader for an assistant.
 use super::{selection::Selection, *};
 use crate::{
-    pdf::{PdfFieldKind, PdfTextChar},
+    pdf::{COLOR_NAMES, PdfFieldKind, PdfTextChar},
     tools::args::{Args, writable},
 };
 use serde_json::{Value, json};
 
-const COLORS: [&str; 4] = ["yellow", "green", "blue", "pink"];
 const NO_PDF: &str = "There is no PDF open.";
 const MAX_RESULTS: usize = 60;
 
@@ -167,7 +166,9 @@ impl AppState {
         }
         for name in ["select", "highlight"] {
             if let Some(text) = args.text(name) {
-                self.assist_mark(page, text, name == "highlight", args.text("color"))?;
+                let style = MarkStyle::named(args.text("style").unwrap_or_default());
+                let style = (name == "highlight").then_some(style.unwrap_or_default());
+                self.assist_mark(page, text, style, args.text("color"))?;
             }
         }
         for field in args.list("fields") {
@@ -193,14 +194,14 @@ impl AppState {
         &mut self,
         page: usize,
         text: &str,
-        highlight: bool,
+        style: Option<MarkStyle>,
         color: Option<&str>,
     ) -> Result<(), String> {
         let places = locate(&self.details_of(page)?.chars, text);
         let Some(&(first, last)) = places.first() else {
             return Err(format!("Page {} does not have that text.", page + 1));
         };
-        if !highlight {
+        let Some(style) = style else {
             if let Some(view) = self.pdf.as_mut() {
                 view.selection = Some(Selection {
                     anchor: (page, first),
@@ -209,16 +210,17 @@ impl AppState {
             }
             self.invalidate();
             return Ok(());
-        }
+        };
         let color = match color {
             Some("none") => None,
-            Some(name) => COLORS.iter().position(|known| *known == name),
+            Some(name) => COLOR_NAMES.iter().position(|known| *known == name),
             None => Some(0),
         };
         for (first, last) in places {
-            let edit = |color| Undo::Highlight {
+            let edit = |color| Undo::Mark {
                 start: (page, first),
                 end: (page, last),
+                style: Some(style),
                 color,
             };
             // Without knowing the color of before there is no exact way back.

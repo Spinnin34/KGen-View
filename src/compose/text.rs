@@ -32,8 +32,11 @@ pub(super) struct Span {
     pub code: bool,
     pub strike: bool,
     pub underline: bool,
-    pub mark: bool,
+    /// Background, as with a marker pen.
+    pub mark: Option<Color>,
     pub small: bool,
+    /// Points. The one of the paragraph by default.
+    pub size: Option<f32>,
     pub rise: Rise,
     pub color: Option<Color>,
     pub link: Option<String>,
@@ -61,7 +64,6 @@ impl Span {
             ("code", self.code),
             ("strike", self.strike),
             ("underline", self.underline),
-            ("highlight", self.mark),
             ("small", self.small),
             ("superscript", self.rise == Rise::Super),
             ("subscript", self.rise == Rise::Sub),
@@ -71,11 +73,13 @@ impl Span {
                 map.insert(name.into(), true.into());
             }
         }
-        if let Some(Color([red, green, blue])) = self.color {
-            map.insert(
-                "color".into(),
-                format!("#{red:02x}{green:02x}{blue:02x}").into(),
-            );
+        for (name, color) in [("color", self.color), ("highlight", self.mark)] {
+            if let Some(color) = color {
+                map.insert(name.into(), color.to_string().into());
+            }
+        }
+        if let Some(size) = self.size {
+            map.insert("size".into(), size.into());
         }
         if let Some(link) = &self.link {
             map.insert("link".into(), link.clone().into());
@@ -86,6 +90,76 @@ impl Span {
         Value::Object(map)
     }
 }
+
+/// Yellow of a marker pen.
+const MARKER: Color = Color::hex(0xffe58a);
+
+/// What the attributes of a tag say, also the ones of its `style`: `color="red"` and
+/// `style="color: red"` are the same.
+fn declarations(tag: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut rest = tag.split_once(char::is_whitespace).map_or("", |tag| tag.1);
+    while let Some((name, after)) = rest.split_once('=') {
+        let name = name.trim().to_ascii_lowercase();
+        let after = after.trim_start();
+        let (value, next) = match after.chars().next() {
+            Some(quote @ ('"' | '\'')) => after[1..].split_once(quote).unwrap_or((&after[1..], "")),
+            _ => after.split_once(char::is_whitespace).unwrap_or((after, "")),
+        };
+        if name == "style" {
+            found.extend(
+                value
+                    .split(';')
+                    .filter_map(|part| part.split_once(':'))
+                    .map(|(name, value)| {
+                        (name.trim().to_ascii_lowercase(), value.trim().to_owned())
+                    }),
+            );
+        } else {
+            found.push((name, value.trim().to_owned()));
+        }
+        rest = next;
+    }
+    found
+}
+
+/// Applies the style of a `<span>`, `<font>` or `<mark>`.
+fn restyle(span: &mut Span, tag: &str, marker: bool) {
+    for (name, value) in declarations(tag) {
+        match name.as_str() {
+            // In a marker, its only color is the one of the background.
+            "color" if marker && !tag.contains("style") => {
+                span.mark = Color::parse(&value).or(span.mark);
+            }
+            "color" => span.color = Color::parse(&value).or(span.color),
+            "background" | "background-color" => span.mark = Color::parse(&value).or(span.mark),
+            "font-size" => {
+                let end = value
+                    .find(|part: char| !part.is_ascii_digit() && part != '.')
+                    .unwrap_or(value.len());
+                let size = value[..end].parse::<f32>().ok();
+                span.size = match (size, value[end..].trim()) {
+                    (Some(size), "" | "pt") => Some(size),
+                    (Some(size), "px") => Some(size * 0.75),
+                    _ => None,
+                }
+                .filter(|size| SIZES.contains(size))
+                .or(span.size);
+            }
+            "font-weight" => {
+                span.bold = value.starts_with("bold") || value.parse().is_ok_and(|w: u16| w >= 600);
+            }
+            "font-style" => span.italic = value == "italic",
+            "text-decoration" => {
+                span.underline |= value.contains("underline");
+                span.strike |= value.contains("line-through");
+            }
+            _ => {}
+        }
+    }
+}
+
+const SIZES: std::ops::RangeInclusive<f32> = 4.0..=200.0;
 
 pub(super) const MARKDOWN: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_OLD_FOOTNOTES)
@@ -197,23 +271,20 @@ impl Inline {
             "s" => style("s", |span| span.strike = true),
             "sub" => style("sub", |span| span.rise = Rise::Sub),
             "sup" => style("sup", |span| span.rise = Rise::Super),
-            "mark" => style("mark", |span| span.mark = true),
             "small" => style("small", |span| span.small = true),
             "kbd" => style("kbd", |span| span.code = true),
-            "span" | "font" => {
+            "mark" | "span" | "font" => {
+                let name = if name == "mark" { "mark" } else { "span" };
                 if closing {
-                    self.close("span");
+                    self.close(name);
                 } else {
-                    let color = tag
-                        .find('#')
-                        .and_then(|at| {
-                            let end = tag[at + 1..]
-                                .find(|digit: char| !digit.is_ascii_hexdigit())
-                                .map_or(tag.len(), |length| at + 1 + length);
-                            Color::parse(&tag[at..end])
-                        })
-                        .or(self.now.color);
-                    self.open("span", |span| span.color = color);
+                    let marker = name == "mark";
+                    self.open(name, |span| {
+                        if marker {
+                            span.mark = Some(MARKER);
+                        }
+                        restyle(span, tag, marker);
+                    });
                 }
             }
             _ => self.push(html),
@@ -451,7 +522,6 @@ impl Composer {
                         ("code", &mut span.code),
                         ("strike", &mut span.strike),
                         ("underline", &mut span.underline),
-                        ("highlight", &mut span.mark),
                         ("small", &mut span.small),
                         ("math", &mut span.math),
                     ] {
@@ -464,6 +534,16 @@ impl Composer {
                         span.rise = Rise::Sub;
                     }
                     span.color = fields.color("color")?;
+                    span.mark = match fields.take("highlight") {
+                        None | Some(Value::Bool(false)) => None,
+                        Some(Value::Bool(true)) => Some(MARKER),
+                        Some(value) => {
+                            Some(value.as_str().and_then(Color::parse).ok_or_else(|| {
+                                format!("{} must be true or a color.", fields.at("highlight"))
+                            })?)
+                        }
+                    };
+                    span.size = fields.number("size", SIZES)?;
                     span.link = fields.text("link")?.map(str::to_owned);
                     span.note = fields.text("note")?.map(str::to_owned);
                     // Notes written in Markdown carry their text.
@@ -503,7 +583,7 @@ impl Composer {
             style.weight
         };
         let italic = span.italic || style.italic;
-        let mut size = style.size;
+        let mut size = span.size.unwrap_or(style.size);
         if span.code && style.family != Family::Code {
             size *= 0.92;
         }
@@ -528,6 +608,20 @@ impl Composer {
             } else {
                 style.color
             });
+        let below = span.mark.unwrap_or(style.paper);
+        if span.color.is_some() && color.contrast(below) < 2.0 && !span.text.trim().is_empty() {
+            let start: String = span.text.trim().chars().take(30).collect();
+            json::warn(
+                &self.warnings,
+                format!("the color of \"{start}\" is hard to read over its background."),
+            );
+        }
+        // Over a marker the letters stay dark also in pages with a dark background.
+        let color = if span.mark.is_some() && span.color.is_none() && color.contrast(below) < 4.5 {
+            below.ink()
+        } else {
+            color
+        };
         let node = match (&span.link, node) {
             (Some(_), Some(parent)) => Some(self.tree.inline(parent, Role::Link)),
             _ => node,
@@ -884,6 +978,13 @@ impl Composer {
                 ascent = above;
                 descent = below;
             }
+            let look = &looks[group.look];
+            if look.span.size.is_some() && look.size > style.size {
+                // Larger letters inside the text push the lines apart.
+                height = height.max(look.size * style.leading);
+                ascent = ascent.max(look.face.ascent * look.size);
+                descent = descent.max(look.face.descent * look.size);
+            }
         }
         let baseline = (height - ascent - descent) / 2.0 + ascent;
         order(&mut groups, |group| group.level);
@@ -912,14 +1013,14 @@ impl Composer {
                     Look::fill(style.paper.mix(look.color, 0.09)),
                 ));
             }
-            if look.span.mark {
+            if let Some(mark) = look.span.mark {
                 back.push(Item::rect(
                     x - 1.0,
                     baseline - cap - look.size * 0.22,
                     marked + 2.0,
                     cap + look.size * 0.44,
                     1.5,
-                    Look::fill(Color::hex(0xffe58a)),
+                    Look::fill(mark),
                 ));
             }
             if let Some(target) = &look.span.link {
@@ -1204,6 +1305,26 @@ fn break_lines(pieces: &[Piece], width: f32, justify: bool) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_are_written_as_in_a_web_page() {
+        let spans = parse_inline(
+            "<span style=\"color: red; font-size: 14pt; background:#ff0\">a</span><font color=azul>b</font><mark color='green'>c</mark><mark>d</mark>e",
+        );
+        assert_eq!(spans.len(), 5);
+        assert_eq!(spans[0].color, Color::parse("red"));
+        assert_eq!(
+            (spans[0].size, spans[0].mark),
+            (Some(14.0), Color::parse("#ff0"))
+        );
+        assert_eq!(spans[1].color, Color::parse("blue"));
+        assert_eq!(
+            (spans[2].mark, spans[2].color),
+            (Color::parse("green"), None)
+        );
+        assert_eq!(spans[3].mark, Some(MARKER));
+        assert_eq!(spans[4], Span::plain("e"));
+    }
 
     #[test]
     fn inline_markdown_becomes_spans() {

@@ -398,7 +398,12 @@ impl Composer {
         let color = fields
             .color("color")?
             .unwrap_or(if scope.paper == theme.paper {
-                theme.primary
+                theme
+                    .heading_colors
+                    .get(usize::from(level) - 1)
+                    .or(theme.heading_colors.last())
+                    .copied()
+                    .unwrap_or(theme.primary)
             } else {
                 scope.ink
             });
@@ -549,8 +554,13 @@ impl Composer {
             _ => ListNumbering::None,
         };
         let list = self.tree.add(scope.node, Role::List(numbering));
-        let style = self.style(scope);
-        let accent = self.theme.accent.readable_on(scope.paper);
+        let mut style = self.style(scope);
+        let color = fields.color("color")?;
+        if let Some(color) = color {
+            style = style.color(color);
+        }
+        let marks = fields.color("marker_color")?;
+        let accent = marks.unwrap_or(self.theme.accent.readable_on(scope.paper));
         let text_of = |index: usize| match marker {
             Marker::Number => format!("{}.", start + index),
             Marker::Letter => format!("{})", letters(start + index)),
@@ -637,7 +647,13 @@ impl Composer {
                     Marker::Check => "check",
                     _ => "bullet",
                 };
-                let value = serde_json::json!({"type": "list", "style": style, "items": children});
+                let mut value =
+                    serde_json::json!({"type": "list", "style": style, "items": children});
+                for (name, color) in [("color", color), ("marker_color", marks)] {
+                    if let Some(color) = color {
+                        value[name] = color.to_string().into();
+                    }
+                }
                 part.extend(self.block(
                     &value,
                     &place,
@@ -979,6 +995,7 @@ impl Composer {
     fn quote(&mut self, fields: &mut Fields<'_>, scope: Scope) -> Result<Vec<Chunk>, String> {
         let theme = self.theme.clone();
         let node = self.tree.add(scope.node, Role::Quote);
+        let color = fields.color("color")?;
         let spans = match fields.take("text") {
             Some(text) => self.spans(text, &fields.at("text"))?,
             None => Vec::new(),
@@ -1019,6 +1036,9 @@ impl Composer {
                     spans.push(Span::plain(close));
                 }
             }
+            if let Some(color) = color {
+                style = style.color(color);
+            }
             let node = self.tree.add(node, Role::Paragraph);
             chunks = self.paragraph(&spans, &style, inner.width, node, 0.0)?;
         }
@@ -1057,7 +1077,9 @@ impl Composer {
             ));
         }
         let (color, word) = message(kind);
-        let color = color.readable_on(scope.paper);
+        let color = fields
+            .color("color")?
+            .unwrap_or(color.readable_on(scope.paper));
         let name = words::get(&self.lang, word).to_owned();
         let title = fields.text("title")?.map(str::to_owned);
         let node = self.tree.add(scope.node, Role::Section);
@@ -1414,15 +1436,16 @@ impl Composer {
                     .take("value")
                     .ok_or_else(|| format!("{} is required.", item.at("value")))?;
                 let spans = self.spans(value, "value")?;
+                let color = item.color("color")?;
                 let mut style = base
                     .size(scope.size * 3.0)
                     .weight(theme.heading_weight)
                     .leading(1.1)
-                    .color(if scope.paper == theme.paper {
+                    .color(color.unwrap_or(if scope.paper == theme.paper {
                         theme.primary
                     } else {
                         scope.ink
-                    });
+                    }));
                 style.family = Family::Heading;
                 style.tracking = tight(style.size);
                 // A long figure gets smaller instead of breaking in two lines.

@@ -19,14 +19,14 @@ use std::collections::{HashMap, VecDeque};
 use super::*;
 use crate::{
     pdf::{
-        FieldEdit, MARK_COLORS, PageColors, PageDetails, PdfField, PdfOpenInfo, PdfTarget,
-        TextPosition, Wanted,
+        FieldEdit, MARK_COLORS, MarkStyle, PageColors, PageDetails, PdfField, PdfOpenInfo,
+        PdfTarget, TextPosition, Wanted,
     },
     platform::menu::MenuEntry,
     ui::{
         layout::PxRect,
         line_edit::EditBox,
-        pdf::{Bar, Button, Icons, MARKERS},
+        pdf::{Bar, Button, Icons, MARKERS, STYLES},
     },
 };
 use find::Find;
@@ -59,10 +59,12 @@ enum Undo {
         annotation: usize,
         edit: FieldEdit,
     },
-    Highlight {
+    Mark {
         start: TextPosition,
         end: TextPosition,
-        /// Without a color, the highlight goes away.
+        /// Without a style, marks of any kind go away.
+        style: Option<MarkStyle>,
+        /// Without a color, the mark goes away.
         color: Option<usize>,
     },
 }
@@ -109,12 +111,13 @@ pub(crate) struct PdfView {
     side: Side,
     find: Find,
     selection: Option<Selection>,
-    /// Selecting text also highlights it.
+    /// Selecting text also marks it.
     marker: bool,
-    /// Color of the marker.
+    /// What the marker does, and its color.
+    mark_style: MarkStyle,
     mark_color: usize,
-    /// The last highlight, until the image of the page has it.
-    marking: Option<(Selection, usize)>,
+    /// The last mark, until the image of the page has it.
+    marking: Option<(Selection, MarkStyle, usize)>,
     typing: Typing,
     field_edit: Option<FieldEditor>,
     /// List field whose menu is open.
@@ -234,6 +237,10 @@ impl PdfView {
             find: Find::default(),
             selection: None,
             marker: false,
+            mark_style: MarkStyle::ALL
+                .get(preferences.mark_style as usize)
+                .copied()
+                .unwrap_or_default(),
             mark_color: (preferences.marker as usize).min(MARK_COLORS.len() - 1),
             marking: None,
             typing: Typing::Nothing,
@@ -299,6 +306,7 @@ impl PdfView {
                 PageColors::Night => NIGHT_PREFERENCE,
             },
             marker: self.mark_color as u32,
+            mark_style: self.mark_style as u32,
             side: match self.side.tab {
                 Some(Button::Pages) => 1,
                 Some(Button::Outline) => 2,
@@ -500,9 +508,19 @@ impl AppState {
             Button::FitPage => self.pdf_set_zoom_mode(PdfZoomMode::FitPage),
             Button::Facing => self.pdf_toggle_facing(),
             Button::Rotate => self.pdf_rotate(1),
-            Button::Highlight => self.pdf_highlight(),
-            Button::Erase => self.pdf_unhighlight(),
-            Button::Yellow | Button::Green | Button::Blue | Button::Pink => {
+            Button::Highlight => self.pdf_marker(),
+            Button::Erase => self.pdf_unmark(),
+            Button::Marker | Button::Underline | Button::Strike | Button::TextColor => {
+                if let Some(style) = STYLES.iter().position(|style| *style == button) {
+                    self.pdf_choose_style(MarkStyle::ALL[style]);
+                }
+            }
+            Button::Yellow
+            | Button::Green
+            | Button::Blue
+            | Button::Pink
+            | Button::Red
+            | Button::Purple => {
                 if let Some(color) = MARKERS.iter().position(|marker| *marker == button) {
                     self.pdf_choose_marker(color);
                 }

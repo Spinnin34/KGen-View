@@ -345,4 +345,42 @@ fn documents_are_joined_divided_and_stamped() {
     );
     let seen = run("pdf_render", json!({"path": path("h.pdf"), "pages": "1"})).unwrap();
     assert_eq!(seen.pictures.len(), 1);
+    let reds = |name: &str| {
+        let folder = path("png");
+        let shown = value(
+            "pdf_render",
+            json!({"path": path(name), "pages": "1", "output_folder": folder, "overwrite": true}),
+        );
+        let file = shown["files"][0].as_str().unwrap();
+        let pixels = image::open(file).unwrap().into_rgb8();
+        let red = |p: &&image::Rgb<u8>| p.0[0] > 200 && p.0[1] < 70 && p.0[2] < 60;
+        pixels.pixels().filter(red).count()
+    };
+    assert_eq!(reds("a.pdf"), 0);
+    for (name, extra) in [
+        ("c1.pdf", json!({})),
+        ("c2.pdf", json!({"texts": ["hoja"]})),
+        ("c3.pdf", json!({"from": "#23272f"})),
+    ] {
+        let mut args = json!({"path": path("a.pdf"), "color": "rojo", "output": path(name)});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value("pdf_color", args);
+        assert!(reds(name) > 100, "{name}");
+        assert_eq!(text(name), text("a.pdf"));
+    }
+    let nothing =
+        json!({"path": path("a.pdf"), "color": "red", "from": "#00ff00", "output": path("c4.pdf")});
+    assert!(run("pdf_color", nothing).is_err());
+    assert!(!path("c4.pdf").exists());
+    image::RgbImage::from_pixel(40, 20, image::Rgb([230, 10, 10]))
+        .save(path("logo.png"))
+        .unwrap();
+    value(
+        "pdf_add_image",
+        json!({"path": path("a.pdf"), "image": path("logo.png"), "width": 72, "x": 100, "y": 50, "output": path("i.pdf")}),
+    );
+    // 72 by 36 points at 200 dots per inch.
+    assert!(reds("i.pdf").abs_diff(200 * 100) < 700, "{}", reds("i.pdf"));
 }

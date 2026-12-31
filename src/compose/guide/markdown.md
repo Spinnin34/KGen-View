@@ -29,6 +29,8 @@ Text with a note[^1], a [link](https://example.com) and a formula $E = mc^2$.
 [^1]: Text of the note.
 ```
 
+Words take color with `<span style="color:red">` and `<mark>`; see `blocks`.
+
 Besides: tables, code with a language, `$$` for display formulas, `<!-- pagebreak -->` and `<!-- toc -->`.
 
 Any other block goes in a fenced block with its JSON, `chart` or `kgen`:

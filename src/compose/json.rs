@@ -136,8 +136,9 @@ impl<'a> Fields<'a> {
         let path = self.at(name);
         self.text(name)?
             .map(|text| {
-                Color::parse(text)
-                    .ok_or_else(|| format!("{path} must be a color such as \"#1f6fd6\"."))
+                Color::parse(text).ok_or_else(|| {
+                    format!("{path} must be a color such as \"#1f6fd6\" or \"red\".")
+                })
             })
             .transpose()
     }

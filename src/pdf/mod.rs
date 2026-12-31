@@ -100,13 +100,52 @@ pub(crate) struct PdfTextChar {
 }
 
 /// Soft colors of the highlights, so the text stays easy to read over them.
-pub(crate) const MARK_COLORS: [u32; 4] = [0xffe680, 0xb4ebad, 0xabd9ff, 0xffc0da];
+pub(crate) const MARK_COLORS: [u32; 6] =
+    [0xffe680, 0xb4ebad, 0xabd9ff, 0xffc0da, 0xffb8ad, 0xd8c4ff];
 
-/// Text highlighted together.
+/// The same colors for lines and letters, dark enough to read them over white.
+const INK_COLORS: [u32; MARK_COLORS.len()] =
+    [0xb86e00, 0x15803d, 0x1d5fd1, 0xd6246e, 0xd92d20, 0x7c3aed];
+
+/// Names of the colors for the assistant, in the same order.
+pub(crate) const COLOR_NAMES: [&str; MARK_COLORS.len()] =
+    ["yellow", "green", "blue", "pink", "red", "purple"];
+
+/// What a mark does to the text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum MarkStyle {
+    #[default]
+    Highlight,
+    Underline,
+    Strike,
+    /// Another color for the letters.
+    Text,
+}
+
+impl MarkStyle {
+    pub const ALL: [Self; 4] = [Self::Highlight, Self::Underline, Self::Strike, Self::Text];
+    /// Names for the assistant, in the same order.
+    pub const NAMES: [&str; 4] = ["highlight", "underline", "strikeout", "text"];
+
+    pub fn named(name: &str) -> Option<Self> {
+        let at = Self::NAMES.iter().position(|known| *known == name)?;
+        Some(Self::ALL[at])
+    }
+
+    pub fn colors(self) -> &'static [u32; MARK_COLORS.len()] {
+        match self {
+            Self::Highlight => &MARK_COLORS,
+            _ => &INK_COLORS,
+        }
+    }
+}
+
+/// Text marked together.
 #[derive(Clone, Debug)]
 pub(crate) struct PdfMark {
     pub rects: Vec<PageRect>,
-    /// One of `MARK_COLORS`. Other programs can use any color.
+    pub style: MarkStyle,
+    /// One of the colors of the style. Other programs can use any color.
     pub color: Option<usize>,
 }
 
@@ -274,7 +313,7 @@ pub(crate) enum PdfEvent {
         done: bool,
     },
     FieldChanged(Result<(), String>),
-    Highlighted(Result<(), String>),
+    Marked(Result<(), String>),
     Saved {
         path: PathBuf,
         result: Result<u64, String>,
@@ -319,11 +358,13 @@ enum PdfCommand {
         annotation: usize,
         edit: FieldEdit,
     },
-    Highlight {
+    Mark {
         start: TextPosition,
         end: TextPosition,
-        /// One of `MARK_COLORS`, or nothing to remove the highlights that the text touches.
-        color: Option<usize>,
+        /// Without a style, marks of any kind go away.
+        style: Option<MarkStyle>,
+        /// Without a color, the marks that the text touches go away.
+        color: Option<u32>,
     },
     Save(PathBuf),
     Print(PrintSettings),
@@ -502,14 +543,26 @@ impl PdfService {
         );
     }
 
-    pub fn highlight(
+    /// `color` is one of the colors of the style, or nothing to remove marks.
+    pub fn mark(
         &self,
         generation: u64,
         start: TextPosition,
         end: TextPosition,
+        style: Option<MarkStyle>,
         color: Option<usize>,
     ) {
-        self.send(generation, PdfCommand::Highlight { start, end, color });
+        let colors = style.unwrap_or_default().colors();
+        let color = color.and_then(|color| colors.get(color)).copied();
+        self.send(
+            generation,
+            PdfCommand::Mark {
+                start,
+                end,
+                style,
+                color,
+            },
+        );
     }
 
     pub fn save(&self, generation: u64, path: PathBuf) {

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::{args::writable, *};
 use crate::pdf::{
-    FieldEdit, MARK_COLORS, PdfField, PdfFieldKind,
+    COLOR_NAMES, FieldEdit, MarkStyle, PdfField, PdfFieldKind,
     ops::{self, OpenError, Pdf, Place, Stamp},
 };
 
@@ -29,6 +29,33 @@ fn result() -> (&'static str, Value) {
         "output",
         text("PDF file to write. It can be the same file with 'overwrite'."),
     )
+}
+
+const POSITIONS: [&str; 9] = [
+    "center",
+    "top-left",
+    "top",
+    "top-right",
+    "left",
+    "right",
+    "bottom-left",
+    "bottom",
+    "bottom-right",
+];
+
+fn place(position: &str) -> Place {
+    let part = |low: &str, high: &str| {
+        if position.contains(low) {
+            -1
+        } else {
+            i8::from(position.contains(high))
+        }
+    };
+    if position == "center" {
+        Place::Center
+    } else {
+        Place::Edge(part("left", "right"), part("bottom", "top"))
+    }
 }
 
 pub(super) const TOOLS: &[Tool] = &[
@@ -219,23 +246,7 @@ pub(super) const TOOLS: &[Tool] = &[
                         ),
                     ),
                     some_pages("Pages with the text."),
-                    (
-                        "position",
-                        one_of(
-                            "center by default.",
-                            &[
-                                "center",
-                                "top-left",
-                                "top",
-                                "top-right",
-                                "left",
-                                "right",
-                                "bottom-left",
-                                "bottom",
-                                "bottom-right",
-                            ],
-                        ),
-                    ),
+                    ("position", one_of("center by default.", &POSITIONS)),
                     (
                         "size",
                         number(
@@ -244,7 +255,10 @@ pub(super) const TOOLS: &[Tool] = &[
                             400.0,
                         ),
                     ),
-                    ("color", text("#rrggbb. Gray by default.")),
+                    (
+                        "color",
+                        text("#rrggbb or a name such as red. Gray by default."),
+                    ),
                     (
                         "opacity",
                         number(
@@ -312,11 +326,20 @@ pub(super) const TOOLS: &[Tool] = &[
                     source(),
                     (
                         "texts",
-                        list("Texts to highlight wherever they appear.", text("Text.")),
+                        list("Texts to mark wherever they appear.", text("Text.")),
+                    ),
+                    (
+                        "style",
+                        one_of(
+                            "highlight by default. text changes the color of the letters.",
+                            &MarkStyle::NAMES,
+                        ),
                     ),
                     (
                         "color",
-                        one_of("yellow by default.", &["yellow", "green", "blue", "pink"]),
+                        text(
+                            "yellow (default), green, blue, pink, red or purple, in a tone that suits the style. Also #rrggbb and more names; use light ones to highlight.",
+                        ),
                     ),
                     some_pages("Pages."),
                     result(),
@@ -326,7 +349,89 @@ pub(super) const TOOLS: &[Tool] = &[
             )
         },
         highlight,
-        "Highlight texts of a PDF. Every reader shows and can remove the marks.",
+        "Highlight, underline or strike through texts of a PDF, or change the color of their letters. Every reader shows and can remove the marks.",
+    ),
+    tool(
+        "pdf_color",
+        Effect::Creates,
+        || {
+            object(
+                &["path", "output", "color"],
+                vec![
+                    source(),
+                    (
+                        "color",
+                        text("New color of the letters: #rrggbb or a name such as red."),
+                    ),
+                    (
+                        "texts",
+                        list(
+                            "Only these texts, wherever they appear. All the text by default, except the light letters over dark backgrounds.",
+                            text("Text."),
+                        ),
+                    ),
+                    (
+                        "from",
+                        text(
+                            "Only the letters that have this color now, such as #000000, or #ffffff for the light ones. Not with 'texts'.",
+                        ),
+                    ),
+                    some_pages("Pages."),
+                    result(),
+                    password(),
+                    overwrite(),
+                ],
+            )
+        },
+        recolor,
+        "Change the color of the letters of a PDF: all of them, the ones with a color, or some words.",
+    ),
+    tool(
+        "pdf_add_image",
+        Effect::Creates,
+        || {
+            object(
+                &["path", "output", "image"],
+                vec![
+                    source(),
+                    (
+                        "image",
+                        text("Picture to put over the pages. PNG keeps its transparency."),
+                    ),
+                    some_pages("Pages with the picture."),
+                    ("position", one_of("bottom-right by default.", &POSITIONS)),
+                    (
+                        "x",
+                        number(
+                            "Points from the left edge of the page, with 'y' and instead of 'position'.",
+                            0.0,
+                            15_000.0,
+                        ),
+                    ),
+                    (
+                        "y",
+                        number("Points from the top edge of the page.", 0.0, 15_000.0),
+                    ),
+                    (
+                        "width",
+                        number(
+                            "Width in points; the height follows. 120 by default.",
+                            4.0,
+                            5000.0,
+                        ),
+                    ),
+                    (
+                        "margin",
+                        number("Points to the edge. 28 by default.", 0.0, 400.0),
+                    ),
+                    result(),
+                    password(),
+                    overwrite(),
+                ],
+            )
+        },
+        add_image,
+        "Put a logo, a stamp or the picture of a signature over the pages of a PDF.",
     ),
     tool(
         "pdf_images",
@@ -654,19 +759,8 @@ fn stamp(args: &Args, context: &Context) -> Result<Reply, String> {
     let mut document = opened(args)?;
     let output = target(args)?;
     let position = args.text("position").unwrap_or("center");
-    let part = |low: &str, high: &str| {
-        if position.contains(low) {
-            -1
-        } else {
-            i8::from(position.contains(high))
-        }
-    };
-    let center = position == "center";
-    let place = if center {
-        Place::Center
-    } else {
-        Place::Edge(part("left", "right"), part("bottom", "top"))
-    };
+    let place = place(position);
+    let center = place == Place::Center;
     let number = |name, middle: f32, edge: f32| {
         args.number(name)
             .map_or(if center { middle } else { edge }, |value| value as f32)
@@ -786,22 +880,23 @@ fn is_on(field: &PdfField) -> bool {
     !matches!(field.value.as_str(), "" | "Off" | "false")
 }
 
-fn highlight(args: &Args, context: &Context) -> Result<Reply, String> {
+/// Marks texts and says how many times each one appears.
+fn mark_texts(
+    args: &Args,
+    context: &Context,
+    style: MarkStyle,
+    [red, green, blue]: [u8; 3],
+) -> Result<Reply, String> {
     let document = opened(args)?;
     let output = target(args)?;
-    let names = ["yellow", "green", "blue", "pink"];
-    let color = names
-        .iter()
-        .position(|name| Some(*name) == args.text("color"))
-        .unwrap_or(0)
-        .min(MARK_COLORS.len() - 1);
+    let color = u32::from_be_bytes([0, red, green, blue]);
     let pages = args::pages(args.text("pages"), document.page_count())?;
     let mut counts = Vec::new();
     for query in args.list("texts").iter().filter_map(Value::as_str) {
         let mut found = 0;
         for page in &pages {
             context.check()?;
-            found += document.highlight(*page, query, color)?;
+            found += document.mark(*page, query, style, color)?;
         }
         counts.push(json!({"text": query, "found": found}));
     }
@@ -809,7 +904,87 @@ fn highlight(args: &Args, context: &Context) -> Result<Reply, String> {
         return Err("None of the texts is in those pages, so nothing was written.".into());
     }
     document.save(&output)?;
-    Ok(saved(&output, json!({"highlights": counts})))
+    Ok(saved(&output, json!({"marks": counts})))
+}
+
+fn highlight(args: &Args, context: &Context) -> Result<Reply, String> {
+    let style = args
+        .text("style")
+        .and_then(MarkStyle::named)
+        .unwrap_or_default();
+    let name = args.text("color").unwrap_or(COLOR_NAMES[0]);
+    let color = match COLOR_NAMES.iter().position(|known| *known == name) {
+        Some(index) => {
+            let [_, red, green, blue] = style.colors()[index].to_be_bytes();
+            [red, green, blue]
+        }
+        None => parse_color(name)?,
+    };
+    mark_texts(args, context, style, color)
+}
+
+fn recolor(args: &Args, context: &Context) -> Result<Reply, String> {
+    let color = parse_color(args.required("color")?)?;
+    let from = args.text("from").map(parse_color).transpose()?;
+    if !args.list("texts").is_empty() {
+        if from.is_some() {
+            return Err("Use 'texts' or 'from', not both.".into());
+        }
+        return mark_texts(args, context, MarkStyle::Text, color);
+    }
+    let document = opened(args)?;
+    let output = target(args)?;
+    let pages = args::pages(args.text("pages"), document.page_count())?;
+    let (mut changed, mut hidden) = (0, 0);
+    for (index, page) in pages.iter().enumerate() {
+        context.check()?;
+        (context.progress)(index as f64, pages.len() as f64, "");
+        let (more, out) = document.recolor(*page, from, color)?;
+        changed += more;
+        hidden += out;
+    }
+    if changed == 0 {
+        return Err(if hidden > 0 {
+            "The text of those pages is inside shared drawings of the file. Use 'texts' to color some words.".into()
+        } else {
+            "There is no text to change in those pages, so nothing was written. Scanned pages are pictures.".into()
+        });
+    }
+    document.save(&output)?;
+    let mut result = json!({"changed_pieces": changed});
+    if hidden > 0 {
+        result["note"] = format!(
+            "{hidden} pieces of text inside shared drawings of the file keep their color. Use 'texts' for them."
+        )
+        .into();
+    }
+    Ok(saved(&output, result))
+}
+
+fn add_image(args: &Args, context: &Context) -> Result<Reply, String> {
+    let document = opened(args)?;
+    let output = target(args)?;
+    let path = args.file("image")?;
+    let failed = |error: String| format!("{}: {error}", path.display());
+    let image = image::ImageReader::open(&path)
+        .and_then(image::ImageReader::with_guessed_format)
+        .map_err(|error| failed(error.to_string()))?
+        .decode()
+        .map_err(|error| failed(error.to_string()))?;
+    let place = match (args.number("x"), args.number("y")) {
+        (Some(x), Some(y)) => Place::At(x as f32, y as f32),
+        (None, None) => place(args.text("position").unwrap_or("bottom-right")),
+        _ => return Err("Use 'x' and 'y' together.".into()),
+    };
+    let width = args.number("width").unwrap_or(120.0) as f32;
+    let margin = args.number("margin").unwrap_or(28.0) as f32;
+    let pages = args::pages(args.text("pages"), document.page_count())?;
+    for page in &pages {
+        context.check()?;
+        document.add_image(*page, &image, width, place, margin)?;
+    }
+    document.save(&output)?;
+    Ok(saved(&output, json!({"changed_pages": pages.len()})))
 }
 
 fn extract_images(args: &Args, context: &Context) -> Result<Reply, String> {

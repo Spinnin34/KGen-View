@@ -64,7 +64,7 @@ Lengths are points (72 per inch) and widths of images are fractions of the colum
 - `tech`: graphite and green, compact, grid tables. Manuals and documentation.
 - `nature`: forest green, Constantia titles. Food, travel, health, education.
 
-As an object: `{"base": "modern", "accent": "#0b5d4e", "font_size": 10.5}`. It also takes `primary`, `text`, `muted`, `line`, `surface`, `paper`, `heading_font`, `body_font`, `code_font`, `line_height`, `radius`, `heading_weight`, `justify`, `headings` (plain, rule) and `tables` (lines, striped, grid).
+As an object: `{"base": "modern", "accent": "#0b5d4e", "font_size": 10.5}`. It also takes `primary`, `text`, `muted`, `line`, `surface`, `paper`, `heading_font`, `body_font`, `code_font`, `line_height`, `radius`, `heading_weight`, `justify`, `heading_colors` (one for each level), `headings` (plain, rule) and `tables` (lines, striped, grid).
 
 If the user has a brand, use its color as `accent` (and `primary` if it is dark) and its logo in the cover and the header.
 
