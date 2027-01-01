@@ -526,10 +526,9 @@ impl AppState {
                 }
             }
             PendingAction::Exit => {
-                if CaptureSettings::load().enabled {
-                    CaptureSettings::set_enabled(false);
-                    crate::platform::screenshot::stop_background();
-                }
+                // Leaving closes the captures for now. They stay turned on, so they
+                // come back with the viewer or the next time Windows starts.
+                crate::platform::screenshot::stop_background();
                 if !self.close_video() {
                     unsafe {
                         let _ = DestroyWindow(self.hwnd);

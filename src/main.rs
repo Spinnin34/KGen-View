@@ -121,6 +121,10 @@ fn viewer() {
         .is_some_and(|arg| arg == settings::VIEWER_STARTUP_ARGUMENT)
         && platform::tray::activate_viewer()
     {
+        // The open viewer can be another copy, or its captures can have stopped.
+        if let Err(error) = platform::screenshot::start_background() {
+            eprintln!("{error}");
+        }
         return;
     }
     if let Err(error) = app::run() {

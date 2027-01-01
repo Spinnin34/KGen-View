@@ -172,6 +172,11 @@ impl Drop for CaptureMutex {
 
 /// The resident process waits for messages. Only startup polls for readiness.
 pub fn start_background() -> Result<(), String> {
+    if crate::platform::updater::is_installed_copy()
+        && let Err(error) = CaptureSettings::repair_startup()
+    {
+        eprintln!("KGen View could not repair the start of the captures: {error}");
+    }
     if find_host().is_some_and(|hwnd| host_message(hwnd, WM_CAPTURE_QUERY) == Some(1)) {
         return Ok(());
     }

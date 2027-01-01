@@ -160,11 +160,12 @@ impl CaptureSettings {
         let defaults = CaptureHotkey::default();
         let key = read_dword("CaptureHotkeyKey");
         let modifiers = read_dword("CaptureHotkeyModifiers");
+        let enabled = read_dword("CaptureEnabled").is_some_and(|value| value != 0);
         Self {
-            enabled: read_dword("CaptureEnabled").is_some_and(|value| value != 0),
+            enabled,
             screenshots: read_dword(Self::SCREENSHOTS) != Some(0),
             recordings: read_dword(Self::RECORDINGS) != Some(0),
-            start_with_windows: read_dword("CaptureStartup").is_some_and(|value| value != 0),
+            start_with_windows: starts_capture(enabled, read_dword("CaptureStartup")),
             hotkey: CaptureHotkey {
                 key: key
                     .filter(|value| (1..=0xff).contains(value))
@@ -177,13 +178,29 @@ impl CaptureSettings {
 
     // Capture preferences are shared with the resident process and other viewer
     // windows. Only explicit capture commands write these values.
+    // Turning them off keeps the choice of starting with Windows for the next time.
     pub fn set_enabled(enabled: bool) {
         write_dword("CaptureEnabled", u32::from(enabled));
         if enabled {
             Self::set_shortcuts(true, true);
-        } else {
-            Self::set_start_with_windows(false);
         }
+        let starts = starts_capture(enabled, read_dword("CaptureStartup"));
+        let _ = set_startup_entry(CAPTURE_STARTUP, starts, CAPTURE_STARTUP_ARGUMENT);
+    }
+
+    /// Writes the entry of Windows again when it is missing or opens another
+    /// copy. Only the installed program may call it.
+    pub fn repair_startup() -> Result<(), String> {
+        if !Self::load().start_with_windows {
+            return Ok(());
+        }
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let expected = startup_command(executable.as_os_str(), CAPTURE_STARTUP_ARGUMENT)?;
+        let current = read_string_at(RUN_KEY, CAPTURE_STARTUP);
+        if current.is_some_and(|current| wide(&current) == expected) {
+            return Ok(());
+        }
+        set_startup_entry(CAPTURE_STARTUP, true, CAPTURE_STARTUP_ARGUMENT)
     }
 
     fn set_shortcuts(screenshots: bool, recordings: bool) {
@@ -737,6 +754,11 @@ fn read_subtitle_style() -> SubtitleStyle {
     .checked()
 }
 
+/// What is active starts with Windows unless the user said otherwise.
+fn starts_capture(enabled: bool, saved: Option<u32>) -> bool {
+    enabled && saved != Some(0)
+}
+
 fn set_startup_entry(value_name: &str, enabled: bool, argument: &str) -> Result<(), String> {
     let key = wide(RUN_KEY);
     let name = wide(value_name);
@@ -928,6 +950,14 @@ mod tests {
         ] {
             assert_eq!(WindowPlace::parse(text), None);
         }
+    }
+
+    #[test]
+    fn active_captures_start_with_windows_unless_the_user_refused() {
+        assert!(starts_capture(true, None));
+        assert!(starts_capture(true, Some(1)));
+        assert!(!starts_capture(true, Some(0)));
+        assert!(!starts_capture(false, Some(1)));
     }
 
     #[test]

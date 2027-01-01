@@ -268,6 +268,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Extensions: array[0..13] of String;
   I, ExitCode: Integer;
+  CaptureEnabled: Cardinal;
 begin
   if CurStep = ssInstall then InstallStart := TickCount;
   if CurStep = ssPostInstall then
@@ -288,6 +289,13 @@ begin
     if not Exec(ExpandConstant('{app}\{#MyAppExeName}'), ReopenParameters,
       ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ExitCode) then
       Log('Could not reopen KGen View. Win32 error: ' + IntToStr(ExitCode));
+  { Windows does not always open the captures again after an update. A second
+    process closes by itself. }
+  if (CurStep = ssDone) and ReopenViewer then
+    if RegQueryDWordValue(HKCU, 'Software\KGenView', 'CaptureEnabled', CaptureEnabled) and (CaptureEnabled <> 0) then
+      if not Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--capture-background --quiet',
+        ExpandConstant('{app}'), SW_HIDE, ewNoWait, ExitCode) then
+        Log('Could not start the captures. Win32 error: ' + IntToStr(ExitCode));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
